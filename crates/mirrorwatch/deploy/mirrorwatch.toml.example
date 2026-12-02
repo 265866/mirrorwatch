@@ -1,0 +1,26 @@
+# mirrorwatch's settings and watchlist. mirrorwatch reads this file again before every pass, so
+# an edit takes effect at the next one without a restart. An unknown key is an error: mirrorwatch
+# then alerts once and keeps using the last version that worked.
+
+# Minutes from the start of one pass over the watchlist to the start of the next.
+interval_minutes = 60
+
+# Alert once when the data disk has less than this many GB free.
+min_free_gb = 50
+
+# Refuse any download that would leave less than this many GB free.
+reserve_gb = 10
+
+# zstd level for stored release and model files, 1 to 19. Files that don't shrink stay as they are.
+zstd_level = 9
+
+# One block per GitHub repository. mirrorwatch keeps every branch and tag it sees, including
+# history that is later force-pushed away, plus every release file unless `releases = false`.
+[[github]]
+repo = "octocat/Hello-World"
+note = "An example; replace it."
+
+# One block per Hugging Face model. mirrorwatch keeps every revision it sees.
+# [[huggingface]]
+# model = "openai-community/gpt2"
+# note = "Why it's on the list."

@@ -1,0 +1,8 @@
+[Unit]
+Description=Pull mirrorwatch's image and restart it when the image changed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/services/mirrorwatch/update.sh

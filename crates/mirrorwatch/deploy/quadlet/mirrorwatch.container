@@ -1,0 +1,42 @@
+[Unit]
+Description=mirrorwatch: keeps copies of watched GitHub repositories and Hugging Face models
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/mirrorwatch:current
+Pull=never
+ContainerName=mirrorwatch
+# The host user owns data/ and logs/, and appears in the container as the image's nonroot user.
+UserNS=keep-id:uid=65532,gid=65532
+User=65532
+Group=65532
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+EnvironmentFile=%h/services/mirrorwatch/secrets/mirrorwatch.env
+Environment=MIRRORWATCH_CONFIG=/config/mirrorwatch.toml
+# The directory, not the file: an editor that saves by writing a new file and renaming it
+# would leave a file mount pointing at the old one.
+Volume=%h/services/mirrorwatch/config:/config:ro
+Volume=%h/services/mirrorwatch/data:/data
+LogDriver=k8s-file
+LogOpt=max-size=10mb
+LogOpt=path=%h/services/mirrorwatch/logs/container.log
+HealthCmd=["/usr/local/bin/mirrorwatch", "health"]
+HealthInterval=60s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=60s
+HealthOnFailure=kill
+Notify=healthy
+StopTimeout=30
+
+[Service]
+Restart=always
+RestartSec=30
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
