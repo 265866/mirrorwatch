@@ -19,7 +19,8 @@ list, and only from the moment you list it, so it can't recover something taken 
 It keeps code and release files, not issues, pull requests or wikis. For a Hugging Face model it
 keeps the `main` branch's revision at each pass, not other branches or revisions between passes,
 and no datasets or Spaces. It checks items one at a time, so a large download delays the items
-after it. It serves nothing and publishes nothing. Without tokens it still works, within
+after it. Its dashboard has no login, so the deploy kit publishes it only on the host's Tailscale
+address. It publishes nothing it keeps. Without tokens it still works, within
 GitHub's 60 API requests an hour, and without the gated models Hugging Face holds back.
 
 - **Keeps every version of a repository's code.** Each pass that sees a branch or tag move keeps
@@ -33,6 +34,9 @@ GitHub's 60 API requests an hour, and without the gated models Hugging Face hold
 - **Spends little of the sites' limits.** An unchanged repository costs one counted API request
   and a `git ls-remote`. Its releases cost a conditional request, which GitHub doesn't count when
   it comes with a token.
+- **A dashboard.** Status, disk use and alerts; each repository's snapshots, code, history,
+  diffs across force-pushes and releases; each model's revisions; downloads of any file, commit
+  or the whole repository; and watchlist edits. It's served on the Tailscale address, port 3006.
 - **Records everything in SQLite.** `mirrorwatch.db` holds each item's status and last check,
   and every ref change, release, model revision, stored file, alert and pass, ready for a
   dashboard to read.
@@ -47,8 +51,8 @@ Last successful copy: 2026-12-01T17:00:04Z
 ## Quick start
 
 You need Linux with Podman 5, systemd user services, and git, plus disk space for what you watch:
-code is small, while a large model can take hundreds of GB. mirrorwatch publishes no port; you
-read what it does in Discord, its log and its database.
+code is small, while a large model can take hundreds of GB. The dashboard is published on the
+host's Tailscale address, so you need Tailscale on the host and on the device you browse from.
 
 1. Get the deploy kit:
 
@@ -73,8 +77,9 @@ read what it does in Discord, its log and its database.
    - `HF_TOKEN`: a Hugging Face read token, for gated models whose terms you accepted.
    - `DISCORD_WEBHOOK_URL`: the channel's webhook. Without it, alerts only reach the log.
 
-4. List what to watch in `~/services/mirrorwatch/config/mirrorwatch.toml`. The next pass reads
-   it; no restart is needed:
+4. Add what to watch on the dashboard's Watchlist page, at the address `install.sh` printed,
+   such as `http://100.64.0.1:3006/`. It writes `~/services/mirrorwatch/config/mirrorwatch.toml`,
+   which you can also edit by hand; the next pass reads it, with no restart:
 
    ```toml
    [[github]]
@@ -85,7 +90,7 @@ read what it does in Discord, its log and its database.
    model = "owner/name"
    ```
 
-5. Check it's running:
+5. Check it's running on the dashboard's overview, or from the shell:
 
    ```sh
    systemctl --user status mirrorwatch

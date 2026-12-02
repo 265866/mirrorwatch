@@ -16,9 +16,13 @@ DropCapability=all
 NoNewPrivileges=true
 EnvironmentFile=%h/services/mirrorwatch/secrets/mirrorwatch.env
 Environment=MIRRORWATCH_CONFIG=/config/mirrorwatch.toml
+Environment=MIRRORWATCH_LISTEN=0.0.0.0:8080
+# The dashboard, published only on the address install.sh writes here, by default this host's
+# Tailscale address, so only the tailnet reaches it.
+PublishPort=@DASHBOARD@:8080
 # The directory, not the file: an editor that saves by writing a new file and renaming it
-# would leave a file mount pointing at the old one.
-Volume=%h/services/mirrorwatch/config:/config:ro
+# would leave a file mount pointing at the old one. Writable, since the dashboard edits it.
+Volume=%h/services/mirrorwatch/config:/config
 Volume=%h/services/mirrorwatch/data:/data
 LogDriver=k8s-file
 LogOpt=max-size=10mb

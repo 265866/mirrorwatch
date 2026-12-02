@@ -39,6 +39,13 @@ container's healthcheck, `--version` prints the version. Everything else is in
 | `database` | `mirrorwatch.db`: the schema and every query. |
 | `availability` | The availability states and which change alerts. |
 | `discord_webhook` | Posting an alert. |
+| `web_api`, `web_settings` | The dashboard's HTTP server: the JSON API, downloads, and the built web UI. |
+| `dashboard_query` | The dashboard's read-only queries over `mirrorwatch.db`. |
+| `git_reader` | Trees, files, history, diffs and downloads read from a mirror, for the dashboard. |
+| `config_file` | Watchlist and settings edits from the dashboard, written back to `mirrorwatch.toml`. |
+
+`crates/mirrorwatch/web` is the dashboard, a React app that Bun builds into the image. Its
+`src/api/types.ts` is the API's contract, and lists every route.
 
 A pass for a GitHub repository:
 
@@ -107,9 +114,10 @@ Discord refuses waits for the next try.
 - **Plain HTTP calls, not the sites' crates.** `octocrab` drops the `block` object of a 451, which
   holds the notice link, and returns no `ETag` for releases. `hf-hub` 1.0.0 drops the LFS digest of
   tree entries. Each needed call is a few lines with `reqwest`.
-- **A heartbeat file, not a port, and no configuration in the healthcheck.** The service has no
-  reason to listen on the network yet, so `mirrorwatch health` reads the time the service last
-  wrote to `/tmp/mirrorwatch.heartbeat`, or the file `MIRRORWATCH_HEARTBEAT` names. It reads no
+- **A heartbeat file, and no configuration in the healthcheck.** `mirrorwatch health` reads the
+  time the service last wrote to `/tmp/mirrorwatch.heartbeat`, or the file
+  `MIRRORWATCH_HEARTBEAT` names, rather than asking the dashboard, so a stuck pass loop shows
+  even while the server answers. It reads no
   configuration: a broken `mirrorwatch.toml` is something the running service rides out on its last
   good settings, and a healthcheck that failed on it would have the container killed and then
   refused at start.
@@ -119,3 +127,27 @@ Discord refuses waits for the next try.
 - **One item at a time.** Requests go out one at a time, as GitHub asks. A large model download
   delays the items after it until it finishes, and a stopped download starts over at the next
   pass.
+- **The dashboard runs in the same process and has no login.** It reads the same database and
+  mirrors the passes write, so it needs no copy of either, and it can wake the pass loop for "Run
+  now" and after an item is added. The deploy kit publishes it only on the host's Tailscale
+  address, the access control the owner's other services use. Without a login, three attacks reach
+  it through the owner's own browser, and the server blocks each:
+  - A page on another site sending a change: every change must carry `X-Mirrorwatch: 1` and a
+    JSON body, which a cross-site form or `fetch` can't send without a CORS preflight, and the
+    server answers none.
+  - A page on another site framing the dashboard to trick a click: every answer carries
+    `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`.
+  - DNS rebinding, where another site's name is pointed at this address: the server answers only
+    a `Host` that is an IP address, `localhost`, a one-label name, a `*.ts.net` name, or one in
+    `MIRRORWATCH_ALLOWED_HOSTS`.
+- **The watchlist stays in `mirrorwatch.toml`.** The dashboard edits the file with `toml_edit`,
+  which keeps its comments and layout, checks the result as the service would read it, and
+  replaces the file whole. The owner can still edit it by hand, and a backup of the file is a
+  backup of the watchlist. The container mounts the config directory writable for this.
+- **Browsing reads git directly.** Trees, files, history and diffs come from `git ls-tree`,
+  `git cat-file`, `git log` and `git diff` on the mirror, with object ids and paths checked before
+  git sees them. Text is cut at 1 MiB, diffs at 2 MiB, and listings at 16 MiB. Downloads stream
+  from git (`cat-file`, `archive`, `bundle`) or the blob store, decompressed on the way, so none
+  is held in memory; when git fails partway, the download breaks rather than ending short. Each
+  mirror's `info/attributes` turns off `export-ignore` and `export-subst`, so a repository can't
+  hide or rewrite files in its own `.tar.gz` download.

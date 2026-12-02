@@ -20,7 +20,9 @@ From a checkout of the repository:
 crates/mirrorwatch/deploy/install.sh
 ```
 
-That pulls `ghcr.io/265866/mirrorwatch:latest` and starts the service. To run an image you built
+That pulls `ghcr.io/265866/mirrorwatch:latest`, starts the service, and prints the dashboard's
+address: this host's Tailscale IPv4 address, port 3006. Pass `--dashboard <ip:port>` to publish
+it elsewhere. To run an image you built
 yourself, such as with `podman build -t localhost/mirrorwatch:dev .` in the repository, pass
 `--local-image localhost/mirrorwatch:dev` instead; the daily update then stays off.
 
@@ -36,8 +38,13 @@ Then edit the two files it created, which a later `install.sh` never overwrites:
 ## What runs
 
 - `mirrorwatch.service`, from `~/.config/containers/systemd/mirrorwatch.container`, runs
-  `localhost/mirrorwatch:current` with a read-only root file system, no capabilities and no
-  published ports. Its healthcheck runs `mirrorwatch health`, which fails when the service hasn't
+  `localhost/mirrorwatch:current` with a read-only root file system and no capabilities. It
+  publishes the dashboard only on the address `install.sh` wrote into the unit. The dashboard has
+  no login, so anyone who can reach that address can edit the watchlist and download what's kept.
+  It answers only IP addresses, one-label names and `*.ts.net` names; to reach it by another
+  name, list the name in `MIRRORWATCH_ALLOWED_HOSTS` in `secrets/mirrorwatch.env`. At boot,
+  if Tailscale hasn't given the host its address yet, publishing the port fails and systemd
+  retries every 30 s until it can. Its healthcheck runs `mirrorwatch health`, which fails when the service hasn't
   written its heartbeat, `/tmp/mirrorwatch.heartbeat` in the container, for two minutes, and
   systemd restarts it.
 - `mirrorwatch-update.timer` runs `update.sh` daily at about 04:40. It pulls the image named in
@@ -49,7 +56,7 @@ Then edit the two files it created, which a later `install.sh` never overwrites:
 
 | Path | Holds |
 | --- | --- |
-| `config/mirrorwatch.toml` | The watchlist and settings. The container mounts the directory, so an edit saved by any editor is seen. |
+| `config/mirrorwatch.toml` | The watchlist and settings, which the dashboard edits too. The container mounts the directory writable, so an edit saved by any editor is seen, and the dashboard's edits land here. |
 | `secrets/mirrorwatch.env` | The tokens and the webhook. Mode 600. |
 | `data/mirrorwatch.db` | SQLite: each item's status and last check, every ref change, release, model revision, stored file, alert and pass. |
 | `data/git/github/<owner>/<name>.git` | A bare repository per GitHub repository. Every ref that changed upstream is under `refs/snapshots/<UTC time>/`. |
