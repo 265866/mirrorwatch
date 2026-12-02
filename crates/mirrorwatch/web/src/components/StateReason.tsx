@@ -19,9 +19,9 @@ export function cleanError(error: string, name: string) {
 }
 
 /** The words for an item's state, the same on the Overview, the item banner and Alerts. */
-export function stateSentence(item: Pick<ItemSummary, "name" | "availability" | "availability_detail" | "consecutive_failures" | "last_error">) {
+export function stateSentence(item: Pick<ItemSummary, "name" | "availability" | "availability_detail" | "consecutive_failures" | "last_error" | "last_success_at">) {
     if (item.availability === "taken_down") return item.availability_detail ?? "Taken down upstream";
-    if (item.availability === "gone") return item.availability_detail ?? "Deleted upstream";
+    if (item.availability === "gone") return item.availability_detail ?? (item.last_success_at ? "Deleted upstream" : "Not found upstream");
     if (item.consecutive_failures > 0) return item.last_error ? cleanError(item.last_error, item.name) : "The last check failed";
     return null;
 }

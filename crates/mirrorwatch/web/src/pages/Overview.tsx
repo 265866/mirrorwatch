@@ -7,7 +7,7 @@ import { Empty, ErrorState, KindIcon, Meta, Pill, Skeleton, SkeletonList, Spinne
 import { formatBytes, formatFull, formatWhen, plural, refKind, refName } from "../lib/format";
 import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
 import { Link, navigate, withQuery } from "../lib/router";
-import { itemBytes, itemHref, itemStatus, type Tone } from "../lib/status";
+import { failureRun, itemBytes, itemHref, itemStatus, type Tone } from "../lib/status";
 import { useNow } from "../lib/useApi";
 
 const GB = 1_000_000_000;
@@ -31,7 +31,6 @@ export function OverviewPage() {
             updatedAt={overview.updatedAt}
             refreshing={overview.loading}
             onRefresh={() => void refreshOverview()}
-            width="medium"
             actions={data ? <RunNowButton compact running={overview.passRequested || (data.last_pass !== null && data.last_pass.finished_at === null)} /> : null}
             head={data ? <Headline data={data} running={overview.passRequested} filter={statusFilter} onFilter={setStatusFilter} /> : <HeadlineLoading error={overview.error} />}
         >
@@ -202,9 +201,10 @@ function DiskStrip({ disk }: { disk: Disk }) {
                 title={`${percent}% used · the mark is the alert level, ${disk.min_free_gb} GB free`}
             >
                 <span className="used" style={{ width: `${(used / total) * 100}%` }} />
-                <span className="marker" style={{ left: `${markerLeft}%` }} />
+                <span className="marker" style={{ left: `${markerLeft}%` }} title={`Alert at ${disk.min_free_gb} GB free`} />
             </span>
             <Meta>
+                <span>{percent}% used</span>
                 <span className={state === "low" ? "tone-danger" : state === "near" ? "tone-warning" : undefined}>
                     {formatBytes(disk.free_bytes)} free of {formatBytes(disk.total_bytes)}
                 </span>
@@ -295,10 +295,12 @@ function ItemsList({ items, statusFilter, onClearStatus }: { items: ItemSummary[
     );
 }
 
-/** Why a row isn't plain "Up", in secondary text: the pill carries the color. */
+/** Why a row isn't plain "Up", in secondary text: the pill carries the color. A failure leads with its run. */
 function reasonText(item: ItemSummary): ReactNode {
     const sentence = stateSentence(item);
-    return sentence ? <ReasonText text={sentence} /> : null;
+    if (!sentence) return null;
+    const failing = item.consecutive_failures > 0 && item.availability !== "taken_down" && item.availability !== "gone";
+    return failing ? `${failureRun(item.consecutive_failures)} · ${sentence}` : <ReasonText text={sentence} />;
 }
 
 function RewriteChip({ item }: { item: ItemSummary }) {
@@ -323,7 +325,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
     const href = itemHref(item.kind, item.name);
     const bytes = itemBytes(item);
     const reason = reasonText(item);
-    const plainReason = stateSentence(item) ?? undefined;
+    const plainReason = status.tone === "warning" ? status.label : (stateSentence(item) ?? undefined);
     const copied = item.last_success_at ? formatWhen(item.last_success_at, now) : null;
     return (
         <div className={item.watched ? "list-row item-row" : "list-row item-row unwatched"}>
@@ -337,7 +339,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
                 </span>
             </span>
             <span className="cell-status">
-                <Pill tone={status.tone}>{status.label}</Pill>
+                <Pill tone={status.tone}>{status.word}</Pill>
             </span>
             <span className="cell-reason">
                 {reason ? (

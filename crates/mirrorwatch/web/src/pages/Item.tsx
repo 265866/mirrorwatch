@@ -6,8 +6,9 @@ import { ItemFacts } from "../components/ItemFacts";
 import { ReasonText, stateSentence } from "../components/StateReason";
 import { Page } from "../components/Shell";
 import { Badge, Empty, ErrorState, KindIcon, Menu, type MenuItem, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, Tabs, When } from "../components/ui";
-import { plural } from "../lib/format";
+import { refName, shortOid } from "../lib/format";
 import { refreshOverview, useOverview } from "../lib/overviewStore";
+import { usePageMenuItems } from "../lib/pageMenu";
 import { Link, useLocation, withQuery } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
 import { toast } from "../lib/toast";
@@ -52,6 +53,13 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
     }, [hasCopy, name]);
     const deep = deepView(kind, rest, params);
     const crumbs = deep ? [{ href: "/", label: "Overview" }, { href: itemHref(kind, name), label: name }] : [{ href: "/", label: "Overview" }];
+    // A commit opened from a compare has a step back to that compare.
+    const from = params.get("from");
+    const to = params.get("to");
+    if (rest[0] === "commit" && from && to) {
+        const ref = params.get("ref");
+        crumbs.push({ href: withQuery(`${itemHref(kind, name)}/compare`, { ref, from, to }), label: `compare ${ref ? `${refName(ref)} ` : ""}${shortOid(from)}…${shortOid(to)}` });
+    }
     const page = (body: ReactNode, bar?: ReactNode) => (
         <Page title={deep ?? name} crumbs={crumbs} updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload} bar={bar}>
             {body}
@@ -68,7 +76,7 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
         void refreshOverview();
     };
     return page(
-        <div className="item">
+        <div className={deep ? "item deep" : "item"}>
             <Header item={summary} detail={detail} deep={deep !== null} onChanged={onChanged} />
             {read.error && detail ? <ErrorState message={`Showing the last read: ${read.error}`} status={read.errorStatus} onRetry={read.reload} /> : null}
             {read.error && !detail ? (
@@ -115,20 +123,18 @@ function useItemCheck(item: ItemSummary, onDone: () => void) {
                 const status = itemStatus(after);
                 const copied = after.last_success_at !== item.last_success_at;
                 const message =
-                    after.consecutive_failures > 0
-                        ? `still failing · ${plural(after.consecutive_failures, "check")} in a row`
-                        : after.availability === "available"
-                          ? item.consecutive_failures > 0 || item.availability !== "available"
-                              ? `back up${copied ? " · copied" : ""}`
-                              : `up${copied ? " · copied" : " · no change"}`
-                          : status.word.toLowerCase();
+                    after.availability === "available" && after.consecutive_failures === 0
+                        ? item.consecutive_failures > 0 || item.availability !== "available"
+                            ? `Back up${copied ? " · copied" : ""}`
+                            : `Up${copied ? " · copied" : " · no change"}`
+                        : status.label;
                 toast(message, { tone: status.tone, subject: subject() });
                 onDone();
                 return;
             }
-            toast("check still running", { tone: "neutral", subject: subject() });
+            toast("Check still running", { tone: "neutral", subject: subject() });
         } catch (error) {
-            toast(`couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject() });
+            toast(`Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject() });
         } finally {
             running.current = false;
             setChecking(false);
@@ -146,7 +152,7 @@ function useWatchAgain(item: ItemSummary, detail: ItemDetail | null, onDone: () 
             .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases }))
             .then((ok) => {
                 if (!ok) return;
-                toast("watched again", { tone: "ok", subject: { label: item.name } });
+                toast("Watched again", { tone: "ok", subject: { label: item.name } });
                 onDone();
             });
     return { busy: action.busy, error: action.error, run };
@@ -169,8 +175,11 @@ function GithubBody({ summary, item, rest }: { summary: ItemSummary; item: Githu
     const { params } = useLocation();
     const noCopy = summary.versions === 0;
     const noCopyTitle = "No copy of the code yet";
-    // From a commit, Commits goes back to the list it came from, filter included.
-    const commitsHref = tab === "commit" ? withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path: params.get("path") }) : `${base}/commits`;
+    // Code, Commits and Compare keep the snapshot and ref on screen; from a commit, Commits goes back to its list, filter included.
+    const state = { snapshot: params.get("snapshot"), ref: params.get("ref") };
+    const codeHref = withQuery(base, state);
+    const commitsHref = withQuery(`${base}/commits`, tab === "commit" ? { ...state, path: params.get("path") } : state);
+    const compareHref = withQuery(`${base}/compare`, { ref: params.get("ref") });
     const releases = item?.releases.length;
     return (
         <>
@@ -178,10 +187,10 @@ function GithubBody({ summary, item, rest }: { summary: ItemSummary; item: Githu
                 label="Repository"
                 lead={<TabsLead item={summary} />}
                 tabs={[
-                    { href: base, label: "Code", current: tab === "code", disabled: noCopy ? noCopyTitle : undefined },
+                    { href: codeHref, label: "Code", current: tab === "code", disabled: noCopy ? noCopyTitle : undefined },
                     { href: commitsHref, label: "Commits", current: tab === "commits" || tab === "commit", disabled: noCopy ? noCopyTitle : undefined },
                     { href: `${base}/snapshots`, label: "Snapshots", count: summary.versions, current: tab === "snapshots", disabled: noCopy ? noCopyTitle : undefined },
-                    { href: `${base}/compare`, label: "Compare", current: tab === "compare", disabled: noCopy ? noCopyTitle : undefined },
+                    { href: compareHref, label: "Compare", current: tab === "compare", disabled: noCopy ? noCopyTitle : undefined },
                     {
                         href: `${base}/releases`,
                         label: "Releases",
@@ -259,7 +268,7 @@ function useItemActions(item: ItemSummary, detail: ItemDetail | null, onChanged:
     if (!item.watched) menu.push({ label: watch.busy ? "Watching…" : "Watch again", icon: <IconPlus size={14} />, disabled: watch.busy, onSelect: watch.run });
     // A failing item's banner has Check now; the header doesn't repeat it.
     if (!failing) menu.push({ label: check.checking ? "Checking…" : "Check now", icon: <IconRotate size={14} />, disabled: check.checking, onSelect: check.run });
-    if (bundle) menu.push({ label: "Download bundle", icon: <IconDownload size={14} />, href: bundle, download: true, disabled: !hasCopy, title: hasCopy ? undefined : "No copy yet" });
+    if (bundle) menu.push({ label: "Bundle", icon: <IconDownload size={14} />, href: bundle, download: true, disabled: !hasCopy, title: hasCopy ? undefined : "No copy yet" });
     menu.push({ label: `Open on ${KIND_LABEL[item.kind]}`, icon: <IconExternal size={14} />, href: upstreamUrl(item.kind, item.name), external: true });
     return { check, watch, failing, hasCopy, bundle, menu };
 }
@@ -310,6 +319,7 @@ function Header({ item, detail, deep, onChanged }: { item: ItemSummary; detail: 
                     </a>
                 </div>
             </header>
+            <ItemFacts item={item} className="phone-facts" />
             {watch.error ? <ErrorState message={watch.error} /> : null}
             <StatusStrip item={item} checking={check.checking} onCheck={check.run} />
         </>
@@ -320,6 +330,7 @@ function Header({ item, detail, deep, onChanged }: { item: ItemSummary; detail: 
 function PhoneBar({ item, deep, onChanged }: { item: ItemSummary; deep: boolean; onChanged: () => void }) {
     const status = itemStatus(item);
     const { menu } = useItemActions(item, null, onChanged);
+    const viewItems = usePageMenuItems();
     // The owner gives way first, so the repository name stays readable next to the status.
     const slash = item.name.indexOf("/");
     const barName = (
@@ -335,7 +346,7 @@ function PhoneBar({ item, deep, onChanged }: { item: ItemSummary; deep: boolean;
             </h1>
             {/* The status line right under the bar already names a takedown or a failure. */}
             {hasStatusLine(item) ? null : <Pill tone={status.tone}>{status.word}</Pill>}
-            <Menu label="Item actions" items={menu} />
+            <Menu label="Item actions" items={[...viewItems, ...menu]} />
         </>
     );
 }
@@ -371,11 +382,12 @@ function StatusStrip({ item, checking, onCheck }: { item: ItemSummary; checking:
             <div className="banner warning" role="status">
                 <StatusIcon tone="warning" size={15} />
                 <span className="banner-text" title={sentence ?? undefined}>
-                    <strong>{sentence}</strong>
+                    <strong>{itemStatus(item).label}</strong>
                     <span className="muted">
                         {" · "}
-                        {item.last_success_at ? <When at={item.last_success_at} prefix="failing since last copy " /> : "never copied"}
-                        {` · ${plural(item.consecutive_failures, "check")}`}
+                        {sentence}
+                        {" · "}
+                        {item.last_success_at ? <When at={item.last_success_at} prefix="since last copy " /> : "never copied"}
                     </span>
                 </span>
                 <span className="banner-end">

@@ -2,27 +2,16 @@ import type { ReactNode } from "react";
 import { repoApi } from "../../api/client";
 import type { Commit, Log } from "../../api/types";
 import { IconChevronLeft, IconChevronRight, IconX } from "../../components/icons";
-import { Empty, ErrorState, Meta, SkeletonList } from "../../components/ui";
-import { formatClock, formatDay, formatFull, formatWhen, shortOid } from "../../lib/format";
+import { Empty, ErrorState, Meta, SkeletonList, When } from "../../components/ui";
+import { shortOid } from "../../lib/format";
 import { hrefWithParams, Link, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useApi, useNow } from "../../lib/useApi";
+import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
-import { Pickers, useSelection } from "./selection";
+import { ForcePushStrip, Pickers, useSelection } from "./selection";
 
 const PAGE = 50;
 
-/** Commits grouped by the day they were authored, in the order given. */
-function byDay(commits: Commit[], now: number): [string, Commit[]][] {
-    const groups: [string, Commit[]][] = [];
-    for (const commit of commits) {
-        const day = formatDay(commit.authored_at, now);
-        const last = groups.at(-1);
-        if (last && last[0] === day) last[1].push(commit);
-        else groups.push([day, [commit]]);
-    }
-    return groups;
-}
 
 export function CommitsTab({ item }: { item: GithubDetail }) {
     const selection = useSelection(item);
@@ -32,10 +21,9 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
     const log = useApi<Log>(selection.oid ? repoApi(item.name).log(selection.oid, skip, path) : null);
     const page = log.data;
     const base = itemHref("github", item.name);
-    const now = useNow();
-
     return (
         <>
+            <ForcePushStrip item={item} selection={selection} />
             <div className="toolbar">
                 <Pickers item={item} selection={selection} resetOnChange={["skip"]} />
                 {path ? (
@@ -57,18 +45,12 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
                 ) : page.commits.length === 0 ? (
                     <Empty>{path ? `No commits changed ${path}` : "No commits"}</Empty>
                 ) : (
-                    byDay(page.commits, now).map(([day, commits]) => (
-                        <div key={day} className="commit-day" role="group" aria-label={day}>
-                            <h3 className="commit-day-title">{day}</h3>
-                            {commits.map((commit) => (
-                                <CommitRow
-                                    key={commit.oid}
-                                    commit={commit}
-                                    clock
-                                    href={withQuery(`${base}/commit/${commit.oid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}
-                                />
-                            ))}
-                        </div>
+                    page.commits.map((commit) => (
+                        <CommitRow
+                            key={commit.oid}
+                            commit={commit}
+                            href={withQuery(`${base}/commit/${commit.oid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}
+                        />
                     ))
                 )}
             </section>
@@ -106,10 +88,8 @@ function PageLink({ enabled, href, children }: { enabled: boolean; href: string;
     );
 }
 
-/** One line: the subject, then author · hash · time at the right. Under a day heading the time is the clock. */
-export function CommitRow({ commit, href, badge, clock }: { commit: Commit; href: string; badge?: ReactNode; clock?: boolean }) {
-    const now = useNow();
-    const when = clock ? formatClock(commit.authored_at) : formatWhen(commit.authored_at, now);
+/** One line: the subject, then author and hash, then the date in its own right-aligned column. */
+export function CommitRow({ commit, href, badge }: { commit: Commit; href: string; badge?: ReactNode }) {
     return (
         <Link className="list-row commit-row" href={href} data-row>
             <span className="commit-subject">
@@ -119,10 +99,10 @@ export function CommitRow({ commit, href, badge, clock }: { commit: Commit; href
             <Meta className="commit-meta">
                 <span className="commit-author">{commit.author}</span>
                 <span className="hash">{shortOid(commit.oid)}</span>
-                <time dateTime={commit.authored_at} title={formatFull(commit.authored_at)}>
-                    {when}
-                </time>
             </Meta>
+            <span className="commit-date">
+                <When at={commit.authored_at} />
+            </span>
         </Link>
     );
 }

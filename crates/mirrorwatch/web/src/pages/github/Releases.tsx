@@ -54,7 +54,7 @@ function ReleaseCard({ name: repo, release, latest }: { name: string; release: R
                     <a className="btn sm release-archive" href={releaseArchiveUrl(repo, release.id)} download title={`Every file of ${release.tag_name} in one .tar`}>
                         <IconDownload size={14} />
                         <span>
-                            Download all<span className="hide-phone"> (.tar)</span>
+                            All files<span className="hide-phone"> (.tar)</span>
                         </span>
                     </a>
                 ) : null}

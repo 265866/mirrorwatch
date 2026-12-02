@@ -2,9 +2,10 @@ import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
 import { Picker, type PickerOption } from "../../components/Picker";
 import { IconBranch } from "../../components/icons";
-import { Badge } from "../../components/ui";
-import { compareRefs, formatStamp, plural, refKind, refName, shortOid } from "../../lib/format";
-import { hrefWithParams, navigate, useLocation } from "../../lib/router";
+import { Badge, When } from "../../components/ui";
+import { compareRefs, formatWhen, plural, refKind, refName, shortOid } from "../../lib/format";
+import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
+import { itemHref } from "../../lib/status";
 import { useApi, useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
@@ -75,7 +76,7 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     if (initial) {
         const branches = snapshot.changes.filter((change) => refKind(change.ref) === "branch").length;
         const tags = snapshot.changes.filter((change) => refKind(change.ref) === "tag").length;
-        return <Badge>{`initial · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}`}</Badge>;
+        return <Badge>{`initial copy · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}`}</Badge>;
     }
     // Force-pushes first: they are what a snapshot is usually opened for.
     const sorted = [...snapshot.changes].sort((a, b) => Number(b.forced) - Number(a.forced));
@@ -90,16 +91,10 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     );
 }
 
-/** Each snapshot's label: "Dec 1, 17:42", with seconds only where two share a minute. */
-export function useSnapshotTime(snapshots: Snapshot[]) {
+/** Each snapshot's label, in the one date format. Snapshots taken in the same minute differ by their badges. */
+export function useSnapshotTime() {
     const now = useNow();
-    const plain = new Map(snapshots.map((snapshot) => [snapshot.name, formatStamp(snapshot.taken_at, now)]));
-    const counts = new Map<string, number>();
-    for (const label of plain.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
-    return (snapshot: Snapshot) => {
-        const label = plain.get(snapshot.name) ?? formatStamp(snapshot.taken_at, now);
-        return (counts.get(label) ?? 0) > 1 ? formatStamp(snapshot.taken_at, now, true) : label;
-    };
+    return (snapshot: Snapshot) => formatWhen(snapshot.taken_at, now);
 }
 
 export function SnapshotPicker({
@@ -113,7 +108,7 @@ export function SnapshotPicker({
     onChange: (snapshot: string) => void;
     label?: string;
 }) {
-    const time = useSnapshotTime(item.snapshots);
+    const time = useSnapshotTime();
     const oldest = item.snapshots.length - 1;
     const options: PickerOption<string>[] = item.snapshots.map((snapshot, index) => ({
         value: snapshot.name,
@@ -139,6 +134,20 @@ export function SnapshotPicker({
     );
 }
 
+/** Refs that a later snapshot deleted upstream: their newest change has no commit. */
+export function deletedRefs(item: GithubDetail): Set<string> {
+    const deleted = new Set<string>();
+    const seen = new Set<string>();
+    for (const snapshot of item.snapshots) {
+        for (const change of snapshot.changes) {
+            if (seen.has(change.ref)) continue;
+            seen.add(change.ref);
+            if (change.oid === null) deleted.add(change.ref);
+        }
+    }
+    return deleted;
+}
+
 export function RefPicker({
     refs,
     value,
@@ -146,6 +155,7 @@ export function RefPicker({
     onChange,
     placeholder,
     label = "Branch or tag",
+    deleted,
 }: {
     refs: string[];
     value: string | null;
@@ -153,6 +163,7 @@ export function RefPicker({
     onChange: (ref: string) => void;
     placeholder?: string;
     label?: string;
+    deleted?: Set<string>;
 }) {
     // Without a recorded default branch, main or master stands in for it.
     const pinned = defaultBranch ?? refs.find((ref) => ref === "refs/heads/main" || ref === "refs/heads/master") ?? null;
@@ -163,7 +174,7 @@ export function RefPicker({
             label: refName(ref),
             text: refName(ref),
             group: refKind(ref) === "tag" ? "Tags" : "Branches",
-            chips: ref === pinned ? <Badge>default</Badge> : undefined,
+            chips: ref === pinned ? <Badge>default</Badge> : deleted?.has(ref) ? <Badge>deleted</Badge> : undefined,
         }));
     return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} filterable={options.length > 8} filterTarget />;
 }
@@ -184,9 +195,37 @@ export function Pickers({ item, selection, resetOnChange = [] }: { item: GithubD
                 refs={selection.refs?.map((ref) => ref.ref) ?? []}
                 value={selection.pinned ? null : (selection.ref?.ref ?? null)}
                 defaultBranch={item.default_branch}
+                deleted={deletedRefs(item)}
                 onChange={(ref) => navigate(hrefWithParams({ ref, oid: null, ...reset }))}
                 placeholder={selection.pinned && selection.oid ? shortOid(selection.oid) : refParam ? refName(refParam) : "…"}
             />
         </>
+    );
+}
+
+/**
+ * On Code and Commits: when the ref on screen is the one the newest snapshot saw rewritten, a slim
+ * strip says so and links the compare, as the Overview's chip does.
+ */
+export function ForcePushStrip({ item, selection }: { item: GithubDetail; selection: Selection }) {
+    const rewrite = item.rewritten;
+    const newest = selection.snapshot === item.snapshots[0]?.name;
+    if (!rewrite || selection.pinned || !newest || selection.ref?.ref !== rewrite.ref) return null;
+    const verb = refKind(rewrite.ref) === "tag" ? "moved" : "force-pushed";
+    return (
+        <div className="banner event" role="status">
+            <IconBranch size={14} />
+            <span className="banner-text">
+                <strong>
+                    {refName(rewrite.ref)} was {verb}
+                </strong>{" "}
+                <When at={rewrite.at} />
+            </span>
+            <span className="banner-end">
+                <Link className="link" href={withQuery(`${itemHref("github", item.name)}/compare`, { ref: rewrite.ref, from: rewrite.from, to: rewrite.to })}>
+                    Compare →
+                </Link>
+            </span>
+        </div>
     );
 }

@@ -1,10 +1,10 @@
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
 import type { BlobView, Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
-import { IconArrowLeft, IconArrowRight, IconDownload, IconFolder, IconHistory } from "../../components/icons";
-import { CopyButton, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../../components/ui";
-import { compareRefs, plural, refName, shortOid } from "../../lib/format";
+import { IconArrowLeft, IconArrowRight, IconBranch, IconDownload, IconFolder, IconHistory } from "../../components/icons";
+import { Badge, CopyButton, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
+import { compareRefs, formatCount, plural, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
@@ -13,6 +13,23 @@ import { CommitRow } from "./Commits";
 import { ChangeBadge, RefPicker, useSnapshotTime } from "./selection";
 import { Picker, type PickerOption } from "../../components/Picker";
 
+/** The changes' size, from the patch text: files, added lines, removed lines. */
+function patchTotals(patch: string) {
+    let files = 0;
+    let added = 0;
+    let removed = 0;
+    for (const line of patch.split("\n")) {
+        if (line.startsWith("diff --git ")) files += 1;
+        else if (line.startsWith("+") && !line.startsWith("+++ ")) added += 1;
+        else if (line.startsWith("-") && !line.startsWith("--- ")) removed += 1;
+    }
+    return { files, added, removed };
+}
+
+/**
+ * A commit: a two-line head (subject with its actions; author · time · id · size), then its diff.
+ * Opened from a compare's "Only before" list, it says the force-push dropped it and where it was kept.
+ */
 export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
     const read = useApi<Patch>(oid ? repoApi(item.name).commit(oid) : null);
     const base = itemHref("github", item.name);
@@ -21,58 +38,82 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
     const path = params.get("path");
     const parent = commit?.parents[0] ?? null;
     const links = diffLinks(item, parent, oid);
+    const totals = useMemo(() => (read.data ? patchTotals(read.data.patch) : null), [read.data]);
+    const context = { snapshot: params.get("snapshot"), ref: params.get("ref"), path };
     if (read.error && !read.data) return <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />;
     return (
         <>
             <div className="commit-head">
-                {read.data ? (
-                    <>
-                        <h2 className="commit-head-subject">{commit?.subject ?? shortOid(oid)}</h2>
-                        <Meta className="commit-head-meta">
-                            {commit ? <span>{commit.author}</span> : null}
-                            {commit ? <When at={commit.authored_at} /> : null}
-                            <span className="oid">
-                                <span className="hash">{shortOid(oid)}</span>
-                                <CopyButton value={oid} label="Copy full commit id" />
-                            </span>
-                        </Meta>
-                    </>
-                ) : (
-                    <>
-                        <Skeleton width="50%" height={18} />
-                        <Skeleton width="35%" />
-                    </>
-                )}
-                <div className="commit-head-actions">
-                    {path ? (
-                        <Link className="btn sm" href={withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Commits that changed ${path}`}>
-                            <IconHistory size={14} />
-                            File history
-                        </Link>
-                    ) : null}
-                    {commit?.parents.map((parentOid, index) => (
-                        <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Parent commit ${parentOid}`}>
-                            <IconArrowLeft size={14} />
+                <div className="commit-head-line">
+                    {read.data ? <h2 className="commit-head-subject">{commit?.subject ?? shortOid(oid)}</h2> : <Skeleton width="45%" height={18} />}
+                    <div className="commit-head-actions">
+                        {path ? (
+                            <Link className="btn sm" href={withQuery(`${base}/commits`, context)} title={`Commits that changed ${path}`}>
+                                <IconHistory size={14} />
+                                File history
+                            </Link>
+                        ) : null}
+                        {commit?.parents.map((parentOid, index) => (
+                            <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, context)} title={`Parent commit ${parentOid}`}>
+                                <IconArrowLeft size={14} />
+                                <span>
+                                    {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"}
+                                    <span className="hash hide-phone"> {shortOid(parentOid)}</span>
+                                </span>
+                            </Link>
+                        ))}
+                        <Link className="btn sm" href={withQuery(base, { oid })}>
+                            <IconFolder size={14} />
                             <span>
-                                {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"}
-                                <span className="hash hide-phone"> {shortOid(parentOid)}</span>
+                                Browse<span className="hide-phone"> files</span>
                             </span>
                         </Link>
-                    ))}
-                    <Link className="btn sm" href={withQuery(base, { oid })}>
-                        <IconFolder size={14} />
-                        <span>
-                            Browse<span className="hide-phone"> files</span>
-                        </span>
-                    </Link>
-                    <a className="btn sm" href={repoApi(item.name).archive(oid)} download>
-                        <IconDownload size={14} />
-                        .tar.gz
-                    </a>
+                        <a className="btn sm" href={repoApi(item.name).archive(oid)} download title={`The code at ${shortOid(oid)} as .tar.gz`}>
+                            <IconDownload size={14} />
+                            .tar.gz
+                        </a>
+                    </div>
                 </div>
+                {read.data ? (
+                    <Meta className="commit-head-meta">
+                        {commit ? <span>{commit.author}</span> : null}
+                        {commit ? <When at={commit.authored_at} /> : null}
+                        <span className="oid">
+                            <span className="hash">{shortOid(oid)}</span>
+                            <CopyButton value={oid} label="Copy full commit id" />
+                        </span>
+                        {totals ? (
+                            <span className="commit-head-totals">
+                                {plural(totals.files, "file")}
+                                {totals.added ? <span className="added num"> +{formatCount(totals.added)}</span> : null}
+                                {totals.removed ? <span className="removed num"> −{formatCount(totals.removed)}</span> : null}
+                            </span>
+                        ) : null}
+                    </Meta>
+                ) : (
+                    <Skeleton width="35%" />
+                )}
+                <DroppedNote item={item} />
             </div>
-            {read.data ? <PatchView key={oid} patch={read.data.patch} truncated={read.data.truncated} links={links} /> : <SkeletonList rows={10} meta={false} />}
+            {read.data ? <PatchView key={oid} patch={read.data.patch} truncated={read.data.truncated} links={links} totals={false} /> : <SkeletonList rows={10} meta={false} />}
         </>
+    );
+}
+
+/** "Dropped from master by force-push · kept in snapshot Dec 1, 17:42", for a commit opened from a compare's "Only before". */
+function DroppedNote({ item }: { item: GithubDetail }) {
+    const { params } = useLocation();
+    const time = useSnapshotTime();
+    const ref = params.get("ref");
+    const from = params.get("from");
+    if (params.get("dropped") !== "1" || !ref || !from) return null;
+    const kept = refHistory(item).get(ref)?.find((value) => value.oid === from);
+    const snapshot = kept ? item.snapshots.find((entry) => entry.name === kept.snapshot) : undefined;
+    return (
+        <span className="badge event dropped-note">
+            <IconBranch size={11} />
+            Dropped from {refName(ref)} by force-push{snapshot ? ` · kept in snapshot ${time(snapshot)}` : ""}
+        </span>
     );
 }
 
@@ -128,8 +169,14 @@ export function CompareTab({ item }: { item: GithubDetail }) {
     const to = params.get("to") ?? "";
     const ref = params.get("ref");
     const [editing, setEditing] = useState(false);
+    const changeButton = useRef<HTMLButtonElement>(null);
+    const wasEditing = useRef(false);
+    useEffect(() => {
+        if (wasEditing.current && !editing) changeButton.current?.focus();
+        wasEditing.current = editing;
+    }, [editing]);
     const read = useApi<CompareView>(from && to ? repoApi(item.name).compare(from, to) : null);
-    const fallback = useMemo(() => defaultComparison(item), [item]);
+    const fallback = useMemo(() => defaultComparison(item, ref), [item, ref]);
     // With nothing chosen, the tab opens on its best guess, such as the last force-push, at once.
     useEffect(() => {
         if (!from && !to && !editing && fallback) go(item, fallback.from, fallback.to, fallback.ref, true);
@@ -151,7 +198,7 @@ export function CompareTab({ item }: { item: GithubDetail }) {
                             {shortOid(to)}
                         </Link>
                     </span>
-                    <button type="button" className="btn sm" onClick={() => setEditing(true)}>
+                    <button ref={changeButton} type="button" className="btn sm" onClick={() => setEditing(true)}>
                         Change
                     </button>
                 </div>
@@ -161,7 +208,7 @@ export function CompareTab({ item }: { item: GithubDetail }) {
                     <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />
                 ) : read.data ? (
                     <>
-                        <CommitLists item={item} view={read.data} refName={ref ? refName(ref) : null} forced={wasForced(item, ref, from, to)} />
+                        <CommitLists item={item} view={read.data} refFull={ref} from={from} to={to} forced={wasForced(item, ref, from, to)} />
                         <PatchView key={`${from}:${to}`} patch={read.data.patch} truncated={read.data.truncated} links={diffLinks(item, from, to)} />
                     </>
                 ) : (
@@ -173,29 +220,31 @@ export function CompareTab({ item }: { item: GithubDetail }) {
 }
 
 /** The commits only one side has: on a force-push, what it dropped and what it put in their place. */
-function CommitLists({ item, view, refName: name, forced }: { item: GithubDetail; view: CompareView; refName: string | null; forced: boolean }) {
+function CommitLists({ item, view, refFull, from, to, forced }: { item: GithubDetail; view: CompareView; refFull: string | null; from: string; to: string; forced: boolean }) {
     const base = itemHref("github", item.name);
+    const name = refFull ? refName(refFull) : null;
     const { removed, added } = view;
     const rewritten = forced || removed.length > 0;
     if (removed.length === 0 && added.length === 0) return null;
-    const list = (commits: Commit[]) => (
+    // A commit opened from here keeps the compare in its URL, so its page can say where it came from.
+    const list = (commits: Commit[], dropped: boolean) => (
         <div className="list">
             {commits.map((commit) => (
-                <CommitRow key={commit.oid} commit={commit} href={`${base}/commit/${commit.oid}`} />
+                <CommitRow key={commit.oid} commit={commit} href={withQuery(`${base}/commit/${commit.oid}`, { ref: refFull, from, to, dropped: dropped && forced ? "1" : null })} />
             ))}
         </div>
     );
     return (
         <section className="compare-commits" aria-label="Commits">
             {rewritten ? (
-                <div className="banner warning">
-                    <StatusIcon tone="warning" size={16} />
-                    <div>
+                <div className="banner event">
+                    <IconBranch size={14} />
+                    <span className="banner-text">
                         <strong>{name ? `${name} was force-pushed` : "History was rewritten"}</strong>
                         {" · "}
                         {plural(removed.length, "commit")} dropped, {plural(added.length, "commit")} added
                         {view.more ? " (lists cut at 50)" : ""}
-                    </div>
+                    </span>
                 </div>
             ) : null}
             <div className={removed.length > 0 && added.length > 0 ? "compare-columns" : undefined}>
@@ -204,7 +253,7 @@ function CommitLists({ item, view, refName: name, forced }: { item: GithubDetail
                         <h3 className="section-title">
                             Only before <span className="count">{removed.length}</span>
                         </h3>
-                        {list(removed)}
+                        {list(removed, true)}
                     </div>
                 ) : null}
                 {added.length > 0 ? (
@@ -212,7 +261,7 @@ function CommitLists({ item, view, refName: name, forced }: { item: GithubDetail
                         <h3 className="section-title">
                             {removed.length > 0 ? "Only after" : "Commits"} <span className="count">{added.length}</span>
                         </h3>
-                        {list(added)}
+                        {list(added, false)}
                     </div>
                 ) : null}
             </div>
@@ -224,10 +273,14 @@ function go(item: GithubDetail, from: string, to: string, ref: string | null, re
     navigate(withQuery(`${itemHref("github", item.name)}/compare`, { from, to, ref }), { replace });
 }
 
-/** The newest force-push, else the newest change of the default branch, else of any ref. */
-function defaultComparison(item: GithubDetail): { ref: string; from: string; to: string } | null {
+/** For the ref the other tabs had open, its newest change; else the newest force-push, else the default branch's newest change, else any ref's. */
+function defaultComparison(item: GithubDetail, ref: string | null): { ref: string; from: string; to: string } | null {
     const changes = item.snapshots.flatMap((snapshot) => snapshot.changes).filter((change) => change.previous_oid && change.oid);
-    const pick = changes.find((change) => change.forced) ?? changes.find((change) => change.ref === item.default_branch) ?? changes[0];
+    const pick =
+        (ref ? changes.find((change) => change.ref === ref) : undefined) ??
+        changes.find((change) => change.forced) ??
+        changes.find((change) => change.ref === item.default_branch) ??
+        changes[0];
     return pick && pick.previous_oid && pick.oid ? { ref: pick.ref, from: pick.previous_oid, to: pick.oid } : null;
 }
 
@@ -271,8 +324,22 @@ function CompareForm({
             />
         </div>
     );
+    // Opening the panel moves focus into it; Escape closes it.
+    const panel = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        panel.current?.querySelector<HTMLElement>("[role=radio][aria-checked=true], button")?.focus();
+    }, []);
     return (
-        <div className="compare-form">
+        <div
+            ref={panel}
+            className="compare-form"
+            onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest(".picker-pop"))) {
+                    event.preventDefault();
+                    onDone();
+                }
+            }}
+        >
             {mode === "ref" ? (
                 <RefForm item={item} refs={refs} history={history} initialRef={initialRef} from={from} to={to} onDone={onDone} modeSwitch={modeSwitch} />
             ) : (
@@ -301,7 +368,7 @@ function RefForm({
     onDone: () => void;
     modeSwitch: ReactNode;
 }) {
-    const time = useSnapshotTime(item.snapshots);
+    const time = useSnapshotTime();
     const [ref, setRef] = useState(initialRef && refs.includes(initialRef) ? initialRef : (refs[0] ?? ""));
     const values = history.get(ref) ?? [];
     const [fromOid, setFromOid] = useState(values.some((value) => value.oid === from) ? from : (values.at(-2)?.oid ?? ""));
@@ -332,15 +399,17 @@ function RefForm({
     const valueOptions: PickerOption<string>[] = [...values].reverse().map((value) => {
         const snapshot = snapshotOf(value.snapshot);
         const change = snapshot?.changes.find((candidate) => candidate.ref === ref);
+        const initial = snapshot !== undefined && snapshot === item.snapshots.at(-1);
+        const when = snapshot ? time(snapshot) : "";
         return {
             value: value.oid,
-            text: `${value.oid} ${snapshot ? time(snapshot) : value.takenAt}`,
+            text: `${value.oid} ${when}`,
             label: (
                 <>
-                    <span className="hash">{shortOid(value.oid)}</span> {snapshot ? time(snapshot) : value.takenAt}
+                    <span className="hash">{shortOid(value.oid)}</span> {when}
                 </>
             ),
-            chips: change ? <ChangeBadge change={change} /> : undefined,
+            chips: initial ? <Badge>initial copy</Badge> : change ? <ChangeBadge change={change} /> : undefined,
         };
     });
     return (

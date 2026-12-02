@@ -3,15 +3,15 @@ import { repoApi } from "../../api/client";
 import type { BlobView, Log, TreeEntry } from "../../api/types";
 import { FileView, type LineRange } from "../../components/LazyDiff";
 import { FileRow } from "../../components/DownloadRow";
-import { IconDownload, IconFile, IconFileArchive, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
+import { IconDownload, IconExternal, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
 import { CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
 import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
-import { About } from "../../components/ItemFacts";
 import type { GithubDetail } from "../Item";
-import { Pickers, useSelection } from "./selection";
+import { usePageMenu } from "../../lib/pageMenu";
+import { ForcePushStrip, Pickers, useSelection } from "./selection";
 
 function parent(path: string) {
     return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -105,23 +105,33 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         path: file ?? (path || null),
     });
 
+    // On a phone, History and .tar.gz live in the ⋯ menu.
+    const archive = selection.oid ? repo.archive(selection.oid) : null;
+    usePageMenu(
+        [
+            { label: "History", icon: <IconHistory size={14} />, href: historyHref },
+            { label: ".tar.gz", icon: <IconDownload size={14} />, href: archive ?? undefined, download: true, disabled: !archive },
+        ],
+        `${historyHref}|${archive ?? ""}`,
+    );
+
     return (
         <div ref={anchor} className={file ? "tab-stack file-open" : "tab-stack"}>
-            {!file && !path ? <About item={item} /> : null}
+            <ForcePushStrip item={item} selection={selection} />
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
                 {file ? null : <Breadcrumbs repo={repoName} path={path} dirHref={dirHref} />}
-                <div className="toolbar-end">
+                <div className="toolbar-end hide-phone">
                     {file ? null : (
-                        <Link className="btn sm" href={historyHref} title={`Commits that changed ${path || "the repository"}`} aria-label="History">
+                        <Link className="btn sm" href={historyHref} title={`Commits that changed ${path || "the repository"}`}>
                             <IconHistory size={14} />
-                            <span className="hide-phone">History</span>
+                            History
                         </Link>
                     )}
                     {selection.oid ? (
-                        <a className="btn sm" href={repo.archive(selection.oid)} download title={`.tar.gz of ${shortOid(selection.oid)}`} aria-label="Download .tar.gz">
+                        <a className="btn sm" href={repo.archive(selection.oid)} download title={`The code at ${shortOid(selection.oid)} as .tar.gz`}>
                             <IconDownload size={14} />
-                            <span className="hide-phone">.tar.gz</span>
+                            .tar.gz
                         </a>
                     ) : (
                         <button type="button" className="btn sm" disabled>
@@ -159,7 +169,7 @@ export function CodeTab({ item }: { item: GithubDetail }) {
 function Breadcrumbs({ repo, path, dirHref }: { repo: string; path: string; dirHref: (dir: string) => string }) {
     const parts = path ? path.split("/") : [];
     return (
-        <nav className="path-crumbs mono" aria-label="Path">
+        <nav className={parts.length === 0 ? "path-crumbs mono hide-phone" : "path-crumbs mono"} aria-label="Path">
             {parts.length === 0 ? <span className="path-current">{repo}</span> : <Link href={dirHref("")}>{repo}</Link>}
             {parts.map((part, index) => {
                 const dir = parts.slice(0, index + 1).join("/");
@@ -321,16 +331,17 @@ function Blob({
                 </span>
                 <FileCommit name={name} oid={oid} path={path} />
                 <span className="file-bar-end">
-                    <Link className="btn sm" href={historyHref} aria-label="History" title={`Commits that changed ${path}`}>
+                    <Link className="btn sm hide-phone" href={historyHref} title={`Commits that changed ${path}`}>
                         <IconHistory size={14} />
-                        <span className="hide-phone">History</span>
+                        History
                     </Link>
-                    <a className="btn icon sm phone-only" href={repoApi(name).archive(oid)} download aria-label="Download .tar.gz" title={`.tar.gz of ${shortOid(oid)}`}>
-                        <IconFileArchive size={14} />
+                    <a className="btn sm" href={`${repoApi(name).raw(oid, path)}&inline=1`} target="_blank" rel="noreferrer noopener" title={`${fileName} as plain text in a new tab`}>
+                        <IconExternal size={14} />
+                        Raw
                     </a>
                     <a className="btn sm" href={repoApi(name).raw(oid, path)} download={fileName} title={`Download ${fileName}`}>
                         <IconDownload size={14} />
-                        Raw
+                        Download
                     </a>
                 </span>
             </div>

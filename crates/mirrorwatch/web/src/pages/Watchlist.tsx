@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { api, get, lookupUrl } from "../api/client";
 import type { ItemSummary, Kind, Lookup, Watchlist, WatchlistEntry } from "../api/types";
-import { IconCheck, IconPencil, IconPlus, IconTrash, IconX } from "../components/icons";
+import { IconCheck, IconChevronDown, IconPencil, IconPlus, IconTrash, IconX } from "../components/icons";
 import { Page } from "../components/Shell";
 import { Empty, ErrorState, KindIcon, Segmented, SkeletonList, Spinner, StatusIcon, Switch } from "../components/ui";
 import { refreshOverview, useOverview } from "../lib/overviewStore";
@@ -93,55 +93,65 @@ function useLookup(name: string | null): LookupState | null {
     return state?.name === name ? state : null;
 }
 
-/** Where the name was found, as the kind to preselect and a line to show. */
-function lookupVerdict(result: Lookup | null): { kind: Kind | null; text: string; tone: "ok" | "warning" | "neutral" } | null {
+type Verdict = { kind: Kind | null; text: string; tone: "ok" | "warning" | "neutral"; missing: boolean };
+
+/** Where the name was found: the kind to preselect, a line to show, and whether it exists at all. */
+function lookupVerdict(result: Lookup | null, urlKind: Kind | null): Verdict | null {
     if (!result) return null;
+    if (urlKind) {
+        const presence = result[urlKind];
+        if (presence === "found") return { kind: urlKind, text: `Found on ${KIND_LABEL[urlKind]}`, tone: "ok", missing: false };
+        if (presence === "missing") return { kind: urlKind, text: `Not found on ${KIND_LABEL[urlKind]}`, tone: "warning", missing: true };
+        return null;
+    }
     const github = result.github === "found";
     const hf = result.huggingface === "found";
-    if (github && hf) return { kind: null, text: "On both GitHub and Hugging Face: pick one", tone: "neutral" };
-    if (github) return { kind: "github", text: "Found on GitHub", tone: "ok" };
-    if (hf) return { kind: "huggingface", text: "Found on Hugging Face", tone: "ok" };
-    if (result.github === "missing" && result.huggingface === "missing") return { kind: null, text: "Not found on GitHub or Hugging Face", tone: "warning" };
+    if (github && hf) return { kind: null, text: "On both GitHub and Hugging Face: pick one", tone: "neutral", missing: false };
+    if (github) return { kind: "github", text: "Found on GitHub", tone: "ok", missing: false };
+    if (hf) return { kind: "huggingface", text: "Found on Hugging Face", tone: "ok", missing: false };
+    if (result.github === "missing" && result.huggingface === "missing") return { kind: null, text: "Not found on GitHub or Hugging Face", tone: "warning", missing: true };
     return null;
 }
 
 /**
- * One input. For a bare owner/name the kind comes from where the name exists; a pasted URL
- * decides it outright. Note, kind and the releases switch show once there is text.
+ * One input. The kind comes from a pasted URL, else from where the name exists; once known it shows
+ * as a chip that can still be changed. A name found nowhere takes a second click to add.
  */
 function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key: string) => void }) {
     const { params } = useLocation();
     const preset = parseItemKey(params.get("add"));
     const [chosenKind, setChosenKind] = useState<Kind | null>(preset?.kind ?? null);
+    const [choosing, setChoosing] = useState(false);
     const [input, setInput] = useState(preset?.name ?? "");
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(true);
     const [attempted, setAttempted] = useState(false);
+    const [armed, setArmed] = useState(false);
     const action = useAction();
     const field = useRef<HTMLInputElement>(null);
     const parsed = parseInput(input);
-    const fromUrl = parsed.kind !== null;
     const valid = NAME_PATTERN.test(parsed.name);
-    const lookup = useLookup(!fromUrl && valid ? parsed.name : null);
-    const verdict = lookupVerdict(lookup?.result ?? null);
+    const lookup = useLookup(valid ? parsed.name : null);
+    const verdict = lookupVerdict(lookup?.result ?? null, parsed.kind);
     // A URL decides; then the user's own pick; then where the name was found; GitHub otherwise.
     const kind: Kind = parsed.kind ?? chosenKind ?? verdict?.kind ?? "github";
+    const detected = parsed.kind !== null || (verdict?.kind ?? null) !== null;
     const duplicate = valid && entries.some((entry) => entryKey(entry) === entryKey({ kind, name: parsed.name }));
-    const problem = !input.trim()
-        ? "Enter owner/name or a URL"
-        : !valid
-          ? "Use owner/name, or paste a GitHub or Hugging Face URL"
-          : duplicate
-            ? `${parsed.name} is already on the watchlist`
-            : null;
+    const problem = !input.trim() ? "Enter owner/name or a URL" : !valid ? "Use owner/name, or paste a GitHub or Hugging Face URL" : null;
     const open = input.trim() !== "";
-    const label = `Add ${KIND_LABEL[kind]} ${kind === "github" ? "repository" : "model"}`;
+    const missing = verdict?.missing === true;
+    const noun = `${KIND_LABEL[kind]} ${kind === "github" ? "repository" : "model"}`;
+    const label = duplicate ? "Already watched" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${noun}`;
 
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         setAttempted(true);
-        if (problem) {
+        if (problem || duplicate) {
             field.current?.focus();
+            return;
+        }
+        if (missing && !armed) {
+            setArmed(true);
             return;
         }
         const entry: WatchlistEntry = { kind, name: parsed.name, note: note.trim() || null, releases: kind === "github" && releases };
@@ -149,15 +159,33 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
             setInput("");
             setNote("");
             setChosenKind(null);
+            setChoosing(false);
             setReleases(true);
             setAttempted(false);
+            setArmed(false);
             if (params.get("add")) navigate("/watchlist", { replace: true });
-            toast("added · first copy runs now", { tone: "ok", subject: { label: entry.name, href: itemHref(entry.kind, entry.name) } });
+            toast("Added · first copy runs now", { tone: "ok", subject: { label: entry.name, href: itemHref(entry.kind, entry.name) } });
             onAdded(entryKey(entry));
             field.current?.focus();
         }
     };
-    const shownProblem = (attempted || duplicate) && input.trim() ? problem : attempted ? problem : null;
+    const shownProblem = attempted ? problem : null;
+    const status = duplicate ? (
+        <>
+            <StatusIcon tone="warning" size={14} />
+            {parsed.name} is already on the watchlist
+        </>
+    ) : !valid ? null : lookup?.loading ? (
+        <>
+            <Spinner size={12} />
+            Looking it up…
+        </>
+    ) : verdict ? (
+        <>
+            <StatusIcon tone={verdict.tone} size={14} />
+            {verdict.text}
+        </>
+    ) : null;
     return (
         <form className={open ? "card add-row open" : "card add-row"} onSubmit={(event) => void submit(event)} noValidate>
             <div className="add-main">
@@ -169,7 +197,9 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                     onChange={(event) => {
                         setInput(event.target.value);
                         setChosenKind(null);
+                        setChoosing(false);
                         setAttempted(false);
+                        setArmed(false);
                         action.clearError();
                     }}
                     placeholder="owner/name or URL"
@@ -181,7 +211,7 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                     aria-describedby="add-problem add-lookup"
                 />
                 {open ? (
-                    <button type="submit" className="btn primary add-button" disabled={action.busy}>
+                    <button type="submit" className={missing || duplicate ? "btn add-button" : "btn primary add-button"} disabled={action.busy || duplicate}>
                         {action.busy ? <Spinner /> : null}
                         {label}
                     </button>
@@ -189,11 +219,12 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
             </div>
             {open ? (
                 <div className="add-options">
-                    {fromUrl ? (
-                        <span className="add-kind-note">
-                            <KindIcon kind={kind} size={14} />
+                    {detected && !choosing ? (
+                        <button type="button" className="kind-chip" onClick={() => setChoosing(true)} aria-label={`${KIND_LABEL[kind]}: change`} title="Change the site">
+                            <KindIcon kind={kind} size={13} />
                             {KIND_LABEL[kind]}
-                        </span>
+                            <IconChevronDown size={12} className="icon faint" />
+                        </button>
                     ) : (
                         <Segmented
                             label="Kind"
@@ -202,21 +233,14 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                                 { value: "github", label: "GitHub" },
                                 { value: "huggingface", label: "Hugging Face" },
                             ]}
-                            onChange={setChosenKind}
+                            onChange={(next) => {
+                                setChosenKind(next);
+                                setArmed(false);
+                            }}
                         />
                     )}
-                    <span id="add-lookup" className={verdict ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
-                        {fromUrl || !valid ? null : lookup?.loading ? (
-                            <>
-                                <Spinner size={12} />
-                                Looking it up…
-                            </>
-                        ) : verdict ? (
-                            <>
-                                <StatusIcon tone={verdict.tone} size={14} />
-                                {verdict.text}
-                            </>
-                        ) : null}
+                    <span id="add-lookup" className={duplicate ? "add-lookup tone-warning" : verdict ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
+                        {status}
                     </span>
                     <input className="input add-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note (optional)" aria-label="Note" />
                     {kind === "github" ? <Switch checked={releases} onChange={setReleases} label="Keep releases" /> : null}
@@ -229,82 +253,99 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
     );
 }
 
+/** The watchlist as a table in the Overview's style. A removed row stays, dimmed, with Undo, until the page is left. */
 function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[]; highlight: string | null; onChanged: () => void }) {
-    const [focusKey, setFocusKey] = useState<string | null>(null);
     const listRef = useRef<HTMLUListElement>(null);
     const overview = useOverview();
     const summaries = new Map(overview.data?.items.map((item) => [entryKey(item), item]) ?? []);
-    const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
-
-    useEffect(() => {
-        if (!focusKey) return;
-        const target = listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"] .entry-name`);
-        if (target) {
-            target.focus();
-            setFocusKey(null);
-        }
-    }, [focusKey, entries]);
+    const [removed, setRemoved] = useState<Map<string, WatchlistEntry>>(new Map());
+    const live = new Set(entries.map(entryKey));
+    const rows = [...entries, ...[...removed.values()].filter((entry) => !live.has(entryKey(entry)))].sort((a, b) => a.name.localeCompare(b.name));
 
     useEffect(() => {
         if (!highlight) return;
         listRef.current?.querySelector(`[data-key="${CSS.escape(highlight)}"]`)?.scrollIntoView({ block: "nearest" });
     }, [highlight, entries]);
 
-    if (entries.length === 0) return <Empty>Nothing watched yet</Empty>;
+    if (rows.length === 0) return <Empty>Nothing watched yet</Empty>;
 
-    // Stopping is harmless, as the copies stay, so it acts at once; Undo puts the entry back as it was.
     const remove = async (target: WatchlistEntry) => {
-        const index = sorted.findIndex((entry) => entryKey(entry) === entryKey(target));
-        const next = sorted[index + 1] ?? sorted[index - 1] ?? null;
         try {
             await api.removeEntry(target.kind, target.name);
         } catch (error) {
-            toast(`couldn't stop watching: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } });
+            toast(`Couldn't stop watching: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } });
             return;
         }
-        setFocusKey(next ? entryKey(next) : null);
-        toast("no longer watched · copies stay", {
-            tone: "neutral",
-            subject: { label: target.name, href: itemHref(target.kind, target.name) },
-            action: {
-                label: "Undo",
-                run: () =>
-                    void api.addEntry({ kind: target.kind, name: target.name, note: target.note, releases: target.releases }).then(
-                        () => {
-                            toast("watched again", { tone: "ok", subject: { label: target.name, href: itemHref(target.kind, target.name) } });
-                            setFocusKey(entryKey(target));
-                            onChanged();
-                        },
-                        (error: unknown) => toast(`couldn't watch it again: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } }),
-                    ),
-            },
+        setRemoved((previous) => new Map(previous).set(entryKey(target), target));
+        onChanged();
+    };
+    // Undo puts the entry back exactly as it was: its note and its releases setting.
+    const undo = async (target: WatchlistEntry) => {
+        try {
+            await api.addEntry({ kind: target.kind, name: target.name, note: target.note, releases: target.releases });
+        } catch (error) {
+            toast(`Couldn't watch it again: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } });
+            return;
+        }
+        setRemoved((previous) => {
+            const next = new Map(previous);
+            next.delete(entryKey(target));
+            return next;
         });
         onChanged();
+        window.setTimeout(() => listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(entryKey(target))}"] .entry-name`)?.focus(), 300);
     };
     return (
         <ul className="list entry-list" ref={listRef} aria-label="Watched items">
-            <li className="entry-head" aria-hidden="true">
+            <li className="list-head entry-head" aria-hidden="true">
                 <span />
                 <span>Item</span>
                 <span>Note</span>
                 <span>Releases</span>
                 <span />
             </li>
-            {sorted.map((entry) => (
-                <EntryRow
-                    key={entryKey(entry)}
-                    entry={entry}
-                    summary={summaries.get(entryKey(entry)) ?? null}
-                    highlighted={highlight === entryKey(entry)}
-                    onChanged={onChanged}
-                    onRemove={() => void remove(entry)}
-                />
-            ))}
+            {rows.map((entry) => {
+                const key = entryKey(entry);
+                return removed.has(key) && !live.has(key) ? (
+                    <RemovedRow key={key} entry={entry} onUndo={() => void undo(entry)} />
+                ) : (
+                    <EntryRow
+                        key={key}
+                        entry={entry}
+                        summary={summaries.get(key) ?? null}
+                        highlighted={highlight === key}
+                        onChanged={onChanged}
+                        onRemove={() => void remove(entry)}
+                    />
+                );
+            })}
         </ul>
     );
 }
 
-/** A watched item's settings: the note edits in place, the releases switch acts at once. */
+function RemovedRow({ entry, onUndo }: { entry: WatchlistEntry; onUndo: () => void }) {
+    const undo = useRef<HTMLButtonElement>(null);
+    useEffect(() => undo.current?.focus(), []);
+    return (
+        <li className="list-row entry removed" data-key={entryKey(entry)}>
+            <KindIcon kind={entry.kind} />
+            <span className="entry-item">
+                <span className="entry-name">{entry.name}</span>
+            </span>
+            <span className="entry-removed" role="status">
+                Removed · copies stay
+            </span>
+            <span />
+            <span className="entry-actions">
+                <button ref={undo} type="button" className="btn sm" onClick={onUndo}>
+                    Undo
+                </button>
+            </span>
+        </li>
+    );
+}
+
+/** A watched item's settings: the note edits in place, the releases switch saves at once. */
 function EntryRow({
     entry,
     summary,
@@ -323,7 +364,13 @@ function EntryRow({
     const [note, setNote] = useState("");
     // The switch shows the new value while it saves, and goes back if saving fails.
     const [releases, setReleases] = useState(entry.releases);
+    const [savedReleases, setSavedReleases] = useState(false);
     useEffect(() => setReleases(entry.releases), [entry.releases]);
+    useEffect(() => {
+        if (!savedReleases) return;
+        const timer = window.setTimeout(() => setSavedReleases(false), 1800);
+        return () => window.clearTimeout(timer);
+    }, [savedReleases]);
     const noteAction = useAction();
     const releasesAction = useAction();
     const editButton = useRef<HTMLButtonElement>(null);
@@ -356,15 +403,18 @@ function EntryRow({
     };
     const toggleReleases = (value: boolean) => {
         setReleases(value);
+        setSavedReleases(false);
         void releasesAction.run(() => api.editEntry(entry.kind, entry.name, { note: entry.note, releases: value })).then((ok) => {
-            if (ok) onChanged();
-            else {
+            if (ok) {
+                setSavedReleases(true);
+                onChanged();
+            } else {
                 setReleases(!value);
-                toast("couldn't change releases", { tone: "danger", subject: { label: entry.name } });
+                toast("Couldn't change releases", { tone: "danger", subject: { label: entry.name } });
             }
         });
     };
-    const className = ["entry", highlighted ? "highlight" : "", editing ? "editing" : ""].filter(Boolean).join(" ");
+    const className = ["list-row", "entry", highlighted ? "highlight" : "", editing ? "editing" : ""].filter(Boolean).join(" ");
     return (
         <li className={className} data-key={entryKey(entry)} ref={row}>
             <KindIcon kind={entry.kind} />
@@ -402,7 +452,19 @@ function EntryRow({
                 )}
             </span>
             <span className="entry-releases" title={github ? undefined : "Models have no releases"}>
-                {github ? <Switch checked={releases} onChange={toggleReleases} label={releases ? "kept" : "off"} /> : <span className="faint">—</span>}
+                {github ? (
+                    <>
+                        <Switch checked={releases} onChange={toggleReleases} label={releases ? "kept" : "off"} ariaLabel={`Keep releases for ${entry.name}`} />
+                        {savedReleases ? (
+                            <span className="saved-inline" role="status">
+                                <IconCheck size={12} />
+                                Saved
+                            </span>
+                        ) : null}
+                    </>
+                ) : (
+                    <span className="faint">—</span>
+                )}
             </span>
             <span className="entry-actions">
                 {/* Keyed apart: reusing the Edit button as Save would submit the form from the click on Edit. */}

@@ -12,14 +12,33 @@ export interface LineRange {
     end: number;
 }
 
-const THEMES = { dark: "pierre-dark", light: "pierre-light" } as const;
+const THEMES = { dark: "github-dark-default", light: "github-light-default" } as const;
 
 // Shown only for the moment before a file's full text arrives and gives the exact count.
 i18n.set({ messages: { unknownUnmodifiedLines: "Unmodified lines below" } });
 
+// The page's own surface behind the code, whatever the syntax theme. A removed or added line takes a stronger share of red or green than the library's default, in
+// both the line and its number, so the two read apart at a glance.
+const LINE_TINT_CSS = `
+:host {
+    --diffs-light-bg: var(--raised);
+    --diffs-dark-bg: var(--raised);
+}
+[data-line][data-line-type^="change-"],
+[data-column-number][data-line-type^="change-"],
+[data-no-newline][data-line-type^="change-"] {
+    --mix-light: 84%;
+    --mix-dark: 80%;
+}
+[data-column-number][data-line-type^="change-"] {
+    --mix-light: 74%;
+    --mix-dark: 70%;
+}
+`;
+
 function useCodeOptions() {
     const theme = useTheme();
-    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: "scroll" }) as const, [theme]);
+    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [theme]);
 }
 
 // Building the highlighted DOM blocks the main thread: 330 ms for a 250 KB file, over a second
@@ -130,6 +149,15 @@ const STATUS: Record<FileDiffMetadata["type"], string> = {
     deleted: "deleted",
 };
 
+/** GitHub's letters for a file in a change list: modified, added, deleted, renamed. */
+const MARK: Record<FileDiffMetadata["type"], string> = {
+    change: "M",
+    "rename-pure": "R",
+    "rename-changed": "R",
+    new: "A",
+    deleted: "D",
+};
+
 function fileId(index: number) {
     return `diff-file-${index}`;
 }
@@ -201,7 +229,7 @@ export function PathName({ path }: { path: string }) {
 }
 
 /** Every file of a unified diff with a list that jumps to each, Collapse all and Expand all. */
-export function PatchView({ patch, truncated, links }: { patch: string; truncated: boolean; links?: DiffLinks }) {
+export function PatchView({ patch, truncated, links, totals: showTotals = true }: { patch: string; truncated: boolean; links?: DiffLinks; totals?: boolean }) {
     // Deleted files first: in a force-push or a takedown commit they are usually the point.
     const files = useMemo(
         () =>
@@ -268,7 +296,9 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                     {files.map((file, index) => (
                         <li key={fileId(index)}>
                             <a href={`#${fileId(index)}`} className="diff-file-link">
-                                <span className="diff-dot" data-type={file.type} aria-hidden="true" />
+                                <span className="diff-mark" data-type={file.type} title={STATUS[file.type]}>
+                                    {MARK[file.type]}
+                                </span>
                                 <span className="mono diff-file-path">
                                     <PathName path={file.name} />
                                 </span>
@@ -287,12 +317,13 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
             </nav>
         ) : null;
     return (
-        <div className={fileList ? "diff with-files" : "diff"}>
-            <div className="diff-summary">
+        <div className="diff">
+            {/* The summary spans the full width, so the file list and the first diff start on one line. */}
+            {showTotals || files.length > 1 || truncated || plain ? (
                 <div className="diff-summary-head">
                     <span className="strong">{files.length === 1 ? "1 file" : `${formatCount(files.length)} files`}</span>
-                    {totals.added ? <span className="added num">+{formatCount(totals.added)}</span> : null}
-                    {totals.removed ? <span className="removed num">−{formatCount(totals.removed)}</span> : null}
+                    {showTotals && totals.added ? <span className="added num">+{formatCount(totals.added)}</span> : null}
+                    {showTotals && totals.removed ? <span className="removed num">−{formatCount(totals.removed)}</span> : null}
                     {truncated ? <span className="tone-warning">cut at 2 MiB</span> : null}
                     {plain ? <span className="faint">plain text: over 128 KiB</span> : null}
                     {files.length > 1 && !plain ? (
@@ -309,8 +340,9 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                         </span>
                     ) : null}
                 </div>
+            ) : null}
+            <div className={fileList ? "diff-grid with-files" : "diff-grid"}>
                 {fileList}
-            </div>
             <div className="diff-body">
                 {plain ? (
                     <div className="card">
@@ -332,8 +364,23 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                     ))
                 )}
             </div>
+            </div>
         </div>
     );
+}
+
+// The rendered metrics: 20 px rows, a collapsed-lines separator, and the host's padding.
+const ROW_PX = 20;
+const SEPARATOR_PX = 43;
+const HOST_PADDING_PX = 28;
+
+/** How tall a file's diff will draw, from its hunks: every shown line, plus a separator per gap. */
+function estimatedHeight(file: FileDiffMetadata) {
+    const first = file.hunks[0];
+    const leading = first && Math.max(first.additionStart, first.deletionStart) > 1 ? 1 : 0;
+    const partial = file.isPartial && file.type !== "new" && file.type !== "deleted";
+    const separators = Math.max(0, file.hunks.length - 1) + leading + (partial ? 1 : 0);
+    return file.unifiedLineCount * ROW_PX + separators * SEPARATOR_PX + HOST_PADDING_PX;
 }
 
 /** A file git calls binary: no hunks, and not a plain rename. */
@@ -386,12 +433,19 @@ function DiffFile({
     const options = useCodeOptions();
     const binary = isBinary(file);
     const hydrated = useHydrated(file, links?.load, open && !binary);
+    // Until the highlighter draws, the file keeps the height it will have, so nothing below it jumps.
+    const [drawn, setDrawn] = useState(false);
+    const diffHost = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!open) setDrawn(false);
+    }, [open]);
     const selectRef = useRef(onSelect);
     selectRef.current = onSelect;
     const diffOptions = useMemo(
         () => ({
             ...options,
             diffStyle: "unified" as const,
+            diffIndicators: "classic" as const,
             disableFileHeader: true,
             loadDiffFiles: links?.load,
             expansionLineCount: 20,
@@ -399,6 +453,10 @@ function DiffFile({
             controlledSelection: true,
             lineHoverHighlight: "number" as const,
             onLineSelected: (range: SelectedLineRange | null) => selectRef.current(range),
+            // The first render can come before any rows; the reserved height holds until rows exist.
+            onPostRender: () => {
+                if (diffHost.current?.querySelector("diffs-container")?.shadowRoot?.querySelector("[data-line]")) setDrawn(true);
+            },
         }),
         [options, links?.load],
     );
@@ -430,7 +488,7 @@ function DiffFile({
                 binary ? (
                     <BinaryPreview file={file} links={links} />
                 ) : (
-                    <div className="code-host">
+                    <div ref={diffHost} className="code-host" style={drawn ? undefined : { minHeight: estimatedHeight(file) }}>
                         <FileDiff fileDiff={hydrated ?? file} selectedLines={selected} options={diffOptions} />
                     </div>
                 )
@@ -462,7 +520,7 @@ export function TextDiff({ name, before, after }: { name: string; before: string
             <MultiFileDiff
                 oldFile={{ name, contents: before }}
                 newFile={{ name, contents: after }}
-                options={{ ...options, diffStyle: "unified", disableFileHeader: true }}
+                options={{ ...options, diffStyle: "unified", diffIndicators: "classic", disableFileHeader: true }}
             />
         </div>
     );

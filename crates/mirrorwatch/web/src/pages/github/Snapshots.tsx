@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
 import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
-import { CopyButton, Empty } from "../../components/ui";
+import { Badge, CopyButton, Empty } from "../../components/ui";
 import { compareRefs, formatFull, plural, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
@@ -12,7 +12,7 @@ const PAGE = 30;
 
 export function SnapshotsTab({ item }: { item: GithubDetail }) {
     const [shown, setShown] = useState(PAGE);
-    const time = useSnapshotTime(item.snapshots);
+    const time = useSnapshotTime();
     if (item.snapshots.length === 0) return <Empty>No snapshots yet</Empty>;
     const oldest = item.snapshots.at(-1);
     return (
@@ -37,7 +37,7 @@ function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: Github
     const changes = [...snapshot.changes].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
     const branches = changes.filter((change) => refKind(change.ref) === "branch").length;
     const tags = changes.filter((change) => refKind(change.ref) === "tag").length;
-    const summary = initial ? `Initial copy · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}` : plural(changes.length, "change");
+    const summary = initial ? `${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}` : plural(changes.length, "change");
     return (
         <li className="snapshot">
             <button type="button" className="snapshot-when" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -45,7 +45,8 @@ function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: Github
                 <time dateTime={snapshot.taken_at} title={formatFull(snapshot.taken_at)}>
                     {time}
                 </time>
-                {newest ? <span className="badge">newest</span> : null}
+                {newest ? <Badge>newest</Badge> : null}
+                {initial ? <Badge>initial copy</Badge> : null}
             </button>
             <div className="snapshot-body">
                 {open ? (
@@ -72,7 +73,10 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
     const verb = changeVerb(change);
     const deleted = verb === "deleted";
     const tag = refKind(change.ref) === "tag";
-    const browse = deleted ? (change.previous_oid ? withQuery(base, { oid: change.previous_oid }) : null) : withQuery(base, { snapshot, ref: change.ref });
+    // A deleted ref opens in the snapshot before, the last one that still had it.
+    const index = item.snapshots.findIndex((entry) => entry.name === snapshot);
+    const before = item.snapshots[index + 1]?.name ?? null;
+    const browse = deleted ? (before ? withQuery(base, { snapshot: before, ref: change.ref }) : null) : withQuery(base, { snapshot, ref: change.ref });
     const label = (
         <>
             {tag ? <IconTag size={13} /> : <IconBranch size={13} />}

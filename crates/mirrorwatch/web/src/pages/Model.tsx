@@ -3,12 +3,10 @@ import { blobUrl, getText, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
 import { FileView, TextDiff } from "../components/LazyDiff";
-import { About } from "../components/ItemFacts";
-import { IconChevronRight, IconDiff, IconDownload, IconFile } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList } from "../components/ui";
-import { baseName, formatBytes, formatFull, formatStamp, plural } from "../lib/format";
+import { IconChevronRight, IconDiff, IconDownload, IconFile, IconX } from "../components/icons";
+import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList, When } from "../components/ui";
+import { baseName, formatBytes, plural } from "../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../lib/router";
-import { useNow } from "../lib/useApi";
 import type { ModelDetail } from "./Item";
 
 const VIEWABLE_MAX = 1_000_000;
@@ -34,8 +32,22 @@ function useOpenFile(): OpenFile | null {
     return rev && path ? { rev, path, diff: params.get("diff") === "1" } : null;
 }
 
+// True while the open file's history entry is one this page pushed, so closing it can go Back.
+let pushedOpen = false;
+
+/** Opening a file adds a history entry, so Back closes it; switching files replaces it; closing goes back to before. */
 function setOpenFile(next: OpenFile | null) {
-    navigate(hrefWithParams({ rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null }), { replace: true });
+    const href = hrefWithParams({ rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null });
+    const isOpen = new URLSearchParams(window.location.search).has("file");
+    if (next && !isOpen) {
+        pushedOpen = true;
+        navigate(href);
+    } else if (!next && pushedOpen) {
+        pushedOpen = false;
+        window.history.back();
+    } else {
+        navigate(href, { replace: true });
+    }
 }
 
 /** A model's revisions, newest first; each opens to its files. Esc closes an open file. */
@@ -51,7 +63,6 @@ export function ModelBody({ item }: { item: ModelDetail }) {
     }, [openFile]);
     return (
         <div className="tab-stack">
-            <About item={item} />
             {item.revisions.length === 0 ? (
                 <Empty>No revision kept yet</Empty>
             ) : (
@@ -85,7 +96,6 @@ function Revision({
     current: boolean;
     openFile: OpenFile | null;
 }) {
-    const now = useNow();
     const [expanded, setExpanded] = useState(current || openFile !== null);
     const open = expanded || openFile !== null;
     const total = revision.files.reduce((sum, file) => sum + file.size, 0);
@@ -144,12 +154,14 @@ function Revision({
                         <span>first kept</span>
                     )}
                 </Meta>
-                <time className="revision-when" dateTime={revision.first_seen_at} title={`First seen ${formatFull(revision.first_seen_at)}`}>
-                    {formatStamp(revision.first_seen_at, now)}
-                </time>
+                <span className="revision-when" title="First seen">
+                    <When at={revision.first_seen_at} />
+                </span>
                 <a className="btn sm revision-archive" href={revisionArchiveUrl(name, revision.revision)} download title={`Every kept file of ${revision.revision.slice(0, 7)}, at its path`}>
                     <IconDownload size={14} />
-                    <span className="hide-phone">.tar</span>
+                    <span>
+                        All files<span className="hide-phone"> (.tar)</span>
+                    </span>
                 </a>
             </div>
             {open ? (
@@ -230,11 +242,36 @@ function useText(file: ModelFile | null) {
     return state?.url === url ? state : null;
 }
 
+/** The open file's own header: what it is, its size, a download, and ×. */
+function PanelHead({ file, what }: { file: ModelFile; what: string }) {
+    const name = baseName(file.path);
+    return (
+        <div className="inline-head">
+            <span className="inline-head-name mono">{file.path}</span>
+            <span className="faint">
+                {what} · {formatBytes(file.size)}
+            </span>
+            <span className="inline-head-end">
+                <a className="btn sm ghost" href={blobUrl(file.sha256, name)} download={name}>
+                    <IconDownload size={14} />
+                    Download
+                </a>
+                <button type="button" className="btn icon sm ghost" onClick={() => setOpenFile(null)} aria-label={`Close ${name}`} title="Close (Esc)">
+                    <IconX size={14} />
+                </button>
+            </span>
+        </div>
+    );
+}
+
 function InlineFile({ file }: { file: ModelFile }) {
     const read = useText(file);
     return (
         <div className="inline-viewer">
-            {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} /> : <SkeletonList rows={4} meta={false} />}
+            <PanelHead file={file} what="view" />
+            <div className="inline-body">
+                {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} /> : <SkeletonList rows={4} meta={false} />}
+            </div>
         </div>
     );
 }
@@ -245,13 +282,16 @@ function InlineDiff({ before, after }: { before: ModelFile; after: ModelFile }) 
     const error = old?.error ?? next?.error;
     return (
         <div className="inline-viewer">
-            {error ? (
-                <ErrorState message={error} />
-            ) : old?.text != null && next?.text != null ? (
-                <TextDiff name={after.path} before={old.text} after={next.text} />
-            ) : (
-                <SkeletonList rows={4} meta={false} />
-            )}
+            <PanelHead file={after} what="diff with the previous revision" />
+            <div className="inline-body">
+                {error ? (
+                    <ErrorState message={error} />
+                ) : old?.text != null && next?.text != null ? (
+                    <TextDiff name={after.path} before={old.text} after={next.text} />
+                ) : (
+                    <SkeletonList rows={4} meta={false} />
+                )}
+            </div>
         </div>
     );
 }

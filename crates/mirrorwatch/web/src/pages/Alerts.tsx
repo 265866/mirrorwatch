@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type { Alert } from "../api/types";
 import { Page } from "../components/Shell";
 import type { ItemSummary } from "../api/types";
@@ -7,19 +7,12 @@ import { Empty, ErrorState, Meta, Pill, SkeletonList, When } from "../components
 import { alertsSeenAt, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
 import { Link } from "../lib/router";
-import { itemHref, KIND_LABEL, parseItemKey, type Tone } from "../lib/status";
+import { failureRun, itemHref, KIND_LABEL, parseItemKey, type Tone } from "../lib/status";
 
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/;
 
-/** 1st, 2nd, 3rd, 4th, 11th, 21st. */
-function ordinal(count: number) {
-    const tens = count % 100;
-    const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][count % 10] ?? "th");
-    return `${count}${suffix}`;
-}
-
 interface Parsed {
-    /** What happened, as an event: "Taken down", "3rd failure in a row". */
+    /** What happened: "Taken down", "Failing". */
     label: string;
     /** For a failure, how many in a row it was. */
     failures: number | null;
@@ -46,12 +39,12 @@ function parseAlert(alert: Alert): Parsed {
     let match = /^was taken down\.\s*/i.exec(first);
     if (match) return { label: "Taken down", failures: null, tone: "danger", reason: after(match) || "Taken down upstream", lastCopy };
     match = /^is gone:?\s*/i.exec(first);
-    if (match) return { label: "Gone", failures: null, tone: "gone", reason: "Deleted upstream", lastCopy };
+    if (match) return { label: "Gone", failures: null, tone: "gone", reason: lastCopy === "never" ? "Not found upstream" : "Deleted upstream", lastCopy };
     match = /^failed (\d+) checks? in a row\.\s*(?:Last error:\s*)?/i.exec(first);
     if (match) {
         const failures = Number(match[1]);
         const reason = after(match);
-        return { label: `${ordinal(failures)} failure in a row`, failures, tone: "warning", reason: reason ? cleanError(reason, alert.item_key?.split(":")[1] ?? "") : "The check failed", lastCopy };
+        return { label: "Failing", failures, tone: "warning", reason: reason ? cleanError(reason, alert.item_key?.split(":")[1] ?? "") : "The check failed", lastCopy };
     }
     match = /^(?:is )?back(?: up)?[.:]?\s*/i.exec(first);
     if (match) return { label: "Back up", failures: null, tone: "ok", reason: after(match), lastCopy };
@@ -69,23 +62,25 @@ export function AlertsPage() {
     const alerts = useAlerts();
     const list = alerts.data;
     const items = useOverview().data?.items ?? [];
-    // What was seen before this visit; alerts after it stay under New until the next visit.
-    const [baseline] = useState(alertsSeenAt);
+    // What was read before this visit. Newer alerts stay marked until the next visit or Mark all read;
+    // the sidebar badge clears as soon as the page shows them.
+    const [readUntil, setReadUntil] = useState(alertsSeenAt);
     useEffect(() => {
         if (list) markAlertsSeen();
     }, [list]);
-    const fresh = list?.filter((alert) => Date.parse(alert.created_at) > baseline) ?? [];
-    const earlier = list?.filter((alert) => Date.parse(alert.created_at) <= baseline) ?? [];
-    const groups: [string, Alert[]][] = [
-        ["New", fresh],
-        ["Earlier", earlier],
-    ];
-    const shown = groups.filter(([, group]) => group.length > 0);
+    const unread = list?.filter((alert) => Date.parse(alert.created_at) > readUntil).length ?? 0;
     return (
-        <Page title="Alerts" width="medium" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
-            <h1 className="page-title" tabIndex={-1}>
-                Alerts {list ? <span className="count">{list.length}</span> : null}
-            </h1>
+        <Page title="Alerts" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
+            <div className="page-title-row">
+                <h1 className="page-title" tabIndex={-1}>
+                    Alerts {list ? <span className="count">{list.length}</span> : null}
+                </h1>
+                {unread > 0 ? (
+                    <button type="button" className="link-button" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => Date.parse(alert.created_at))))}>
+                        Mark all read
+                    </button>
+                ) : null}
+            </div>
             {alerts.error && !list ? (
                 <ErrorState message={alerts.error} onRetry={() => void refreshAlerts()} />
             ) : !list ? (
@@ -95,40 +90,35 @@ export function AlertsPage() {
             ) : list.length === 0 ? (
                 <Empty>No alerts yet</Empty>
             ) : (
-                shown.map(([label, group]) => (
-                    <AlertGroup key={label} label={shown.length > 1 ? label : null}>
-                        {group.map((alert) => (
-                            <AlertRow key={alert.id} alert={alert} fresh={label === "New"} items={items} />
-                        ))}
-                    </AlertGroup>
-                ))
+                <ul className="list alert-list" aria-label="Alerts">
+                    {list.map((alert) => (
+                        <AlertRow key={alert.id} alert={alert} unread={Date.parse(alert.created_at) > readUntil} items={items} />
+                    ))}
+                </ul>
             )}
         </Page>
     );
 }
 
-function AlertGroup({ label, children }: { label: string | null; children: ReactNode }) {
-    return (
-        <section className="alert-group" aria-label={label ?? "Alerts"}>
-            {label ? <h2 className="section-title">{label}</h2> : null}
-            <ul className="list alert-list">{children}</ul>
-        </section>
-    );
-}
-
-/** One alert: the item, what happened (the one status signal), why and when. The row opens the item. Unread rows carry a blue edge. */
-function AlertRow({ alert, fresh, items }: { alert: Alert; fresh: boolean; items: ItemSummary[] }) {
+/**
+ * One alert: the item and what happened (the one status signal), why and since when, and when it
+ * was raised. A failure shows the item's current run. An unread row has a bar in its status color.
+ */
+function AlertRow({ alert, unread, items }: { alert: Alert; unread: boolean; items: ItemSummary[] }) {
     const item = parseItemKey(alert.item_key);
     const parsed = parseAlert(alert);
     const current = item ? items.find((entry) => entry.kind === item.kind && entry.name === item.name) : undefined;
-    const stillFailing = parsed.failures !== null && current && current.consecutive_failures > parsed.failures ? current.consecutive_failures : null;
-    const when = (
+    const run = parsed.failures !== null ? Math.max(parsed.failures, current?.consecutive_failures ?? 0) : null;
+    const raised = (
         <span className="alert-when">
             <When at={alert.created_at} />
         </span>
     );
+    // The alert's own "last successful copy", else the item's as it stands now.
+    const lastCopy = parsed.lastCopy ?? (current ? (current.last_success_at ?? "never") : null);
+    const since = lastCopy === "never" ? "never copied" : lastCopy ? <When at={lastCopy} prefix="since last copy " /> : null;
     return (
-        <li className={fresh ? "alert fresh" : "alert"}>
+        <li className={unread ? `alert unread ${parsed.tone}` : "alert"}>
             <div className="alert-body">
                 <div className="alert-line">
                     {item ? (
@@ -139,17 +129,17 @@ function AlertRow({ alert, fresh, items }: { alert: Alert; fresh: boolean; items
                         <span className="alert-item">mirrorwatch</span>
                     )}
                     <Pill tone={parsed.tone}>{parsed.label}</Pill>
-                    {stillFailing ? <span className="faint alert-now" title="Failures in a row as of the last check">now ×{stillFailing}</span> : null}
-                    {fresh ? <span className="visually-hidden">new</span> : null}
+                    {run !== null ? <span className="alert-run">{failureRun(run)}</span> : null}
+                    {unread ? <span className="visually-hidden">unread</span> : null}
                     {alert.delivered_at ? null : (
                         <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
                             not sent yet
                         </span>
                     )}
-                    <span className="hide-phone alert-when-wide">{when}</span>
+                    <span className="hide-phone alert-when-wide">{raised}</span>
                 </div>
                 <Meta className="alert-reason">
-                    <span className="phone-inline">{when}</span>
+                    <span className="phone-inline">{raised}</span>
                     {item ? <span className="faint hide-phone">{KIND_LABEL[item.kind]}</span> : null}
                     {parsed.reason ? (
                         <span className="alert-reason-text" title={parsed.reason}>
@@ -158,7 +148,7 @@ function AlertRow({ alert, fresh, items }: { alert: Alert; fresh: boolean; items
                             </span>
                         </span>
                     ) : null}
-                    {parsed.lastCopy ? <span className="faint">last copy {parsed.lastCopy === "never" ? "never" : <When at={parsed.lastCopy} />}</span> : null}
+                    {since ? <span className="faint">{since}</span> : null}
                 </Meta>
             </div>
         </li>

@@ -84,8 +84,19 @@ export function StatusIcon({ tone, size = 16 }: { tone: Tone; size?: number }) {
     );
 }
 
-/** An item's live status: a badge with a dot. Everything else that labels is a plain `Badge`. */
+/**
+ * An item's live status. A problem is a filled badge with a dot; "Up" and "Not checked" are quiet
+ * text with a small dot, so only what needs the owner stands out.
+ */
 export function Pill({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
+    if (tone === "ok" || tone === "neutral") {
+        return (
+            <span className={`status-quiet ${tone}`} title={title}>
+                <span className={`status-dot small ${tone}`} aria-hidden="true" />
+                {children}
+            </span>
+        );
+    }
     return (
         <span className={`badge ${tone} dot`} title={title}>
             {children}
@@ -152,9 +163,9 @@ export function LinkedText({ text }: { text: string }) {
 }
 
 /** An on/off switch with its label, in place of a native checkbox the theme can't style. */
-export function Switch({ checked, onChange, label, form }: { checked: boolean; onChange: (checked: boolean) => void; label: string; form?: string }) {
+export function Switch({ checked, onChange, label, form, ariaLabel }: { checked: boolean; onChange: (checked: boolean) => void; label: string; form?: string; ariaLabel?: string }) {
     return (
-        <button type="button" role="switch" aria-checked={checked} className="switch" form={form} onClick={() => onChange(!checked)}>
+        <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} className="switch" form={form} onClick={() => onChange(!checked)}>
             <span className="switch-track" aria-hidden="true">
                 <span className="switch-thumb" />
             </span>

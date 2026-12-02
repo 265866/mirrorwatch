@@ -1,4 +1,5 @@
 import type { ItemSummary, Kind } from "../api/types";
+import { plural } from "./format";
 
 export type Tone = "ok" | "warning" | "danger" | "gone" | "neutral";
 
@@ -6,7 +7,7 @@ export type Tone = "ok" | "warning" | "danger" | "gone" | "neutral";
 export const FAILURE_ALERT_THRESHOLD = 3;
 
 export interface ItemStatus {
-    /** With the failure count, for lists: "Failing ×7". */
+    /** With the failure count where it matters: "Failing · 7 checks in a row". */
     label: string;
     /** Without it, where a banner beside it gives the count: "Failing". */
     word: string;
@@ -15,6 +16,11 @@ export interface ItemStatus {
     rank: number;
     /** Counts toward the headline and the nav badge; an item no longer watched never does. */
     attention: boolean;
+}
+
+/** The one way a failure count reads, with the item's current count: "17 checks in a row". */
+export function failureRun(count: number) {
+    return `${plural(count, "check")} in a row`;
 }
 
 export function itemStatus(item: ItemSummary): ItemStatus {
@@ -28,8 +34,8 @@ function baseStatus(item: ItemSummary): ItemStatus {
     if (item.consecutive_failures > 0) {
         const attention = item.consecutive_failures >= FAILURE_ALERT_THRESHOLD;
         return {
-            label: item.consecutive_failures === 1 ? "Failed once" : `Failing ×${item.consecutive_failures}`,
-            word: item.consecutive_failures === 1 ? "Failed once" : "Failing",
+            label: `Failing · ${failureRun(item.consecutive_failures)}`,
+            word: "Failing",
             tone: "warning",
             rank: attention ? 2 : 3,
             attention,

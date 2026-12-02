@@ -81,7 +81,8 @@ function Toaster() {
                                     </Link>
                                 ) : (
                                     <strong className="toast-subject">{toast.subject.label}</strong>
-                                )}{" "}
+                                )}
+                                {" · "}
                             </>
                         ) : null}
                         {toast.message}
@@ -280,19 +281,17 @@ interface PageProps {
     actions?: ReactNode;
     /** A headline block above the body. */
     head?: ReactNode;
-    /** Caps the page's width: "narrow" for forms, "medium" for a single list. */
-    width?: "narrow" | "medium";
     /** On a phone, shown in the top bar in place of the breadcrumbs, such as an item's name and status. */
     bar?: ReactNode;
     children: ReactNode;
 }
 
-export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, actions, head, width, bar, children }: PageProps) {
+export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, actions, head, bar, children }: PageProps) {
     useEffect(() => {
         document.title = title === "Overview" ? "mirrorwatch" : `${title} · mirrorwatch`;
     }, [title]);
     return (
-        <div className={width ? `page ${width}` : "page"}>
+        <div className="page">
             <header className="strip">
                 <Link href="/" className="strip-mark phone-only" aria-label="Overview">
                     <IconMark size={14} />
@@ -338,5 +337,5 @@ export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, act
 function UpdatedAgo({ at }: { at: number }) {
     const now = useNow();
     // The clock ticks once a second, so a read that just finished can be newer than `now`.
-    return <span className="stamp">updated {formatWhen(new Date(at).toISOString(), Math.max(now, at))}</span>;
+    return <span className="stamp">updated {formatWhen(at, Math.max(now, at))}</span>;
 }
