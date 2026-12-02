@@ -99,6 +99,7 @@ impl GitMirror {
         let mut settings = vec![
             ("http.lowSpeedLimit".to_owned(), "1000".to_owned()),
             ("http.lowSpeedTime".to_owned(), "300".to_owned()),
+            ("core.quotePath".to_owned(), "false".to_owned()),
         ];
         if let Some(token) = &self.token {
             let credential = STANDARD.encode(format!("x-access-token:{token}"));

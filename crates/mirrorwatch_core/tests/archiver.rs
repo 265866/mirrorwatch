@@ -1467,6 +1467,33 @@ fn the_dashboard_answers_errors_as_json_and_refuses_framing() {
 }
 
 #[test]
+fn diffs_name_files_as_written() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let head = commit(&work, "café.txt", "accented name");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+
+        let diff = get_json(
+            address,
+            &format!("/api/items/github/example-org/tool/commit?oid={head}"),
+        )
+        .await;
+        let patch = diff["patch"].as_str().expect("a patch");
+        assert!(
+            patch.contains("b/café.txt"),
+            "the name isn't escaped: {patch}"
+        );
+    });
+}
+
+#[test]
 fn the_watchlist_is_edited_through_the_dashboard() {
     block_on(async {
         let harness = Harness::start().await;
