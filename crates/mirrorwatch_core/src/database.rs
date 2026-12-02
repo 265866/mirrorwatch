@@ -1,0 +1,893 @@
+//! `mirrorwatch.db`: what mirrorwatch knows about each item, every version it kept, and every
+//! alert. A dashboard can read it while the service runs.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
+
+use crate::availability::{Availability, Observation};
+use crate::config::Entry;
+use crate::sha256_digest::Sha256Digest;
+use crate::timestamp::Timestamp;
+
+/// The schema, one script per version. `PRAGMA user_version` records how many have run, so a
+/// newer release adds a script and an older database catches up.
+const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE items (
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('github', 'huggingface')),
+    name TEXT NOT NULL,
+    watched INTEGER NOT NULL DEFAULT 1,
+    note TEXT,
+    added_at TEXT NOT NULL,
+    availability TEXT NOT NULL DEFAULT 'unknown',
+    availability_detail TEXT,
+    availability_changed_at TEXT,
+    last_checked_at TEXT,
+    last_success_at TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    failure_alerted INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    releases_etag TEXT,
+    releases_scanned_at TEXT,
+    model_revision TEXT,
+    lfs_pending INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE git_ref_changes (
+    item_key TEXT NOT NULL REFERENCES items (key),
+    snapshot TEXT NOT NULL,
+    ref_name TEXT NOT NULL,
+    oid TEXT,
+    PRIMARY KEY (item_key, snapshot, ref_name)
+);
+CREATE TABLE blobs (
+    sha256 TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    stored_size INTEGER NOT NULL,
+    encoding TEXT NOT NULL CHECK (encoding IN ('raw', 'zstd')),
+    stored_at TEXT NOT NULL
+);
+CREATE TABLE releases (
+    item_key TEXT NOT NULL REFERENCES items (key),
+    release_id INTEGER NOT NULL,
+    tag_name TEXT NOT NULL,
+    name TEXT,
+    body TEXT,
+    draft INTEGER NOT NULL,
+    prerelease INTEGER NOT NULL,
+    published_at TEXT,
+    first_seen_at TEXT NOT NULL,
+    PRIMARY KEY (item_key, release_id)
+);
+CREATE TABLE release_assets (
+    item_key TEXT NOT NULL REFERENCES items (key),
+    asset_id INTEGER NOT NULL,
+    release_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL REFERENCES blobs (sha256),
+    stored_at TEXT NOT NULL,
+    PRIMARY KEY (item_key, asset_id)
+);
+CREATE TABLE model_revisions (
+    item_key TEXT NOT NULL REFERENCES items (key),
+    revision TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    completed_at TEXT,
+    PRIMARY KEY (item_key, revision)
+);
+CREATE TABLE model_files (
+    item_key TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL REFERENCES blobs (sha256),
+    PRIMARY KEY (item_key, revision, path),
+    FOREIGN KEY (item_key, revision) REFERENCES model_revisions (item_key, revision)
+);
+CREATE TABLE alerts (
+    id INTEGER PRIMARY KEY,
+    item_key TEXT REFERENCES items (key),
+    created_at TEXT NOT NULL,
+    message TEXT NOT NULL,
+    delivered_at TEXT
+);
+CREATE TABLE passes (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    items INTEGER,
+    failures INTEGER
+);
+CREATE TABLE flags (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"];
+
+/// The connection pool to `mirrorwatch.db`.
+#[derive(Debug, Clone)]
+pub struct Database {
+    pool: SqlitePool,
+}
+
+/// What the database holds about one item between passes.
+#[derive(Debug, Clone)]
+pub struct ItemState {
+    /// What the site last said.
+    pub availability: Availability,
+    /// Failed checks since the last success.
+    pub consecutive_failures: u32,
+    /// The `ETag` of the first page of releases after the last complete scan.
+    pub releases_etag: Option<String>,
+    /// When the releases were last read in full, ignoring the `ETag`.
+    pub releases_scanned_at: Option<Timestamp>,
+    /// The last Hugging Face revision kept in full.
+    pub model_revision: Option<String>,
+    /// When a check last found the item up and kept what changed.
+    pub last_success_at: Option<String>,
+    /// Whether a Git LFS fetch is still owed for refs a snapshot already kept.
+    pub lfs_pending: bool,
+}
+
+/// A ref that moved, appeared or disappeared upstream since the last snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefChange {
+    /// The full ref name, such as `refs/heads/main`.
+    pub name: String,
+    /// The object it now names, or `None` once it's gone upstream.
+    pub oid: Option<String>,
+}
+
+/// A release as GitHub lists it, apart from its assets.
+#[derive(Debug, Clone)]
+pub struct ReleaseRecord<'release> {
+    /// GitHub's id for the release.
+    pub id: u64,
+    /// The tag it's attached to.
+    pub tag_name: &'release str,
+    /// Its title.
+    pub name: Option<&'release str>,
+    /// Its notes.
+    pub body: Option<&'release str>,
+    /// Whether it's a draft.
+    pub draft: bool,
+    /// Whether it's a prerelease.
+    pub prerelease: bool,
+    /// When it was published.
+    pub published_at: Option<&'release str>,
+}
+
+/// One stored file's entry in `blobs`.
+#[derive(Debug, Clone, Copy)]
+pub struct BlobRecord {
+    /// Its digest.
+    pub sha256: Sha256Digest,
+    /// Its size as downloaded.
+    pub size: u64,
+    /// Its size on disk.
+    pub stored_size: u64,
+    /// Whether it's stored compressed.
+    pub compressed: bool,
+}
+
+/// An alert waiting to be sent.
+#[derive(Debug, Clone)]
+pub struct PendingAlert {
+    /// Its row.
+    pub id: i64,
+    /// What it says.
+    pub message: String,
+}
+
+/// Stores a size in an `INTEGER` column, which holds a signed 64-bit number.
+fn to_sql(size: u64) -> Result<i64> {
+    use anyhow::Context as _;
+
+    i64::try_from(size).context("a size past 2^63 bytes")
+}
+
+impl Database {
+    /// Opens `path`, creating it when it doesn't exist, and brings its schema up to date.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be opened or created, or a migration fails.
+    pub async fn open(path: &Path) -> Result<Self> {
+        use std::str::FromStr as _;
+
+        let options = SqliteConnectOptions::from_str("sqlite:")?
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(30));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await?;
+        let database = Self { pool };
+        database.migrate().await?;
+        Ok(database)
+    }
+
+    async fn migrate(&self) -> Result<()> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&self.pool)
+            .await?;
+        let Ok(applied) = usize::try_from(version) else {
+            bail!("the database has a negative schema version {version}");
+        };
+        if applied > MIGRATIONS.len() {
+            bail!(
+                "the database has schema version {applied}, newer than this release's {}",
+                MIGRATIONS.len()
+            );
+        }
+        for (index, script) in MIGRATIONS.iter().enumerate().skip(applied) {
+            let mut transaction = self.pool.begin().await?;
+            sqlx::raw_sql(*script).execute(&mut *transaction).await?;
+            sqlx::raw_sql(AssertSqlSafe(format!(
+                "PRAGMA user_version = {}",
+                index + 1
+            )))
+            .execute(&mut *transaction)
+            .await?;
+            transaction.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// Makes the `items` table match the watchlist: new entries are added, entries already
+    /// there get the watchlist's note, and items no longer listed stay, marked unwatched.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn sync_watchlist(&self, entries: &[Entry], now: Timestamp) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("UPDATE items SET watched = 0")
+            .execute(&mut *transaction)
+            .await?;
+        for entry in entries {
+            sqlx::query(
+                "INSERT INTO items (key, kind, name, note, added_at) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT (key) DO UPDATE SET watched = 1, note = excluded.note",
+            )
+            .bind(entry.item.key())
+            .bind(entry.item.kind())
+            .bind(entry.item.repo().to_string())
+            .bind(entry.note.as_deref())
+            .bind(now.rfc3339())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// What the database holds about `key`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the item isn't in the database, or on a database error.
+    pub async fn item_state(&self, key: &str) -> Result<ItemState> {
+        let row = sqlx::query(
+            "SELECT availability, consecutive_failures, releases_etag,
+                    releases_scanned_at, model_revision, last_success_at, lfs_pending
+             FROM items WHERE key = ?",
+        )
+        .bind(key)
+        .fetch_one(&self.pool)
+        .await?;
+        let scanned: Option<String> = row.try_get("releases_scanned_at")?;
+        let failures: i64 = row.try_get("consecutive_failures")?;
+        Ok(ItemState {
+            availability: Availability::parse(row.try_get("availability")?)?,
+            consecutive_failures: u32::try_from(failures).unwrap_or(u32::MAX),
+            releases_etag: row.try_get("releases_etag")?,
+            releases_scanned_at: scanned
+                .as_deref()
+                .map(Timestamp::parse_rfc3339)
+                .transpose()?,
+            model_revision: row.try_get("model_revision")?,
+            last_success_at: row.try_get("last_success_at")?,
+            lfs_pending: row.try_get("lfs_pending")?,
+        })
+    }
+
+    /// Records what a check found about the item's availability and, in the same transaction,
+    /// queues `alert`, so a crash can't record the change and lose its alert.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn observe(
+        &self,
+        key: &str,
+        observation: &Observation,
+        alert: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE items SET
+                 availability_changed_at = CASE WHEN availability = ?2
+                     THEN availability_changed_at ELSE ?4 END,
+                 availability = ?2, availability_detail = ?3, last_checked_at = ?4
+             WHERE key = ?1",
+        )
+        .bind(key)
+        .bind(observation.availability.as_str())
+        .bind(observation.detail.as_deref())
+        .bind(now.rfc3339())
+        .execute(&mut *transaction)
+        .await?;
+        if let Some(message) = alert {
+            insert_alert(&mut transaction, Some(key), message, now).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Ends a run of failures without counting a success, for a check that found the item down:
+    /// nothing was kept, but the check itself worked.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn clear_failures(&self, key: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL
+             WHERE key = ?",
+        )
+        .bind(key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Notes that no Git LFS fetch is owed.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn clear_lfs_owed(&self, key: &str) -> Result<()> {
+        sqlx::query("UPDATE items SET lfs_pending = 0 WHERE key = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Records a check that found the item up and kept what changed. When failures before it
+    /// had alerted, queues `recovered` in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_success(&self, key: &str, recovered: &str, now: Timestamp) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        let alerted: bool = sqlx::query_scalar("SELECT failure_alerted FROM items WHERE key = ?")
+            .bind(key)
+            .fetch_one(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL,
+                 last_success_at = ?2, last_checked_at = ?2
+             WHERE key = ?1",
+        )
+        .bind(key)
+        .bind(now.rfc3339())
+        .execute(&mut *transaction)
+        .await?;
+        if alerted {
+            insert_alert(&mut transaction, Some(key), recovered, now).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Records a failed check, and returns how many have failed in a row.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_failure(&self, key: &str, error: &str, now: Timestamp) -> Result<u32> {
+        let failures: i64 = sqlx::query_scalar(
+            "UPDATE items SET consecutive_failures = consecutive_failures + 1, last_error = ?2,
+                 last_checked_at = ?3
+             WHERE key = ?1 RETURNING consecutive_failures",
+        )
+        .bind(key)
+        .bind(error)
+        .bind(now.rfc3339())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u32::try_from(failures).unwrap_or(u32::MAX))
+    }
+
+    /// Queues `message` for the current run of failures unless that run already alerted, and
+    /// marks it alerted, in one transaction, so it alerts exactly once.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn alert_failures_once(
+        &self,
+        key: &str,
+        message: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        let marked = sqlx::query(
+            "UPDATE items SET failure_alerted = 1 WHERE key = ? AND failure_alerted = 0",
+        )
+        .bind(key)
+        .execute(&mut *transaction)
+        .await?;
+        if marked.rows_affected() == 1 {
+            insert_alert(&mut transaction, Some(key), message, now).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Every ref the item's upstream had at the last snapshot, by name.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn current_refs(&self, key: &str) -> Result<BTreeMap<String, String>> {
+        let rows = sqlx::query(
+            "SELECT ref_name, oid FROM git_ref_changes AS change
+             WHERE item_key = ?1 AND snapshot = (
+                 SELECT MAX(snapshot) FROM git_ref_changes
+                 WHERE item_key = ?1 AND ref_name = change.ref_name)",
+        )
+        .bind(key)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut refs = BTreeMap::new();
+        for row in rows {
+            let oid: Option<String> = row.try_get("oid")?;
+            if let Some(oid) = oid {
+                refs.insert(row.try_get("ref_name")?, oid);
+            }
+        }
+        Ok(refs)
+    }
+
+    /// Records the refs a snapshot changed and, when `owes_lfs`, that a Git LFS fetch is owed
+    /// for them, in one transaction, so a stop between the two can't forget the fetch.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_ref_changes(
+        &self,
+        key: &str,
+        snapshot: &str,
+        changes: &[RefChange],
+        owes_lfs: bool,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        if owes_lfs {
+            sqlx::query("UPDATE items SET lfs_pending = 1 WHERE key = ?")
+                .bind(key)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        for change in changes {
+            sqlx::query(
+                "INSERT INTO git_ref_changes (item_key, snapshot, ref_name, oid) VALUES (?, ?, ?, ?)",
+            )
+            .bind(key)
+            .bind(snapshot)
+            .bind(&change.name)
+            .bind(change.oid.as_deref())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Records a stored file. Recording one already there changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_blob(&self, blob: BlobRecord, now: Timestamp) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO blobs (sha256, size, stored_size, encoding, stored_at)
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (sha256) DO NOTHING",
+        )
+        .bind(blob.sha256.to_string())
+        .bind(to_sql(blob.size)?)
+        .bind(to_sql(blob.stored_size)?)
+        .bind(if blob.compressed { "zstd" } else { "raw" })
+        .bind(now.rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records a release, or updates its title, notes and flags.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_release(
+        &self,
+        key: &str,
+        release: &ReleaseRecord<'_>,
+        now: Timestamp,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO releases (item_key, release_id, tag_name, name, body, draft, prerelease,
+                 published_at, first_seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (item_key, release_id) DO UPDATE SET tag_name = excluded.tag_name,
+                 name = excluded.name, body = excluded.body, draft = excluded.draft,
+                 prerelease = excluded.prerelease, published_at = excluded.published_at",
+        )
+        .bind(key)
+        .bind(to_sql(release.id)?)
+        .bind(release.tag_name)
+        .bind(release.name)
+        .bind(release.body)
+        .bind(release.draft)
+        .bind(release.prerelease)
+        .bind(release.published_at)
+        .bind(now.rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The digest of the release asset with GitHub's id `asset_id`, when it's recorded.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error, or a stored digest that isn't hex.
+    pub async fn asset_sha256(&self, key: &str, asset_id: u64) -> Result<Option<Sha256Digest>> {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT sha256 FROM release_assets WHERE item_key = ? AND asset_id = ?",
+        )
+        .bind(key)
+        .bind(to_sql(asset_id)?)
+        .fetch_optional(&self.pool)
+        .await?;
+        found.as_deref().map(Sha256Digest::from_hex).transpose()
+    }
+
+    /// Records a kept release asset. Its blob must be recorded first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_asset(
+        &self,
+        key: &str,
+        release_id: u64,
+        asset_id: u64,
+        name: &str,
+        blob: BlobRecord,
+        now: Timestamp,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO release_assets (item_key, asset_id, release_id, name, size, sha256,
+                 stored_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (item_key, asset_id) DO NOTHING",
+        )
+        .bind(key)
+        .bind(to_sql(asset_id)?)
+        .bind(to_sql(release_id)?)
+        .bind(name)
+        .bind(to_sql(blob.size)?)
+        .bind(blob.sha256.to_string())
+        .bind(now.rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records the `ETag` of a complete scan of the releases, and when the scan read every page.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn set_releases_scanned(
+        &self,
+        key: &str,
+        etag: Option<&str>,
+        full_scan_at: Option<Timestamp>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE items SET releases_etag = ?2,
+                 releases_scanned_at = COALESCE(?3, releases_scanned_at)
+             WHERE key = ?1",
+        )
+        .bind(key)
+        .bind(etag)
+        .bind(full_scan_at.map(Timestamp::rfc3339))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records that mirrorwatch saw `revision` of a model.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_model_revision(
+        &self,
+        key: &str,
+        revision: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO model_revisions (item_key, revision, first_seen_at) VALUES (?, ?, ?)
+             ON CONFLICT (item_key, revision) DO NOTHING",
+        )
+        .bind(key)
+        .bind(revision)
+        .bind(now.rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The digest of the file at `path` in `revision`, when it's recorded.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error, or a stored digest that isn't hex.
+    pub async fn model_file_sha256(
+        &self,
+        key: &str,
+        revision: &str,
+        path: &str,
+    ) -> Result<Option<Sha256Digest>> {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT sha256 FROM model_files WHERE item_key = ? AND revision = ? AND path = ?",
+        )
+        .bind(key)
+        .bind(revision)
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?;
+        found.as_deref().map(Sha256Digest::from_hex).transpose()
+    }
+
+    /// Records a kept file of a model revision. Its blob must be recorded first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn record_model_file(
+        &self,
+        key: &str,
+        revision: &str,
+        path: &str,
+        blob: BlobRecord,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO model_files (item_key, revision, path, size, sha256)
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (item_key, revision, path) DO NOTHING",
+        )
+        .bind(key)
+        .bind(revision)
+        .bind(path)
+        .bind(to_sql(blob.size)?)
+        .bind(blob.sha256.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Marks `revision` kept in full, so the next pass skips it until the model changes.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn complete_model_revision(
+        &self,
+        key: &str,
+        revision: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE model_revisions SET completed_at = ? WHERE item_key = ? AND revision = ?",
+        )
+        .bind(now.rfc3339())
+        .bind(key)
+        .bind(revision)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query("UPDATE items SET model_revision = ? WHERE key = ?")
+            .bind(revision)
+            .bind(key)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Queues an alert. It stays queued until [`Database::mark_delivered`].
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn queue_alert(
+        &self,
+        key: Option<&str>,
+        message: &str,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        insert_alert(&mut connection, key, message, now).await
+    }
+
+    /// Alerts not delivered yet, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn pending_alerts(&self) -> Result<Vec<PendingAlert>> {
+        let rows =
+            sqlx::query("SELECT id, message FROM alerts WHERE delivered_at IS NULL ORDER BY id")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut alerts = Vec::with_capacity(rows.len());
+        for row in rows {
+            alerts.push(PendingAlert {
+                id: row.try_get("id")?,
+                message: row.try_get("message")?,
+            });
+        }
+        Ok(alerts)
+    }
+
+    /// Marks an alert delivered.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn mark_delivered(&self, id: i64, now: Timestamp) -> Result<()> {
+        sqlx::query("UPDATE alerts SET delivered_at = ? WHERE id = ?")
+            .bind(now.rfc3339())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Queues `message` and sets the service-wide flag `name` to `value`, or clears it with
+    /// `None`, in one transaction, so the flag that stops a repeat can't be lost from its alert.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn alert_and_set_flag(
+        &self,
+        message: &str,
+        name: &str,
+        value: Option<&str>,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut transaction = self.pool.begin().await?;
+        insert_alert(&mut transaction, None, message, now).await?;
+        write_flag(&mut transaction, name, value).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// The value of a service-wide flag, such as which problem last alerted.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn flag(&self, name: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar("SELECT value FROM flags WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Sets a service-wide flag, or clears it with `None`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn set_flag(&self, name: &str, value: Option<&str>) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        write_flag(&mut connection, name, value).await
+    }
+
+    /// Records the start of a pass and returns its row.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn start_pass(&self, now: Timestamp) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("INSERT INTO passes (started_at) VALUES (?) RETURNING id")
+                .bind(now.rfc3339())
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Records the end of a pass.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn finish_pass(
+        &self,
+        id: i64,
+        items: usize,
+        failures: usize,
+        now: Timestamp,
+    ) -> Result<()> {
+        sqlx::query("UPDATE passes SET finished_at = ?, items = ?, failures = ? WHERE id = ?")
+            .bind(now.rfc3339())
+            .bind(to_sql(u64::try_from(items)?)?)
+            .bind(to_sql(u64::try_from(failures)?)?)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+/// Adds an alert to the queue.
+async fn insert_alert(
+    connection: &mut SqliteConnection,
+    key: Option<&str>,
+    message: &str,
+    now: Timestamp,
+) -> Result<()> {
+    sqlx::query("INSERT INTO alerts (item_key, created_at, message) VALUES (?, ?, ?)")
+        .bind(key)
+        .bind(now.rfc3339())
+        .bind(message)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+/// Sets a service-wide flag, or clears it with `None`.
+async fn write_flag(
+    connection: &mut SqliteConnection,
+    name: &str,
+    value: Option<&str>,
+) -> Result<()> {
+    match value {
+        Some(value) => {
+            sqlx::query(
+                "INSERT INTO flags (name, value) VALUES (?, ?)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            )
+            .bind(name)
+            .bind(value)
+            .execute(&mut *connection)
+            .await?
+        }
+        None => {
+            sqlx::query("DELETE FROM flags WHERE name = ?")
+                .bind(name)
+                .execute(&mut *connection)
+                .await?
+        }
+    };
+    Ok(())
+}

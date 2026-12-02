@@ -13,7 +13,14 @@ name = "mirrorwatch"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+futures.workspace = true
 mirrorwatch_core = { path = "../mirrorwatch_core" }
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,6 +1,29 @@
 //! The logic behind `mirrorwatch`, apart from its binary so the binary's command-line and
 //! runtime dependencies stay out of it.
+//!
+//! A pass over the watchlist checks each item with its site, keeps what changed (git refs under
+//! `refs/snapshots/`, release and model files in a content-addressed store), records it all in
+//! SQLite, and queues an alert when an item is taken down, disappears, comes back, or keeps
+//! failing.
 
+pub mod archiver;
+pub mod availability;
+pub mod blob_store;
+pub mod config;
+pub mod database;
+pub mod discord_webhook;
+pub mod disk_space;
+pub mod download;
+pub mod git_mirror;
+pub mod github_client;
+pub mod heartbeat;
+pub mod hugging_face_client;
+pub mod repo_name;
+pub mod secrets;
+pub mod service;
+pub mod sha256_digest;
+pub mod timestamp;
 mod version_line;
+pub mod watched_item;
 
 pub use version_line::version_line;

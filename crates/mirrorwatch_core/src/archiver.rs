@@ -1,0 +1,604 @@
+//! One pass over the watchlist: check each item, keep what changed, and alert on what matters.
+
+use std::fs;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use reqwest::Client;
+
+use crate::availability::{self, Availability, Observation};
+use crate::blob_store::BlobStore;
+use crate::config::{Config, Entry};
+use crate::database::{BlobRecord, Database, ItemState, ReleaseRecord};
+use crate::discord_webhook::DiscordWebhook;
+use crate::disk_space;
+use crate::download::{self, GitBlobId};
+use crate::git_mirror::{GitMirror, LfsRefs};
+use crate::github_client::{Asset, GitHubClient, ReleasesPage, RepoStatus};
+use crate::hugging_face_client::{HuggingFaceClient, ModelFile, ModelStatus};
+use crate::repo_name::RepoName;
+use crate::secrets::Secrets;
+use crate::sha256_digest::Sha256Digest;
+use crate::timestamp::Timestamp;
+use crate::watched_item::WatchedItem;
+
+/// Failed checks in a row before an item alerts.
+const FAILURES_BEFORE_ALERT: u32 = 3;
+
+/// How often the releases are read in full, ignoring the `ETag`, which only covers the first
+/// page, so a file added to an older release is found within a day.
+const FULL_RELEASE_SCAN: Duration = Duration::from_hours(24);
+
+/// The flag that holds whether low disk space has alerted.
+const LOW_DISK_FLAG: &str = "low_disk_alerted";
+
+/// Bytes in a decimal gigabyte, the unit of the disk settings.
+const GIGABYTE: u64 = 1_000_000_000;
+
+/// Everything one pass needs.
+#[derive(Debug)]
+pub struct Archiver {
+    config: Config,
+    database: Database,
+    blobs: BlobStore,
+    git: GitMirror,
+    github: GitHubClient,
+    huggingface: HuggingFaceClient,
+    discord: Option<DiscordWebhook>,
+}
+
+/// How a pass went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassSummary {
+    /// Items checked.
+    pub items: usize,
+    /// Items whose check failed.
+    pub failures: usize,
+}
+
+/// What a check of an item found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checked {
+    /// Up, and everything that changed is kept.
+    Kept,
+    /// Taken down or gone: there was nothing to keep.
+    Down,
+}
+
+/// The files of one release scan or model revision that couldn't be kept. One failure doesn't
+/// stop the others; the check fails once all were tried.
+#[derive(Debug, Default)]
+struct Failures {
+    count: usize,
+    first: Option<String>,
+}
+
+impl Failures {
+    fn note(&mut self, name: &str, result: Result<()>) {
+        if let Err(error) = result {
+            tracing::warn!(file = %name, error = format!("{error:#}"), "couldn't keep a file");
+            self.count += 1;
+            if self.first.is_none() {
+                self.first = Some(format!("{name}: {error:#}"));
+            }
+        }
+    }
+
+    fn into_result(self, what: &str) -> Result<()> {
+        match self.first {
+            None => Ok(()),
+            Some(first) => bail!("{} {what} couldn't be kept; the first: {first}", self.count),
+        }
+    }
+}
+
+impl Archiver {
+    /// An archiver for `config`, writing to `database`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the HTTP client can't be built.
+    pub fn try_new(config: Config, secrets: &Secrets, database: Database) -> Result<Self> {
+        let http = Client::builder()
+            .user_agent(concat!("mirrorwatch/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(300))
+            .build()?;
+        Ok(Self {
+            blobs: BlobStore::new(&config.data_dir, config.zstd_level),
+            git: GitMirror::new(
+                &config.data_dir,
+                &config.endpoints.github_git,
+                secrets.github_token.clone(),
+            ),
+            github: GitHubClient::new(
+                http.clone(),
+                &config.endpoints.github_api,
+                secrets.github_token.clone(),
+            ),
+            huggingface: HuggingFaceClient::new(
+                http.clone(),
+                &config.endpoints.huggingface,
+                secrets.huggingface_token.clone(),
+            ),
+            discord: secrets
+                .discord_webhook_url
+                .clone()
+                .map(|url| DiscordWebhook::new(http, url)),
+            config,
+            database,
+        })
+    }
+
+    /// Checks every item on the watchlist once, one at a time, and sends the alerts that
+    /// queued. A failed item doesn't stop the pass.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the database or the temporary directory fails, not when an item does.
+    pub async fn run_pass(&self) -> Result<PassSummary> {
+        let pass = self.database.start_pass(Timestamp::now()).await?;
+        self.blobs.clear_temporary()?;
+        let entries = self.config.entries();
+        self.database
+            .sync_watchlist(&entries, Timestamp::now())
+            .await?;
+        if let Err(error) = self.check_disk().await {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "couldn't check the free disk space"
+            );
+        }
+        let mut failures = 0;
+        for entry in &entries {
+            if !self.check_entry(entry).await? {
+                failures += 1;
+            }
+            self.deliver_alerts().await?;
+        }
+        self.deliver_alerts().await?;
+        self.database
+            .finish_pass(pass, entries.len(), failures, Timestamp::now())
+            .await?;
+        Ok(PassSummary {
+            items: entries.len(),
+            failures,
+        })
+    }
+
+    /// Checks one item and records how it went. Returns whether the check worked.
+    async fn check_entry(&self, entry: &Entry) -> Result<bool> {
+        let key = entry.item.key();
+        let state = self.database.item_state(&key).await?;
+        let result = match &entry.item {
+            WatchedItem::GitHub(repo) => {
+                self.check_github(&key, repo, entry.releases, &state).await
+            }
+            WatchedItem::HuggingFace(model) => self.check_model(&key, model, &state).await,
+        };
+        let now = Timestamp::now();
+        match result {
+            Ok(Checked::Kept) => {
+                let recovered = format!("**{key}** is being kept again.");
+                self.database.record_success(&key, &recovered, now).await?;
+                Ok(true)
+            }
+            Ok(Checked::Down) => {
+                self.database.clear_failures(&key).await?;
+                Ok(true)
+            }
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(item = %key, %error, "the check failed");
+                let failures = self.database.record_failure(&key, &error, now).await?;
+                if failures >= FAILURES_BEFORE_ALERT {
+                    let message =
+                        format!("**{key}** failed {failures} checks in a row. Last error: {error}");
+                    self.database
+                        .alert_failures_once(&key, &message, now)
+                        .await?;
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Records what a check found about availability, with an alert when it changed, and says
+    /// whether to go on and keep what changed.
+    async fn observe(
+        &self,
+        key: &str,
+        state: &ItemState,
+        observation: &Observation,
+    ) -> Result<Checked> {
+        let alert =
+            availability::change_alert(key, state.availability, observation).map(|message| {
+                if observation.availability == Availability::Available {
+                    return message;
+                }
+                let last = state
+                    .last_success_at
+                    .as_deref()
+                    .unwrap_or("never; no copy was kept");
+                format!("{message}\nLast successful copy: {last}")
+            });
+        self.database
+            .observe(key, observation, alert.as_deref(), Timestamp::now())
+            .await?;
+        Ok(if observation.availability == Availability::Available {
+            Checked::Kept
+        } else {
+            Checked::Down
+        })
+    }
+
+    async fn check_github(
+        &self,
+        key: &str,
+        repo: &RepoName,
+        releases: bool,
+        state: &ItemState,
+    ) -> Result<Checked> {
+        let observation = match self.github.repo_status(repo).await? {
+            RepoStatus::Available { full_name } => {
+                if !full_name.eq_ignore_ascii_case(&repo.to_string()) {
+                    tracing::info!(item = %key, now = %full_name, "the repository was renamed");
+                }
+                Observation {
+                    availability: Availability::Available,
+                    detail: None,
+                }
+            }
+            RepoStatus::Blocked { reason, notice_url } => {
+                let reason = reason.map(|reason| format!("Reason: {reason}."));
+                let notice = notice_url.map(|url| format!("Notice: {url}"));
+                let detail = [reason, notice]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Observation {
+                    availability: Availability::TakenDown,
+                    detail: (!detail.is_empty()).then_some(detail),
+                }
+            }
+            RepoStatus::NotFound => Observation {
+                availability: Availability::Gone,
+                detail: None,
+            },
+        };
+        if self.observe(key, state, &observation).await? == Checked::Down {
+            return Ok(Checked::Down);
+        }
+        self.ensure_space(0)?;
+        let known = self.database.current_refs(key).await?;
+        let sync = self.git.sync(repo, &known, Timestamp::now()).await?;
+        let owed_before = state.lfs_pending;
+        let mut lfs_owed = owed_before;
+        if let Some(snapshot) = &sync.snapshot {
+            let newly_owed = sync.uses_lfs && !owed_before;
+            self.database
+                .record_ref_changes(key, snapshot, &sync.changes, newly_owed)
+                .await?;
+            tracing::info!(item = %key, %snapshot, refs = sync.changes.len(), "kept a snapshot");
+            lfs_owed |= newly_owed;
+        }
+        let lfs = if lfs_owed {
+            self.ensure_space(0)?;
+            let refs = match &sync.snapshot {
+                Some(snapshot) if !owed_before => LfsRefs::Snapshot {
+                    name: snapshot,
+                    changes: &sync.changes,
+                },
+                _ => LfsRefs::All,
+            };
+            let fetched = self.git.fetch_lfs(repo, refs).await;
+            if fetched.is_ok() {
+                self.database.clear_lfs_owed(key).await?;
+            }
+            fetched
+        } else {
+            Ok(())
+        };
+        let release_result = if releases {
+            self.sync_releases(key, repo, state).await
+        } else {
+            Ok(())
+        };
+        lfs.map_err(|error| error.context("Git LFS files weren't all fetched"))?;
+        release_result?;
+        Ok(Checked::Kept)
+    }
+
+    async fn sync_releases(&self, key: &str, repo: &RepoName, state: &ItemState) -> Result<()> {
+        let now = Timestamp::now();
+        let full_scan = state.releases_scanned_at.is_none_or(|scanned| {
+            now.unix().saturating_sub(scanned.unix())
+                >= i64::try_from(FULL_RELEASE_SCAN.as_secs()).unwrap_or(i64::MAX)
+        });
+        let mut etag = if full_scan {
+            None
+        } else {
+            state.releases_etag.as_deref()
+        };
+        let mut url = self.github.releases_url(repo);
+        let mut first_etag = None;
+        let mut first = true;
+        let mut failed = Failures::default();
+        loop {
+            let (releases, next, page_etag) = match self.github.releases_page(&url, etag).await? {
+                ReleasesPage::NotModified => return Ok(()),
+                ReleasesPage::Page {
+                    releases,
+                    next,
+                    etag,
+                } => (releases, next, etag),
+            };
+            if first {
+                first_etag = page_etag;
+                first = false;
+            }
+            etag = None;
+            for release in &releases {
+                let record = ReleaseRecord {
+                    id: release.id,
+                    tag_name: &release.tag_name,
+                    name: release.name.as_deref(),
+                    body: release.body.as_deref(),
+                    draft: release.draft,
+                    prerelease: release.prerelease,
+                    published_at: release.published_at.as_deref(),
+                };
+                self.database.record_release(key, &record, now).await?;
+                for asset in &release.assets {
+                    failed.note(&asset.name, self.keep_asset(key, release.id, asset).await);
+                }
+            }
+            match next {
+                Some(next) => url = next,
+                None => break,
+            }
+        }
+        failed.into_result("release files")?;
+        self.database
+            .set_releases_scanned(key, first_etag.as_deref(), full_scan.then_some(now))
+            .await
+    }
+
+    async fn keep_asset(&self, key: &str, release_id: u64, asset: &Asset) -> Result<()> {
+        if asset.state != "uploaded" {
+            return Ok(());
+        }
+        let recorded = self.database.asset_sha256(key, asset.id).await?;
+        if recorded.is_some_and(|digest| self.blobs.find(digest).is_some()) {
+            return Ok(());
+        }
+        let expected = match &asset.digest {
+            Some(digest) => Sha256Digest::from_github(digest)?,
+            None => None,
+        };
+        let stored = expected.and_then(|digest| self.stored(digest, asset.size));
+        let blob = if let Some(blob) = stored {
+            blob
+        } else {
+            self.ensure_space(asset.size)?;
+            let response = self.github.download_asset(asset).await?;
+            let download = download::download(
+                response,
+                self.blobs.temporary_dir(),
+                Some(asset.size),
+                GitBlobId::Skip,
+            )
+            .await?;
+            if let Some(expected) = expected
+                && expected != download.sha256
+            {
+                bail!(
+                    "{} has SHA-256 {}, not the {expected} GitHub lists",
+                    asset.name,
+                    download.sha256
+                );
+            }
+            self.blobs.insert(download).await?
+        };
+        let now = Timestamp::now();
+        self.database.record_blob(blob, now).await?;
+        self.database
+            .record_asset(key, release_id, asset.id, &asset.name, blob, now)
+            .await?;
+        tracing::info!(item = %key, asset = %asset.name, "kept a release file");
+        Ok(())
+    }
+
+    async fn check_model(&self, key: &str, model: &RepoName, state: &ItemState) -> Result<Checked> {
+        let (observation, info) = match self.huggingface.model_status(model).await? {
+            ModelStatus::Available(info) => (
+                Observation {
+                    availability: Availability::Available,
+                    detail: None,
+                },
+                Some(info),
+            ),
+            ModelStatus::Disabled => (
+                Observation {
+                    availability: Availability::TakenDown,
+                    detail: Some("Hugging Face disabled the model.".to_owned()),
+                },
+                None,
+            ),
+            ModelStatus::NotFound => (
+                Observation {
+                    availability: Availability::Gone,
+                    detail: None,
+                },
+                None,
+            ),
+        };
+        let checked = self.observe(key, state, &observation).await?;
+        let Some(info) = info else {
+            return Ok(checked);
+        };
+        if state.model_revision.as_deref() == Some(info.sha.as_str()) {
+            return Ok(Checked::Kept);
+        }
+        self.database
+            .record_model_revision(key, &info.sha, Timestamp::now())
+            .await?;
+        let mut failed = Failures::default();
+        for file in &info.siblings {
+            let recorded = self
+                .database
+                .model_file_sha256(key, &info.sha, &file.path)
+                .await?;
+            if recorded.is_none_or(|digest| self.blobs.find(digest).is_none()) {
+                let kept = self.keep_model_file(key, model, &info.sha, file).await;
+                failed.note(&file.path, kept);
+            }
+        }
+        failed.into_result("model files")?;
+        self.database
+            .complete_model_revision(key, &info.sha, Timestamp::now())
+            .await?;
+        tracing::info!(item = %key, revision = %info.sha, "kept a model revision");
+        Ok(Checked::Kept)
+    }
+
+    async fn keep_model_file(
+        &self,
+        key: &str,
+        model: &RepoName,
+        revision: &str,
+        file: &ModelFile,
+    ) -> Result<()> {
+        let expected = file
+            .lfs
+            .as_ref()
+            .map(|lfs| Sha256Digest::from_hex(&lfs.sha256))
+            .transpose()?;
+        let size = file.lfs.as_ref().map(|lfs| lfs.size).or(file.size);
+        let stored = expected
+            .zip(size)
+            .and_then(|(digest, size)| self.stored(digest, size));
+        let blob = if let Some(blob) = stored {
+            blob
+        } else {
+            self.ensure_space(size.unwrap_or(0))?;
+            let response = self
+                .huggingface
+                .download(model, revision, &file.path)
+                .await?;
+            let git_blob_id = if expected.is_some() {
+                GitBlobId::Skip
+            } else {
+                GitBlobId::Compute
+            };
+            let download =
+                download::download(response, self.blobs.temporary_dir(), size, git_blob_id).await?;
+            if let Some(expected) = expected
+                && expected != download.sha256
+            {
+                bail!(
+                    "{} has SHA-256 {}, not the {expected} the Hub lists",
+                    file.path,
+                    download.sha256
+                );
+            }
+            if expected.is_none()
+                && let (Some(listed), Some(computed)) = (&file.blob_id, &download.git_blob_sha1)
+                && listed != computed
+            {
+                bail!(
+                    "{} has git blob id {computed}, not the {listed} the Hub lists",
+                    file.path
+                );
+            }
+            self.blobs.insert(download).await?
+        };
+        self.database.record_blob(blob, Timestamp::now()).await?;
+        self.database
+            .record_model_file(key, revision, &file.path, blob)
+            .await
+    }
+
+    /// The record of a file already stored, so it isn't downloaded again.
+    fn stored(&self, digest: Sha256Digest, size: u64) -> Option<BlobRecord> {
+        let stored = self.blobs.find(digest)?;
+        let stored_size = fs::metadata(&stored.path).ok()?.len();
+        Some(BlobRecord {
+            sha256: digest,
+            size,
+            stored_size,
+            compressed: stored.compressed,
+        })
+    }
+
+    /// Fails unless a download of `bytes` leaves the reserve free. A download can need twice
+    /// its size while it's compressed, so it counts twice. A git fetch, whose size isn't known
+    /// ahead, passes `0`, and only needs the reserve itself to be free.
+    fn ensure_space(&self, bytes: u64) -> Result<()> {
+        let free = disk_space::free_bytes(&self.config.data_dir)?;
+        let reserve = self.config.reserve_gb.saturating_mul(GIGABYTE);
+        let needed = bytes.saturating_mul(2);
+        if free < needed.saturating_add(reserve) {
+            bail!(
+                "{} more would leave less than the {} reserve; {} is free",
+                disk_space::gigabytes(needed),
+                disk_space::gigabytes(reserve),
+                disk_space::gigabytes(free)
+            );
+        }
+        Ok(())
+    }
+
+    /// Alerts once when free space falls below `min_free_gb`, and once when it recovers.
+    async fn check_disk(&self) -> Result<()> {
+        let free = disk_space::free_bytes(&self.config.data_dir)?;
+        let low = free < self.config.min_free_gb.saturating_mul(GIGABYTE);
+        let alerted = self.database.flag(LOW_DISK_FLAG).await?.is_some();
+        let now = Timestamp::now();
+        if low && !alerted {
+            let message = format!(
+                "Free space on the data disk is down to {}, below the {} GB `min_free_gb`.",
+                disk_space::gigabytes(free),
+                self.config.min_free_gb
+            );
+            self.database
+                .alert_and_set_flag(&message, LOW_DISK_FLAG, Some(&now.rfc3339()), now)
+                .await?;
+        } else if !low && alerted {
+            let message = format!(
+                "Free space on the data disk is back to {}.",
+                disk_space::gigabytes(free)
+            );
+            self.database
+                .alert_and_set_flag(&message, LOW_DISK_FLAG, None, now)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Sends the queued alerts, oldest first. Without a webhook they go to the log. When Discord
+    /// fails, the rest wait for the next try.
+    ///
+    /// # Errors
+    ///
+    /// Fails only on a database error.
+    pub async fn deliver_alerts(&self) -> Result<()> {
+        for alert in self.database.pending_alerts().await? {
+            tracing::warn!(alert = %alert.message, "alert");
+            if let Some(discord) = &self.discord
+                && let Err(error) = discord.send(&alert.message).await
+            {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "couldn't send an alert to Discord"
+                );
+                return Ok(());
+            }
+            self.database
+                .mark_delivered(alert.id, Timestamp::now())
+                .await?;
+        }
+        Ok(())
+    }
+}

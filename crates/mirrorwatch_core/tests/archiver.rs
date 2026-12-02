@@ -1,0 +1,1141 @@
+//! Passes over a watchlist against real git repositories on disk and a stand-in for the GitHub
+//! and Hugging Face APIs and a Discord webhook, served on 127.0.0.1. The stand-in's responses
+//! copy the shapes the public APIs return; every name and value in them is made up.
+
+use std::collections::HashMap;
+use std::fs;
+use std::future::{Future, IntoFuture as _};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::body::Bytes;
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Router, routing};
+use mirrorwatch_core::archiver::Archiver;
+use mirrorwatch_core::availability::Availability;
+use mirrorwatch_core::blob_store::{self, StoredFile};
+use mirrorwatch_core::config::Config;
+use mirrorwatch_core::database::Database;
+use mirrorwatch_core::secrets::Secrets;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::runtime::Builder;
+
+/// One canned answer: a status, a JSON body, an `ETag` that makes a matching `If-None-Match`
+/// answer 304, and the Hub's `X-Error-Message`.
+#[derive(Debug, Clone)]
+struct Reply {
+    status: u16,
+    body: Value,
+    etag: Option<String>,
+    error_message: Option<String>,
+}
+
+impl Reply {
+    fn ok(body: Value) -> Self {
+        Self::status(200, body)
+    }
+
+    fn status(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            body,
+            etag: None,
+            error_message: None,
+        }
+    }
+}
+
+/// What the stand-in serves, and what it was asked for.
+#[derive(Debug, Default)]
+struct Fake {
+    repos: HashMap<String, Reply>,
+    releases: HashMap<String, Reply>,
+    assets: HashMap<String, Vec<u8>>,
+    asset_downloads: u32,
+    models: HashMap<String, Reply>,
+    files: HashMap<String, Vec<u8>>,
+    file_downloads: HashMap<String, u32>,
+    discord: Vec<String>,
+    rejects_tokens: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Shared(
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "axum hands each handler its own clone of the state"
+        )
+    )]
+    Arc<Mutex<Fake>>,
+);
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Fake> {
+        self.0
+            .lock()
+            .expect("no handler panics while holding the lock")
+    }
+}
+
+/// The `owner/name` of a repository route.
+#[derive(Debug, serde::Deserialize)]
+struct RepoPath {
+    owner: String,
+    name: String,
+}
+
+/// A model file's route.
+#[derive(Debug, serde::Deserialize)]
+struct FilePath {
+    owner: String,
+    name: String,
+    revision: String,
+    path: String,
+}
+
+fn reply(reply: Option<Reply>, headers: &HeaderMap) -> Response {
+    let Some(reply) = reply else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"message": "Not Found"})),
+        )
+            .into_response();
+    };
+    let sent = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok());
+    if let Some(etag) = &reply.etag
+        && sent == Some(etag.as_str())
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let status = StatusCode::from_u16(reply.status).expect("a valid status");
+    let mut response = (status, axum::Json(reply.body)).into_response();
+    if let Some(etag) = reply.etag {
+        response
+            .headers_mut()
+            .insert(header::ETAG, etag.parse().expect("a valid ETag"));
+    }
+    if let Some(message) = reply.error_message {
+        let value: HeaderValue = message.parse().expect("a valid header");
+        response.headers_mut().insert("x-error-message", value);
+    }
+    response
+}
+
+async fn repo(
+    State(fake): State<Shared>,
+    UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
+    headers: HeaderMap,
+) -> Response {
+    let found = fake.lock().repos.get(&format!("{owner}/{name}")).cloned();
+    reply(found, &headers)
+}
+
+async fn releases(
+    State(fake): State<Shared>,
+    UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
+    headers: HeaderMap,
+) -> Response {
+    let found = fake
+        .lock()
+        .releases
+        .get(&format!("{owner}/{name}"))
+        .cloned();
+    reply(
+        Some(found.unwrap_or_else(|| Reply::ok(json!([])))),
+        &headers,
+    )
+}
+
+async fn asset(State(fake): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
+    let mut fake = fake.lock();
+    fake.asset_downloads += 1;
+    match fake.assets.get(&name) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn model(
+    State(fake): State<Shared>,
+    UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
+    headers: HeaderMap,
+) -> Response {
+    let (found, rejects_tokens) = {
+        let fake = fake.lock();
+        (
+            fake.models.get(&format!("{owner}/{name}")).cloned(),
+            fake.rejects_tokens,
+        )
+    };
+    let refused = rejects_tokens && headers.contains_key(header::AUTHORIZATION);
+    match found {
+        Some(found) if !refused => reply(Some(found), &headers),
+        _ => (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"error": "Invalid username or password."})),
+        )
+            .into_response(),
+    }
+}
+
+async fn model_file(
+    State(fake): State<Shared>,
+    UrlPath(FilePath {
+        owner,
+        name,
+        revision,
+        path,
+    }): UrlPath<FilePath>,
+) -> Response {
+    let key = format!("{owner}/{name}/{revision}/{path}");
+    let mut fake = fake.lock();
+    *fake.file_downloads.entry(path).or_default() += 1;
+    match fake.files.get(&key) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn discord(State(fake): State<Shared>, body: Bytes) -> StatusCode {
+    let body: Value = serde_json::from_slice(&body).expect("the webhook gets JSON");
+    let content = body["content"]
+        .as_str()
+        .expect("the webhook gets content")
+        .to_owned();
+    fake.lock().discord.push(content);
+    StatusCode::NO_CONTENT
+}
+
+/// The stand-in server, a scratch directory, and the archiver's settings.
+struct Harness {
+    fake: Shared,
+    address: SocketAddr,
+    dir: TempDir,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        let fake = Shared(Arc::default());
+        let router = Router::new()
+            .route("/api/repos/{owner}/{name}", routing::get(repo))
+            .route("/api/repos/{owner}/{name}/releases", routing::get(releases))
+            .route("/assets/{name}", routing::get(asset))
+            .route("/hf/api/models/{owner}/{name}", routing::get(model))
+            .route(
+                "/hf/{owner}/{name}/resolve/{revision}/{*path}",
+                routing::get(model_file),
+            )
+            .route("/discord", routing::post(discord))
+            .with_state(fake.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let address = listener.local_addr().expect("the bound address");
+        tokio::spawn(axum::serve(listener, router).into_future());
+        let dir = TempDir::new().expect("a scratch directory");
+        Self { fake, address, dir }
+    }
+
+    fn upstream(&self) -> PathBuf {
+        self.dir.path().join("upstream")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    fn config(&self, watchlist: &str) -> Config {
+        let text = format!(
+            "data_dir = \"{data}\"\nmin_free_gb = 0\nreserve_gb = 0\nzstd_level = 3\n\
+             [endpoints]\ngithub_api = \"http://{address}/api\"\n\
+             github_git = \"file://{upstream}\"\nhuggingface = \"http://{address}/hf\"\n\
+             {watchlist}",
+            data = self.data().display(),
+            address = self.address,
+            upstream = self.upstream().display(),
+        );
+        Config::parse(&text).expect("the test configuration parses")
+    }
+
+    async fn pass(&self, watchlist: &str) -> Database {
+        self.pass_with(watchlist, None).await
+    }
+
+    async fn pass_with(&self, watchlist: &str, huggingface_token: Option<&str>) -> Database {
+        let config = self.config(watchlist);
+        fs::create_dir_all(&config.data_dir).expect("the data directory");
+        let database = Database::open(&config.data_dir.join("mirrorwatch.db"))
+            .await
+            .expect("the database opens");
+        let secrets = Secrets {
+            discord_webhook_url: Some(format!("http://{}/discord", self.address)),
+            huggingface_token: huggingface_token.map(str::to_owned),
+            ..Secrets::default()
+        };
+        let archiver =
+            Archiver::try_new(config, &secrets, database.clone()).expect("the archiver builds");
+        archiver.run_pass().await.expect("the pass runs");
+        database
+    }
+
+    fn fake(&self) -> MutexGuard<'_, Fake> {
+        self.fake.lock()
+    }
+
+    fn mirror(&self, repo: &str) -> PathBuf {
+        self.data()
+            .join("git")
+            .join("github")
+            .join(format!("{repo}.git"))
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+/// Runs git with no user or system settings, so a developer's signing or hooks can't interfere,
+/// and returns its trimmed output.
+fn git(dir: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(arguments)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {arguments:?} failed: {output:?}"
+    );
+    String::from_utf8(output.stdout)
+        .expect("git prints UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// Creates the upstream bare repository `owner/name` and a working copy that pushes to it.
+fn upstream_repo(harness: &Harness, repo: &str) -> PathBuf {
+    let bare = harness.upstream().join(format!("{repo}.git"));
+    fs::create_dir_all(&bare).expect("the upstream directory");
+    git(&bare, &["init", "--bare", "--quiet"]);
+    let work = harness.dir.path().join("work").join(repo);
+    fs::create_dir_all(&work).expect("the working directory");
+    git(&work, &["init", "--quiet"]);
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    work
+}
+
+fn commit(work: &Path, file: &str, content: &str) -> String {
+    fs::write(work.join(file), content).expect("the file is written");
+    git(work, &["add", file]);
+    git(work, &["commit", "--quiet", "-m", content]);
+    git(work, &["rev-parse", "HEAD"])
+}
+
+fn snapshots(mirror: &Path) -> Vec<String> {
+    let listing = git(
+        mirror,
+        &["for-each-ref", "--format=%(refname)", "refs/snapshots/"],
+    );
+    listing.lines().map(str::to_owned).collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::new();
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("writing to a String");
+    }
+    text
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn available(repo: &str) -> Reply {
+    Reply::ok(json!({"full_name": repo}))
+}
+
+const REPO_LIST: &str = "[[github]]\nrepo = \"example-org/tool\"\nreleases = false\n";
+
+#[test]
+fn a_force_push_keeps_the_history_it_replaced() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let first = commit(&work, "a.txt", "first version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+
+        git(&work, &["checkout", "--quiet", "--orphan", "rewritten"]);
+        let replacement = commit(&work, "a.txt", "history rewritten");
+        git(
+            &work,
+            &["push", "--quiet", "--force", "origin", "rewritten:main"],
+        );
+        let database = harness.pass(REPO_LIST).await;
+
+        let mirror = harness.mirror("example-org/tool");
+        git(&mirror, &["cat-file", "-e", &format!("{first}^{{commit}}")]);
+        git(
+            &mirror,
+            &["cat-file", "-e", &format!("{replacement}^{{commit}}")],
+        );
+        assert_eq!(
+            snapshots(&mirror).len(),
+            2,
+            "one snapshot per pass that saw a change"
+        );
+        let refs = database
+            .current_refs("github:example-org/tool")
+            .await
+            .expect("the refs");
+        assert_eq!(
+            refs["refs/heads/main"], replacement,
+            "the database follows upstream"
+        );
+
+        harness.pass(REPO_LIST).await;
+        assert_eq!(
+            snapshots(&mirror).len(),
+            2,
+            "an unchanged upstream adds no snapshot"
+        );
+    });
+}
+
+#[test]
+fn a_deleted_branch_is_recorded_and_its_commits_kept() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "main work");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        git(&work, &["checkout", "--quiet", "-b", "feature"]);
+        let feature = commit(&work, "b.txt", "feature work");
+        git(&work, &["push", "--quiet", "origin", "feature"]);
+        harness.pass(REPO_LIST).await;
+
+        git(&work, &["push", "--quiet", "origin", "--delete", "feature"]);
+        let database = harness.pass(REPO_LIST).await;
+
+        let refs = database
+            .current_refs("github:example-org/tool")
+            .await
+            .expect("the refs");
+        assert!(
+            !refs.contains_key("refs/heads/feature"),
+            "the branch is gone upstream: {refs:?}"
+        );
+        git(
+            &harness.mirror("example-org/tool"),
+            &["cat-file", "-e", &format!("{feature}^{{commit}}")],
+        );
+    });
+}
+
+#[test]
+fn a_takedown_alerts_once_with_its_notice() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let notice = "https://github.com/github/dmca/blob/master/2026/12/2026-12-01-example.md";
+        let blocked = json!({
+            "message": "Repository access blocked",
+            "block": {"reason": "dmca", "created_at": "2026-12-01T18:46:46Z", "html_url": notice}
+        });
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), Reply::status(451, blocked));
+        let database = harness.pass(REPO_LIST).await;
+        harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "a takedown alerts once, not every pass: {sent:?}"
+        );
+        assert!(
+            sent[0].contains(notice),
+            "the alert links the notice: {}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("Reason: dmca."),
+            "the alert gives the reason: {}",
+            sent[0]
+        );
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::TakenDown,
+            "recorded as taken down"
+        );
+        assert_eq!(
+            state.consecutive_failures, 0,
+            "a takedown isn't a failed check"
+        );
+    });
+}
+
+#[test]
+fn a_repository_that_disappears_and_returns_alerts_both_times() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        assert!(
+            harness.fake().discord.is_empty(),
+            "an item that's up doesn't alert"
+        );
+
+        harness.fake().repos.remove("example-org/tool");
+        harness.pass(REPO_LIST).await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 2, "gone, then back: {sent:?}");
+        assert!(
+            sent[0].contains("is gone"),
+            "the first says it's gone: {}",
+            sent[0]
+        );
+        assert!(
+            sent[1].contains("available again"),
+            "the second says it's back: {}",
+            sent[1]
+        );
+    });
+}
+
+#[test]
+fn release_files_are_verified_and_kept_once() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let content = b"release file content, repeated so zstd can shrink it. ".repeat(200);
+        let digest = sha256_hex(&content);
+        let address = harness.address;
+        let page = json!([{
+            "id": 7,
+            "tag_name": "v1.0.0",
+            "name": "Version 1",
+            "body": "Notes",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-11-30T12:00:00Z",
+            "assets": [{
+                "id": 70,
+                "name": "tool.txt",
+                "size": content.len(),
+                "state": "uploaded",
+                "digest": format!("sha256:{digest}"),
+                "browser_download_url": format!("http://{address}/assets/tool.txt")
+            }]
+        }]);
+        {
+            let mut fake = harness.fake();
+            fake.repos
+                .insert("example-org/tool".to_owned(), available("example-org/tool"));
+            fake.releases.insert(
+                "example-org/tool".to_owned(),
+                Reply {
+                    etag: Some("\"page-1\"".to_owned()),
+                    ..Reply::ok(page)
+                },
+            );
+            fake.assets.insert("tool.txt".to_owned(), content.clone());
+        }
+        upstream_repo(&harness, "example-org/tool");
+        let watchlist = "[[github]]\nrepo = \"example-org/tool\"\n";
+        harness.pass(watchlist).await;
+        let database = harness.pass(watchlist).await;
+
+        assert_eq!(
+            harness.fake().asset_downloads,
+            1,
+            "the second pass finds it kept"
+        );
+        let stored = harness
+            .data()
+            .join("blobs/sha256")
+            .join(&digest[..2])
+            .join(&digest[2..4]);
+        let compressed = stored.join(format!("{digest}.zst"));
+        assert!(
+            compressed.is_file(),
+            "a compressible file is stored compressed under its digest"
+        );
+        let mut restored = Vec::new();
+        let stored_file = StoredFile {
+            path: compressed,
+            compressed: true,
+        };
+        blob_store::read_stored(&stored_file, &mut restored).expect("the stored file reads back");
+        assert!(
+            restored == content,
+            "the stored file decompresses to the downloaded bytes"
+        );
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(state.consecutive_failures, 0, "both passes succeeded");
+    });
+}
+
+#[test]
+fn a_release_file_that_fails_its_digest_is_not_kept() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let address = harness.address;
+        let page = json!([{
+            "id": 8,
+            "tag_name": "v2.0.0",
+            "assets": [{
+                "id": 80,
+                "name": "tampered.bin",
+                "size": 5,
+                "state": "uploaded",
+                "digest": format!("sha256:{}", sha256_hex(b"other")),
+                "browser_download_url": format!("http://{address}/assets/tampered.bin")
+            }]
+        }]);
+        {
+            let mut fake = harness.fake();
+            fake.repos
+                .insert("example-org/tool".to_owned(), available("example-org/tool"));
+            fake.releases
+                .insert("example-org/tool".to_owned(), Reply::ok(page));
+            fake.assets
+                .insert("tampered.bin".to_owned(), b"bytes".to_vec());
+        }
+        upstream_repo(&harness, "example-org/tool");
+        let database = harness
+            .pass("[[github]]\nrepo = \"example-org/tool\"\n")
+            .await;
+
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.consecutive_failures, 1,
+            "a digest mismatch fails the check"
+        );
+        let leftovers = fs::read_dir(harness.data().join("tmp"))
+            .expect("tmp")
+            .count();
+        assert_eq!(leftovers, 0, "the rejected download is deleted");
+    });
+}
+
+#[test]
+fn three_failed_checks_alert_once_and_recovery_alerts() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        for _ in 0..4 {
+            harness.pass(REPO_LIST).await;
+        }
+        assert_eq!(
+            harness.fake().discord.len(),
+            1,
+            "the third failure alerts, the fourth doesn't"
+        );
+        assert!(
+            harness.fake().discord[0].contains("failed 3 checks"),
+            "the alert counts the failures: {}",
+            harness.fake().discord[0]
+        );
+
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        upstream_repo(&harness, "example-org/tool");
+        harness.pass(REPO_LIST).await;
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 2, "recovery alerts: {sent:?}");
+        assert!(
+            sent[1].contains("kept again"),
+            "the second says it recovered: {}",
+            sent[1]
+        );
+    });
+}
+
+/// A model listing with one large file, named by SHA-256, and one small file, named by its git
+/// blob id, as the Hub lists them with `?blobs=true`.
+fn model_listing(revision: &str, weights: &[u8], config: &[u8]) -> Value {
+    use sha1::{Digest as _, Sha1};
+
+    let mut blob = Sha1::new();
+    blob.update(format!("blob {}\0", config.len()).as_bytes());
+    blob.update(config);
+    let blob_id = hex(&blob.finalize());
+    json!({
+        "id": "example-lab/tiny",
+        "sha": revision,
+        "disabled": false,
+        "gated": false,
+        "siblings": [
+            {
+                "rfilename": "weights/model.safetensors",
+                "size": weights.len(),
+                "blobId": "0000000000000000000000000000000000000000",
+                "lfs": {"sha256": sha256_hex(weights), "size": weights.len(), "pointerSize": 130}
+            },
+            {"rfilename": "config.json", "size": config.len(), "blobId": blob_id}
+        ]
+    })
+}
+
+const MODEL_LIST: &str = "[[huggingface]]\nmodel = \"example-lab/tiny\"\n";
+
+#[test]
+fn a_new_model_revision_downloads_only_changed_files() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let weights = vec![7_u8; 4096];
+        let first_config = b"{\"layers\": 2}".to_vec();
+        let second_config = b"{\"layers\": 3}".to_vec();
+        let first = "1111111111111111111111111111111111111111";
+        let second = "2222222222222222222222222222222222222222";
+        {
+            let mut fake = harness.fake();
+            fake.models.insert(
+                "example-lab/tiny".to_owned(),
+                Reply::ok(model_listing(first, &weights, &first_config)),
+            );
+            for (revision, config) in [(first, &first_config), (second, &second_config)] {
+                fake.files.insert(
+                    format!("example-lab/tiny/{revision}/weights/model.safetensors"),
+                    weights.clone(),
+                );
+                fake.files.insert(
+                    format!("example-lab/tiny/{revision}/config.json"),
+                    config.clone(),
+                );
+            }
+        }
+        harness.pass(MODEL_LIST).await;
+        harness.fake().models.insert(
+            "example-lab/tiny".to_owned(),
+            Reply::ok(model_listing(second, &weights, &second_config)),
+        );
+        let database = harness.pass(MODEL_LIST).await;
+        harness.pass(MODEL_LIST).await;
+
+        let downloads = harness.fake().file_downloads.clone();
+        assert_eq!(
+            downloads["weights/model.safetensors"], 1,
+            "unchanged weights download once"
+        );
+        assert_eq!(
+            downloads["config.json"], 2,
+            "the changed file downloads per revision"
+        );
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.model_revision.as_deref(),
+            Some(second),
+            "the newest revision is complete"
+        );
+        assert_eq!(state.consecutive_failures, 0, "every pass succeeded");
+    });
+}
+
+#[test]
+fn a_model_file_with_the_wrong_blob_id_fails_the_check() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let revision = "3333333333333333333333333333333333333333";
+        let weights = vec![1_u8; 64];
+        {
+            let mut fake = harness.fake();
+            fake.models.insert(
+                "example-lab/tiny".to_owned(),
+                Reply::ok(model_listing(revision, &weights, b"listed")),
+            );
+            fake.files.insert(
+                format!("example-lab/tiny/{revision}/weights/model.safetensors"),
+                weights.clone(),
+            );
+            fake.files.insert(
+                format!("example-lab/tiny/{revision}/config.json"),
+                b"served".to_vec(),
+            );
+        }
+        let database = harness.pass(MODEL_LIST).await;
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.consecutive_failures, 1,
+            "a mismatched file fails the check"
+        );
+        assert_eq!(state.model_revision, None, "the revision isn't complete");
+    });
+}
+
+#[test]
+fn a_disabled_model_alerts_as_taken_down() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let disabled =
+            json!({"id": "example-lab/tiny", "sha": "abc", "disabled": true, "siblings": []});
+        harness
+            .fake()
+            .models
+            .insert("example-lab/tiny".to_owned(), Reply::ok(disabled));
+        let database = harness.pass(MODEL_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 1, "one alert: {sent:?}");
+        assert!(
+            sent[0].contains("Hugging Face disabled the model"),
+            "it says why: {}",
+            sent[0]
+        );
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::TakenDown,
+            "recorded as taken down"
+        );
+    });
+}
+
+#[test]
+fn one_bad_release_file_does_not_stop_the_others() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let address = harness.address;
+        let good = b"a good file".to_vec();
+        let page = json!([{
+            "id": 9,
+            "tag_name": "v3.0.0",
+            "assets": [
+                {
+                    "id": 90,
+                    "name": "tampered.bin",
+                    "size": 5,
+                    "state": "uploaded",
+                    "digest": format!("sha256:{}", sha256_hex(b"other")),
+                    "browser_download_url": format!("http://{address}/assets/tampered.bin")
+                },
+                {
+                    "id": 91,
+                    "name": "good.bin",
+                    "size": good.len(),
+                    "state": "uploaded",
+                    "digest": format!("sha256:{}", sha256_hex(&good)),
+                    "browser_download_url": format!("http://{address}/assets/good.bin")
+                }
+            ]
+        }]);
+        {
+            let mut fake = harness.fake();
+            fake.repos
+                .insert("example-org/tool".to_owned(), available("example-org/tool"));
+            fake.releases.insert(
+                "example-org/tool".to_owned(),
+                Reply {
+                    etag: Some("\"page-1\"".to_owned()),
+                    ..Reply::ok(page)
+                },
+            );
+            fake.assets
+                .insert("tampered.bin".to_owned(), b"bytes".to_vec());
+            fake.assets.insert("good.bin".to_owned(), good.clone());
+        }
+        upstream_repo(&harness, "example-org/tool");
+        let watchlist = "[[github]]\nrepo = \"example-org/tool\"\n";
+        let database = harness.pass(watchlist).await;
+
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.consecutive_failures, 1,
+            "the bad file fails the check"
+        );
+        assert_eq!(
+            state.releases_etag, None,
+            "a scan with a failure isn't recorded as complete"
+        );
+        let kept = database
+            .asset_sha256("github:example-org/tool", 91)
+            .await
+            .expect("the query");
+        assert!(
+            kept.is_some(),
+            "the good file after the bad one is still kept"
+        );
+
+        harness.pass(watchlist).await;
+        assert_eq!(
+            harness.fake().asset_downloads,
+            3,
+            "the next pass retries only the bad file"
+        );
+    });
+}
+
+#[test]
+fn a_repository_that_fails_then_disappears_does_not_claim_to_be_kept() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        for _ in 0..3 {
+            harness.pass(REPO_LIST).await;
+        }
+        harness.fake().repos.remove("example-org/tool");
+        let database = harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(
+            sent.len(),
+            2,
+            "the failures, then the disappearance: {sent:?}"
+        );
+        assert!(
+            sent[1].contains("is gone"),
+            "the second says it's gone: {}",
+            sent[1]
+        );
+        assert!(
+            sent[1].contains("never; no copy was kept"),
+            "nothing was ever copied: {}",
+            sent[1]
+        );
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.last_success_at, None,
+            "a check that found it gone kept nothing"
+        );
+        assert_eq!(state.consecutive_failures, 0, "the check itself worked");
+    });
+}
+
+#[test]
+fn a_blocked_repository_under_github_terms_is_taken_down() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let blocked = json!({
+            "message": "Repository access blocked",
+            "block": {"reason": "tos", "created_at": "2026-11-01T00:00:00Z"}
+        });
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), Reply::status(403, blocked));
+        let database = harness.pass(REPO_LIST).await;
+
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::TakenDown,
+            "a 403 with a block"
+        );
+        assert!(
+            harness.fake().discord[0].contains("Reason: tos."),
+            "the alert gives the reason"
+        );
+    });
+}
+
+#[test]
+fn a_failed_lfs_fetch_is_retried_without_new_snapshots() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        fs::write(
+            work.join(".gitattributes"),
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+        )
+        .expect("the attributes");
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 5\n",
+            sha256_hex(b"bytes")
+        );
+        fs::write(work.join("data.bin"), pointer).expect("the pointer");
+        git(&work, &["add", ".gitattributes", "data.bin"]);
+        git(
+            &work,
+            &["commit", "--quiet", "-m", "an LFS file the server lacks"],
+        );
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        let database = harness.pass(REPO_LIST).await;
+
+        let state = database
+            .item_state("github:example-org/tool")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.consecutive_failures, 2,
+            "each pass retries the missing LFS file"
+        );
+        assert!(state.lfs_pending, "the LFS fetch is still owed");
+        let mirror = harness.mirror("example-org/tool");
+        assert_eq!(snapshots(&mirror).len(), 1, "the retry adds no snapshot");
+        let refs = database
+            .current_refs("github:example-org/tool")
+            .await
+            .expect("the refs");
+        assert!(
+            refs.contains_key("refs/heads/main"),
+            "the code itself was recorded"
+        );
+    });
+}
+
+#[test]
+fn a_model_hub_403_that_says_disabled_is_taken_down() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let message = "Access to this resource is disabled.";
+        let refused = Reply {
+            error_message: Some(message.to_owned()),
+            ..Reply::status(403, json!({ "error": message }))
+        };
+        harness
+            .fake()
+            .models
+            .insert("example-lab/tiny".to_owned(), refused);
+        let database = harness.pass(MODEL_LIST).await;
+
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::TakenDown,
+            "the Hub's 403 for a disabled model"
+        );
+        assert_eq!(harness.fake().discord.len(), 1, "one takedown alert");
+    });
+}
+
+#[test]
+fn a_rejected_hugging_face_token_fails_instead_of_calling_models_gone() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let listing = model_listing("4444444444444444444444444444444444444444", b"w", b"c");
+        {
+            let mut fake = harness.fake();
+            fake.models
+                .insert("example-lab/tiny".to_owned(), Reply::ok(listing));
+            fake.rejects_tokens = true;
+        }
+        let database = harness.pass_with(MODEL_LIST, Some("expired-token")).await;
+
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::Unknown,
+            "a bad token says nothing about the model"
+        );
+        assert_eq!(state.consecutive_failures, 1, "the check fails");
+        assert!(harness.fake().discord.is_empty(), "no false \"gone\" alert");
+
+        harness.fake().models.clear();
+        let database = harness.pass_with(MODEL_LIST, Some("expired-token")).await;
+        let state = database
+            .item_state("huggingface:example-lab/tiny")
+            .await
+            .expect("the item");
+        assert_eq!(
+            state.availability,
+            Availability::Gone,
+            "401 with and without the token is gone"
+        );
+    });
+}
