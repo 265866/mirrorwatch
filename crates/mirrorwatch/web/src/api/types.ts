@@ -267,6 +267,8 @@ export interface ApiError {
  * GET    /api/alerts
  * GET    /api/passes
  * POST   /api/passes                                               start a pass now: 202
+ * POST   /api/items/{kind}/{owner}/{name}/check                    check this one item now: 202;
+ *                                                                  its `last_checked_at` moves when done
  * GET    /api/watchlist
  * POST   /api/watchlist                  WatchlistEntry             add: 201
  * PUT    /api/watchlist/{kind}/{owner}/{name}  { note, releases }   edit

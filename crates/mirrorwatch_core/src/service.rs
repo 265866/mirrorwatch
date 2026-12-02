@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use tokio::time;
 
 use crate::archiver::Archiver;
+use crate::check_requests::CheckRequests;
 use crate::config::Config;
 use crate::database::Database;
 use crate::heartbeat::Heartbeat;
@@ -51,6 +52,7 @@ pub async fn run(
     let database = Database::open(&config.data_dir.join("mirrorwatch.db")).await?;
     let heartbeat = Heartbeat::from_env();
     let wake = Arc::new(Notify::new());
+    let checks = Arc::new(CheckRequests::new());
     let router = web_api::router(
         &database,
         WebOptions {
@@ -59,6 +61,7 @@ pub async fn run(
             web_dir: web.web_dir,
             allowed_hosts: web.allowed_hosts,
             wake: wake.clone(),
+            checks: checks.clone(),
         },
     );
     let listener = TcpListener::bind(web.listen).await?;
@@ -71,7 +74,14 @@ pub async fn run(
         dashboard = %web.listen,
         "starting"
     );
-    let work = pin!(passes(config_path, config, &secrets, &database, &wake));
+    let work = pin!(passes(
+        config_path,
+        config,
+        &secrets,
+        &database,
+        &wake,
+        &checks
+    ));
     let beats = pin!(beat_forever(&heartbeat));
     let serve = pin!(async { Ok(axum::serve(listener, router).await?) });
     let shutdown = pin!(shutdown);
@@ -89,19 +99,28 @@ pub async fn run(
     }
 }
 
-async fn passes(
+/// Runs a pass over the watchlist in `config_path` every interval, or at once when `wake` is
+/// notified, and between passes checks the items `checks` asks for as soon as they're asked for.
+/// Those checks don't move the next pass: its time is fixed when the last one ends.
+///
+/// # Errors
+///
+/// Fails when the database fails between passes or the archiver can't be built; a failed pass
+/// or check is only logged.
+pub async fn passes(
     config_path: &Path,
     mut config: Config,
     secrets: &Secrets,
     database: &Database,
     wake: &Notify,
+    checks: &CheckRequests,
 ) -> Result<()> {
     loop {
         config = reload(config_path, config, database).await?;
         database.set_flag(NEXT_PASS_FLAG, None).await?;
         let started = Instant::now();
         let archiver = Archiver::try_new(config.clone(), secrets, database.clone())?;
-        match archiver.run_pass().await {
+        match archiver.run_pass(checks).await {
             Ok(summary) => tracing::info!(
                 items = summary.items,
                 failures = summary.failures,
@@ -119,7 +138,25 @@ async fn passes(
         database
             .set_flag(NEXT_PASS_FLAG, Some(&next.rfc3339()))
             .await?;
-        future::select(pin!(time::sleep(wait)), pin!(wake.notified())).await;
+        let mut due = pin!(time::sleep(wait));
+        let mut pass_now = pin!(wake.notified());
+        pass_now.as_mut().enable();
+        loop {
+            let requested = checks.take_all().await;
+            if !requested.is_empty() {
+                config = reload(config_path, config, database).await?;
+                let archiver = Archiver::try_new(config.clone(), secrets, database.clone())?;
+                if let Err(error) = archiver.check_now(&requested).await {
+                    tracing::error!(error = format!("{error:#}"), "the requested check failed");
+                }
+                continue;
+            }
+            let added = pin!(checks.added());
+            let due_or_now = future::select(due.as_mut(), pass_now.as_mut());
+            if let Either::Right(_) = future::select(added, due_or_now).await {
+                break;
+            }
+        }
     }
 }
 

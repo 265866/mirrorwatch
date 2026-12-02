@@ -7,20 +7,25 @@ use std::fs;
 use std::future::{Future, IntoFuture as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
+use futures::future::{self, Either};
 use mirrorwatch_core::archiver::Archiver;
 use mirrorwatch_core::availability::Availability;
 use mirrorwatch_core::blob_store::{self, StoredFile};
+use mirrorwatch_core::check_requests::CheckRequests;
 use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
 use mirrorwatch_core::secrets::Secrets;
+use mirrorwatch_core::service;
 use mirrorwatch_core::web_api::{self, WebOptions};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -31,6 +36,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use tokio::sync::Notify;
+use tokio::time;
 
 /// One canned answer: a status, a JSON body, an `ETag` that makes a matching `If-None-Match`
 /// answer 304, and the Hub's `X-Error-Message`.
@@ -283,6 +289,26 @@ impl Harness {
     /// Serves the dashboard over the harness's data, with its configuration in a file the
     /// dashboard can edit.
     async fn dashboard(&self, watchlist: &str, web_dir: Option<PathBuf>) -> Dashboard {
+        self.dashboard_with(watchlist, web_dir, Arc::default(), Arc::default())
+            .await
+    }
+
+    /// The dashboard, notifying `wake` and sending check requests to `checks`, as a pass loop
+    /// that shares them would see.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the dashboard and a test's pass loop share the same wake and requests"
+        )
+    )]
+    async fn dashboard_with(
+        &self,
+        watchlist: &str,
+        web_dir: Option<PathBuf>,
+        wake: Arc<Notify>,
+        checks: Arc<CheckRequests>,
+    ) -> Dashboard {
         let config_dir = self.dir.path().join("config");
         fs::create_dir_all(&config_dir).expect("the config directory");
         let config_path = config_dir.join("mirrorwatch.toml");
@@ -297,7 +323,8 @@ impl Harness {
             config,
             web_dir,
             allowed_hosts: Vec::new(),
-            wake: Arc::new(Notify::new()),
+            wake,
+            checks,
         };
         let router = web_api::router(&database, options);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
@@ -314,6 +341,17 @@ impl Harness {
     }
 
     async fn pass_with(&self, watchlist: &str, huggingface_token: Option<&str>) -> Database {
+        self.pass_checking(watchlist, huggingface_token, &CheckRequests::new())
+            .await
+    }
+
+    /// A pass that drops the requests in `checks` for the items it checks.
+    async fn pass_checking(
+        &self,
+        watchlist: &str,
+        huggingface_token: Option<&str>,
+        checks: &CheckRequests,
+    ) -> Database {
         let config = self.config(watchlist);
         fs::create_dir_all(&config.data_dir).expect("the data directory");
         let database = Database::open(&config.data_dir.join("mirrorwatch.db"))
@@ -326,7 +364,7 @@ impl Harness {
         };
         let archiver =
             Archiver::try_new(config, &secrets, database.clone()).expect("the archiver builds");
-        archiver.run_pass().await.expect("the pass runs");
+        archiver.run_pass(checks).await.expect("the pass runs");
         database
     }
 
@@ -2316,6 +2354,216 @@ fn git_bytes_measure_each_mirror_after_every_check() {
             overview_item(&overview, "github:example-org/tool")["git_bytes"],
             repo_bytes,
             "measured again after a failed check, with nothing fetched: {overview}"
+        );
+    });
+}
+
+const TWO_REPOS: &str = "[[github]]\nrepo = \"example-org/tool\"\nreleases = false\n\
+                         [[github]]\nrepo = \"example-org/other\"\nreleases = false\n";
+
+/// The status of `POST {path}` with a JSON body and the `headers` named: `csrf` for
+/// `X-Mirrorwatch: 1`, `json` for the JSON content type.
+async fn post_status(address: SocketAddr, path: &str, headers: &[&str]) -> u16 {
+    let mut request = Client::new()
+        .post(format!("http://{address}{path}"))
+        .body("{}");
+    for header in headers {
+        request = match *header {
+            "csrf" => request.header("x-mirrorwatch", "1"),
+            "json" => request.header("content-type", "application/json"),
+            other => panic!("no header {other:?}"),
+        };
+    }
+    request.send().await.expect("the request").status().as_u16()
+}
+
+/// Polls `GET {path}` every 50 ms until `done` holds for its JSON, for at most 30 seconds.
+async fn wait_for(address: SocketAddr, path: &str, what: &str, done: impl Fn(&Value) -> bool) {
+    for _ in 0..600 {
+        if done(&get_json(address, path).await) {
+            return;
+        }
+        time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "{what} didn't happen within 30 seconds: {}",
+        get_json(address, path).await
+    );
+}
+
+#[test]
+fn a_requested_check_runs_between_passes_without_moving_the_next() {
+    block_on(async {
+        let harness = Harness::start().await;
+        for repo in ["example-org/tool", "example-org/other"] {
+            harness
+                .fake()
+                .repos
+                .insert(repo.to_owned(), available(repo));
+            let work = upstream_repo(&harness, repo);
+            commit(&work, "a.txt", "content");
+            git(&work, &["push", "--quiet", "origin", "main"]);
+        }
+        let wake = Arc::new(Notify::new());
+        let checks = Arc::new(CheckRequests::new());
+        let Dashboard {
+            address,
+            config_path,
+        } = harness
+            .dashboard_with(TWO_REPOS, None, wake.clone(), checks.clone())
+            .await;
+        let database = Database::open(&harness.data().join("mirrorwatch.db"))
+            .await
+            .expect("the database opens");
+        let secrets = Secrets {
+            discord_webhook_url: Some(format!("http://{}/discord", harness.address)),
+            ..Secrets::default()
+        };
+        let service = pin!(service::passes(
+            &config_path,
+            harness.config(TWO_REPOS),
+            &secrets,
+            &database,
+            &wake,
+            &checks,
+        ));
+        let requests = pin!(async {
+            wait_for(address, "/api/overview", "the first pass", |overview| {
+                overview["next_pass_at"].is_string()
+            })
+            .await;
+            let old = "2000-01-01T00:00:00Z";
+            sqlx::query("UPDATE items SET last_checked_at = ?")
+                .bind(old)
+                .execute(&raw_database(&harness).await)
+                .await
+                .expect("the check times are set back");
+            let before = get_json(address, "/api/overview").await;
+
+            let tool = "/api/items/github/example-org/tool";
+            let status = post_status(address, &format!("{tool}/check"), &["csrf", "json"]).await;
+            assert_eq!(status, 202, "a check of a watched item is accepted");
+            wait_for(address, tool, "the requested check", |item| {
+                item["last_checked_at"] != old
+            })
+            .await;
+
+            let after = get_json(address, "/api/overview").await;
+            assert_eq!(
+                overview_item(&after, "github:example-org/other")["last_checked_at"],
+                old,
+                "only the requested item was checked: {after}"
+            );
+            assert_eq!(
+                after["next_pass_at"], before["next_pass_at"],
+                "the next pass keeps its time"
+            );
+            assert_eq!(
+                after["last_pass"], before["last_pass"],
+                "a check of one item isn't recorded as a pass"
+            );
+        });
+        if let Either::Left((result, _)) = future::select(service, requests).await {
+            panic!("the pass loop stopped: {result:?}");
+        }
+    });
+}
+
+#[test]
+fn only_an_item_on_the_watchlist_can_be_checked() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let headers = ["csrf", "json"];
+
+        assert_eq!(
+            post_status(
+                address,
+                "/api/items/github/example-org/tool/check",
+                &headers
+            )
+            .await,
+            202,
+            "a watched repository"
+        );
+        assert_eq!(
+            post_status(
+                address,
+                "/api/items/github/example-org/unknown/check",
+                &headers
+            )
+            .await,
+            404,
+            "a repository not on the watchlist"
+        );
+        assert_eq!(
+            post_status(
+                address,
+                "/api/items/huggingface/example-org/tool/check",
+                &headers
+            )
+            .await,
+            404,
+            "the right name with the wrong kind"
+        );
+        assert_eq!(
+            post_status(
+                address,
+                "/api/items/gitlab/example-org/tool/check",
+                &headers
+            )
+            .await,
+            400,
+            "no such kind"
+        );
+    });
+}
+
+#[test]
+fn a_check_request_needs_the_csrf_header_and_a_json_body() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let check = "/api/items/github/example-org/tool/check";
+
+        assert_eq!(
+            post_status(address, check, &["json"]).await,
+            403,
+            "no CSRF header"
+        );
+        assert_eq!(
+            post_status(address, check, &["csrf"]).await,
+            403,
+            "no JSON content type"
+        );
+        assert_eq!(
+            post_status(address, check, &["csrf", "json"]).await,
+            202,
+            "both"
+        );
+    });
+}
+
+#[test]
+fn a_pass_covers_the_checks_requested_for_its_items() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let checks = CheckRequests::new();
+        checks.request("github:example-org/tool").await;
+        checks.request("github:example-org/elsewhere").await;
+
+        harness.pass_checking(REPO_LIST, None, &checks).await;
+        assert_eq!(
+            checks.take_all().await.into_iter().collect::<Vec<_>>(),
+            ["github:example-org/elsewhere"],
+            "the pass checked the item it was asked to, so only the other request waits"
         );
     });
 }

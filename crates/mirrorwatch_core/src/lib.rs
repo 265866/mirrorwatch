@@ -9,6 +9,7 @@
 pub mod archiver;
 pub mod availability;
 pub mod blob_store;
+pub mod check_requests;
 pub mod config;
 pub mod config_file;
 pub mod dashboard_query;

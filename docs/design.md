@@ -30,7 +30,8 @@ container's healthcheck, `--version` prints the version. Everything else is in
 | --- | --- |
 | `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. |
 | `secrets` | `GITHUB_TOKEN`, `HF_TOKEN` and `DISCORD_WEBHOOK_URL`, which no log or `Debug` prints. |
-| `service` | The loop: a pass every `interval_minutes`, the config read again before each, a heartbeat every 30 s. |
+| `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
+| `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
 | `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
 | `archiver` | One pass: each item in turn, availability, what changed, failure counting, alerts. |
 | `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
@@ -84,6 +85,13 @@ which alerts quote as the last successful copy. A check that finds it down ends 
 without counting as a copy. Any error fails the check, and the third failure in a row alerts.
 A download needs twice its size plus `reserve_gb` free, since compressing it makes a second copy,
 and a git fetch needs `reserve_gb` free.
+
+The dashboard can also ask to check one item now. The request waits in a set the loop shares. A
+running pass drops the request for each item it reaches, since it checks that item anyway; a
+request for an item the pass already checked, or one made between passes, is checked as soon as
+the pass ends or the loop is waiting. That check counts failures and alerts as a pass does, but
+isn't recorded as a pass, so the dashboard's last pass stays the last full one, and it doesn't move
+the next pass, whose time is fixed when the last one ends.
 
 Alerts go into the `alerts` table first and are sent after each item, oldest first. One that
 Discord refuses waits for the next try.

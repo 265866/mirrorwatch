@@ -25,6 +25,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::archiver::DATA_BYTES_FLAG;
 use crate::blob_store::BlobStore;
+use crate::check_requests::CheckRequests;
 use crate::config::Config;
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
@@ -62,6 +63,11 @@ pub struct WebState {
         expect(shared_ownership, reason = "the pass loop waits on the same Notify")
     )]
     wake: Arc<Notify>,
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the pass loop takes the same requests")
+    )]
+    checks: Arc<CheckRequests>,
 }
 
 /// What the server needs to start.
@@ -82,6 +88,12 @@ pub struct WebOptions {
         expect(shared_ownership, reason = "the pass loop waits on the same Notify")
     )]
     pub wake: Arc<Notify>,
+    /// Where a request to check one item now goes, for the pass loop.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the pass loop takes the same requests")
+    )]
+    pub checks: Arc<CheckRequests>,
 }
 
 /// The routes, ready to serve.
@@ -101,6 +113,7 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         web_dir: options.web_dir,
         allowed_hosts: options.allowed_hosts,
         wake: options.wake,
+        checks: options.checks,
     });
     let item = "/api/items/github/{owner}/{name}";
     Router::new()
@@ -108,6 +121,10 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         .route(
             "/api/items/{kind}/{owner}/{name}",
             routing::get(item_detail),
+        )
+        .route(
+            "/api/items/{kind}/{owner}/{name}/check",
+            routing::post(check_item),
         )
         .route(&format!("{item}/refs"), routing::get(refs))
         .route(&format!("{item}/tree"), routing::get(tree))
@@ -764,6 +781,25 @@ async fn passes(State(state): Shared) -> ApiResult<Json<Value>> {
 async fn start_pass(State(state): Shared) -> StatusCode {
     state.wake.notify_waiters();
     StatusCode::ACCEPTED
+}
+
+/// Asks the pass loop to check one item on the watchlist as soon as it can, without a pass and
+/// without moving the next one. The item's `last_checked_at` moves when it's done.
+async fn check_item(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<StatusCode> {
+    let item = watched_item(&path.kind, &path.owner, &path.name)?;
+    let key = item.key();
+    let config = state
+        .config
+        .load()
+        .map_err(|error| ApiError::new(StatusCode::CONFLICT, &format!("{error:#}")))?;
+    if !config.entries().iter().any(|entry| entry.item.key() == key) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            &format!("{item} isn't on the watchlist"),
+        ));
+    }
+    state.checks.request(&key).await;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// Runs `change` on the config file off the async workers, since it reads, fsyncs and renames.

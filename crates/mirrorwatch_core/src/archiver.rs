@@ -1,5 +1,6 @@
 //! One pass over the watchlist: check each item, keep what changed, and alert on what matters.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use tokio::task;
 
 use crate::availability::{self, Availability, Observation};
 use crate::blob_store::BlobStore;
+use crate::check_requests::CheckRequests;
 use crate::config::{Config, Entry};
 use crate::database::{BlobRecord, Database, ItemState, ReleaseRecord};
 use crate::discord_webhook::DiscordWebhook;
@@ -135,12 +137,13 @@ impl Archiver {
     }
 
     /// Checks every item on the watchlist once, one at a time, and sends the alerts that
-    /// queued. A failed item doesn't stop the pass.
+    /// queued. A failed item doesn't stop the pass. Each item's waiting request in `checks` is
+    /// dropped as the pass reaches it, since the pass checks it.
     ///
     /// # Errors
     ///
     /// Fails only when the database or the temporary directory fails, not when an item does.
-    pub async fn run_pass(&self) -> Result<PassSummary> {
+    pub async fn run_pass(&self, checks: &CheckRequests) -> Result<PassSummary> {
         let pass = self.database.start_pass(Timestamp::now()).await?;
         self.blobs.clear_temporary()?;
         let entries = self.config.entries();
@@ -161,6 +164,7 @@ impl Archiver {
         }
         let mut failures = 0;
         for entry in &entries {
+            checks.remove(&entry.item.key()).await;
             if !self.check_entry(entry).await? {
                 failures += 1;
             }
@@ -174,6 +178,30 @@ impl Archiver {
             items: entries.len(),
             failures,
         })
+    }
+
+    /// Checks the watchlist's items whose keys are in `keys`, as a pass would, alerts and
+    /// failure counts included, but without recording a pass, so the overview's last pass stays
+    /// the last full one. A key no longer on the watchlist is skipped. Returns how many were
+    /// checked.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the database fails, not when an item does.
+    pub async fn check_now(&self, keys: &BTreeSet<String>) -> Result<usize> {
+        let entries = self.config.entries();
+        self.database
+            .sync_watchlist(&entries, Timestamp::now())
+            .await?;
+        let mut checked = 0;
+        for entry in &entries {
+            if keys.contains(&entry.item.key()) {
+                self.check_entry(entry).await?;
+                self.deliver_alerts().await?;
+                checked += 1;
+            }
+        }
+        Ok(checked)
     }
 
     /// Checks one item and records how it went. Returns whether the check worked.
