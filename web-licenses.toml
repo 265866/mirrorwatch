@@ -11,3 +11,13 @@
 #
 # `just stale-licenses`, which the weekly Advisories workflow runs, fails on an entry for a package
 # that isn't installed.
+
+[[package]]
+name = "@fontsource-variable/inter"
+licenses = ["OFL-1.1"]
+reason = "The web UI's interface font; OFL-1.1 allows bundling it."
+
+[[package]]
+name = "@fontsource-variable/jetbrains-mono"
+licenses = ["OFL-1.1"]
+reason = "The web UI's code font; OFL-1.1 allows bundling it."
