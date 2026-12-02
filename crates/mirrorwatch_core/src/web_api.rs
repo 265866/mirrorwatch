@@ -507,6 +507,8 @@ struct FileQuery {
     oid: String,
     #[serde(default)]
     path: String,
+    /// Set by `raw` to show the file as text in the browser rather than download it.
+    inline: Option<String>,
 }
 
 async fn tree(
@@ -557,11 +559,12 @@ async fn raw(
         .map_err(|e| ApiError::not_found(&e))?;
     let path_in_tree = git_reader::checked_path(&query.path).unwrap_or("file");
     let name = path_in_tree.rsplit('/').next().unwrap_or("file");
-    Ok(download(
-        Body::from_stream(stdout),
-        name,
-        Disposition::Attachment,
-    ))
+    let disposition = if query.inline.is_some() {
+        Disposition::InlineText
+    } else {
+        Disposition::Attachment
+    };
+    Ok(download(Body::from_stream(stdout), name, disposition))
 }
 
 #[derive(Debug, Deserialize)]

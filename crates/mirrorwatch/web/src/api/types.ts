@@ -265,7 +265,7 @@ export interface ApiError {
  * GET    /api/items/github/{owner}/{name}/refs[?snapshot=]
  * GET    /api/items/github/{owner}/{name}/tree?oid=&path=
  * GET    /api/items/github/{owner}/{name}/blob?oid=&path=
- * GET    /api/items/github/{owner}/{name}/raw?oid=&path=            download one file
+ * GET    /api/items/github/{owner}/{name}/raw?oid=&path=[&inline=1] download one file, or show it as text
  * GET    /api/items/github/{owner}/{name}/archive?oid=              download a .tar.gz of a commit
  * GET    /api/items/github/{owner}/{name}/bundle                    download a git bundle of every snapshot
  * GET    /api/items/github/{owner}/{name}/log?oid=&skip=[&path=]

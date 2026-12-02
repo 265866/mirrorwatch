@@ -1276,6 +1276,23 @@ async fn check_downloads(harness: &Harness, address: SocketAddr, first: &str) {
     let repo = "/api/items/github/example-org/tool";
     let raw = get_bytes(address, &format!("{repo}/raw?oid={first}&path=src/lib.rs")).await;
     assert_eq!(raw, b"fn kept() {}\n", "the raw download");
+    let shown = reqwest::get(format!(
+        "http://{address}{repo}/raw?oid={first}&path=src/lib.rs&inline=1"
+    ))
+    .await
+    .expect("the request");
+    let headers = shown.headers();
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8",
+        "shown as text"
+    );
+    assert!(
+        headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .is_ok_and(|value| value.starts_with("inline;")),
+        "shown in the browser: {headers:?}"
+    );
     let archive = get_bytes(address, &format!("{repo}/archive?oid={first}")).await;
     let tarball = harness.dir.path().join("archive.tar.gz");
     fs::write(&tarball, &archive).expect("the archive is saved");
