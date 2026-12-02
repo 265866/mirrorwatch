@@ -44,6 +44,19 @@ pub struct ItemSummary {
     versions: i64,
     files: i64,
     stored_bytes: i64,
+    git_bytes: i64,
+    rewritten: Option<Rewrite>,
+}
+
+/// The newest change to one of an item's refs that rewrote history.
+#[derive(Debug, Clone, Serialize)]
+pub struct Rewrite {
+    #[serde(rename = "ref")]
+    name: String,
+    from: String,
+    to: String,
+    snapshot: String,
+    at: String,
 }
 
 /// A ref a snapshot changed.
@@ -56,39 +69,12 @@ pub struct RefChangeView {
     forced: bool,
 }
 
-impl RefChangeView {
-    /// What the ref names after this snapshot, or `None` when it was deleted.
-    #[must_use]
-    pub fn oid(&self) -> Option<&str> {
-        self.oid.as_deref()
-    }
-
-    /// What the ref named before this snapshot, or `None` when it's new here.
-    #[must_use]
-    pub fn previous_oid(&self) -> Option<&str> {
-        self.previous_oid.as_deref()
-    }
-
-    /// Records whether the ref moved to a commit that doesn't contain its previous one. The
-    /// database doesn't know; git does.
-    pub fn set_forced(&mut self, forced: bool) {
-        self.forced = forced;
-    }
-}
-
 /// A snapshot and what it changed.
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotView {
     name: String,
     taken_at: String,
     changes: Vec<RefChangeView>,
-}
-
-impl SnapshotView {
-    /// The refs this snapshot changed, for marking force-pushes.
-    pub fn changes_mut(&mut self) -> &mut [RefChangeView] {
-        &mut self.changes
-    }
 }
 
 /// A ref as it stood at a snapshot.
@@ -184,8 +170,19 @@ SELECT i.key, i.kind, i.name, i.note, i.watched, i.availability, i.availability_
        END AS files,
        (SELECT COALESCE(SUM(b.stored_size), 0) FROM blobs AS b WHERE b.sha256 IN (
             SELECT sha256 FROM release_assets WHERE item_key = i.key
-            UNION SELECT sha256 FROM model_files WHERE item_key = i.key)) AS stored_bytes
-FROM items AS i";
+            UNION SELECT sha256 FROM model_files WHERE item_key = i.key)) AS stored_bytes,
+       i.git_bytes,
+       rewrite.ref_name AS rewrite_ref, rewrite.oid AS rewrite_to,
+       rewrite.snapshot AS rewrite_snapshot,
+       (SELECT earlier.oid FROM git_ref_changes AS earlier
+        WHERE earlier.item_key = rewrite.item_key AND earlier.ref_name = rewrite.ref_name
+          AND earlier.snapshot < rewrite.snapshot
+        ORDER BY earlier.snapshot DESC LIMIT 1) AS rewrite_from
+FROM items AS i
+LEFT JOIN git_ref_changes AS rewrite ON rewrite.rowid = (
+    SELECT rowid FROM git_ref_changes
+    WHERE item_key = i.key AND forced = 1
+    ORDER BY snapshot DESC, ref_name LIMIT 1)";
 
 fn summary(row: &SqliteRow) -> Result<ItemSummary> {
     Ok(ItemSummary {
@@ -204,7 +201,27 @@ fn summary(row: &SqliteRow) -> Result<ItemSummary> {
         versions: row.try_get("versions")?,
         files: row.try_get("files")?,
         stored_bytes: row.try_get("stored_bytes")?,
+        git_bytes: row.try_get("git_bytes")?,
+        rewritten: rewrite(row)?,
     })
+}
+
+/// The `rewrite_*` columns of the summary query, when the item has a forced change.
+fn rewrite(row: &SqliteRow) -> Result<Option<Rewrite>> {
+    let name: Option<String> = row.try_get("rewrite_ref")?;
+    let to: Option<String> = row.try_get("rewrite_to")?;
+    let from: Option<String> = row.try_get("rewrite_from")?;
+    let snapshot: Option<String> = row.try_get("rewrite_snapshot")?;
+    let (Some(name), Some(to), Some(from), Some(snapshot)) = (name, to, from, snapshot) else {
+        return Ok(None);
+    };
+    Ok(Some(Rewrite {
+        name,
+        from,
+        to,
+        at: snapshot_time(&snapshot),
+        snapshot,
+    }))
 }
 
 fn stored(row: &SqliteRow) -> Result<StoredFileView> {
@@ -271,16 +288,17 @@ impl DashboardQuery {
         row.as_ref().map(summary).transpose()
     }
 
-    /// The newest snapshots of `key` with what each changed, and what each changed ref named
-    /// before, newest first. None is marked forced; that takes git.
+    /// The newest snapshots of `key` with what each changed, what each changed ref named before,
+    /// and whether it rewrote history, newest first. A move git hasn't judged yet reads as not
+    /// forced.
     ///
     /// # Errors
     ///
     /// Fails on a database error.
     pub async fn snapshots(&self, key: &str) -> Result<Vec<SnapshotView>> {
         let rows = sqlx::query(
-            "SELECT snapshot, ref_name, oid, previous_oid FROM (
-                 SELECT snapshot, ref_name, oid,
+            "SELECT snapshot, ref_name, oid, previous_oid, COALESCE(forced, 0) AS forced FROM (
+                 SELECT snapshot, ref_name, oid, forced,
                         LAG(oid) OVER (PARTITION BY ref_name ORDER BY snapshot) AS previous_oid
                  FROM git_ref_changes WHERE item_key = ?1)
              WHERE snapshot IN (
@@ -299,7 +317,7 @@ impl DashboardQuery {
                 name: row.try_get("ref_name")?,
                 oid: row.try_get("oid")?,
                 previous_oid: row.try_get("previous_oid")?,
-                forced: false,
+                forced: row.try_get("forced")?,
             };
             match snapshots.last_mut() {
                 Some(last) if last.name == name => last.changes.push(change),

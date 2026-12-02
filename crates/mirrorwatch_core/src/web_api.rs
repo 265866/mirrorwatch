@@ -14,7 +14,6 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
-use futures::stream;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +28,7 @@ use crate::blob_store::BlobStore;
 use crate::config::Config;
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
-    DashboardQuery, ItemSummary, PassView, RefChangeView, ReleaseView, RevisionView, SnapshotView,
+    DashboardQuery, ItemSummary, PassView, ReleaseView, RevisionView, SnapshotView,
 };
 use crate::database::Database;
 use crate::disk_space;
@@ -46,9 +45,6 @@ pub const NEXT_PASS_FLAG: &str = "next_pass_at";
 /// The header every request that changes something carries. A cross-site form or `fetch`
 /// can't send it without a CORS preflight, which the server never answers.
 const CSRF_HEADER: &str = "x-mirrorwatch";
-
-/// The ancestry checks run at once when an item page marks force-pushes.
-const ANCESTRY_CHECKS: usize = 8;
 
 /// What the handlers share.
 #[derive(Debug)]
@@ -407,9 +403,7 @@ async fn item_detail(
     let summary = known(&state, &item).await?;
     let key = item.key();
     Ok(Json(match item {
-        WatchedItem::GitHub(repo) => {
-            let mut snapshots = state.query.snapshots(&key).await?;
-            mark_forced(&state.reader, &repo, &mut snapshots).await;
+        WatchedItem::GitHub(_) => {
             let releases_kept = state.config.load().ok().is_none_or(|config| {
                 config
                     .entries()
@@ -421,7 +415,7 @@ async fn item_detail(
                 summary,
                 releases_kept,
                 default_branch: state.query.default_branch(&key).await?,
-                snapshots,
+                snapshots: state.query.snapshots(&key).await?,
                 releases: state.query.releases(&key).await?,
             }
         }
@@ -430,34 +424,6 @@ async fn item_detail(
             revisions: state.query.revisions(&key).await?,
         },
     }))
-}
-
-/// Marks each ref in `snapshots` that moved to a commit that doesn't contain the one it named
-/// before. A pair git can't compare is logged and left unmarked, so one unreadable ref doesn't
-/// break the page.
-async fn mark_forced(reader: &GitReader, repo: &RepoName, snapshots: &mut [SnapshotView]) {
-    use futures::StreamExt as _;
-
-    let moved: Vec<&mut RefChangeView> = snapshots
-        .iter_mut()
-        .flat_map(SnapshotView::changes_mut)
-        .filter(|change| change.oid().is_some() && change.previous_oid().is_some())
-        .collect();
-    stream::iter(moved)
-        .for_each_concurrent(ANCESTRY_CHECKS, |change| async move {
-            let (Some(oid), Some(previous)) = (change.oid(), change.previous_oid()) else {
-                return;
-            };
-            match reader.contains(repo, oid, previous).await {
-                Ok(contains) => change.set_forced(!contains),
-                Err(error) => tracing::warn!(
-                    error = format!("{error:#}"),
-                    %repo,
-                    "couldn't tell whether a ref was force-pushed"
-                ),
-            }
-        })
-        .await;
 }
 
 #[derive(Debug, Deserialize)]

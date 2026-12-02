@@ -25,6 +25,8 @@ use mirrorwatch_core::web_api::{self, WebOptions};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use sqlx::SqlitePool;
+use sqlx::sqlite::SqliteConnectOptions;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
@@ -2087,5 +2089,233 @@ fn short_commit_ids_resolve_to_one_commit() {
                 "{bad:?} isn't 4 to 40 hex digits"
             );
         }
+    });
+}
+
+/// A connection of its own to the harness's database, to read and rewrite what the archiver
+/// keeps there.
+async fn raw_database(harness: &Harness) -> SqlitePool {
+    let options = SqliteConnectOptions::new().filename(harness.data().join("mirrorwatch.db"));
+    SqlitePool::connect_with(options)
+        .await
+        .expect("the database opens")
+}
+
+/// The stored `forced` of each recorded change to `ref_name`, oldest first.
+async fn stored_forced(pool: &SqlitePool, ref_name: &str) -> Vec<Option<bool>> {
+    use sqlx::Row as _;
+
+    let rows =
+        sqlx::query("SELECT forced FROM git_ref_changes WHERE ref_name = ? ORDER BY snapshot")
+            .bind(ref_name)
+            .fetch_all(pool)
+            .await
+            .expect("the ref's changes");
+    rows.iter()
+        .map(|row| row.try_get("forced").expect("a forced column"))
+        .collect()
+}
+
+/// The overview's item with `key`.
+fn overview_item<'a>(overview: &'a Value, key: &str) -> &'a Value {
+    overview["items"]
+        .as_array()
+        .expect("the items")
+        .iter()
+        .find(|item| item["key"] == key)
+        .unwrap_or_else(|| panic!("the overview lists {key}: {overview}"))
+}
+
+/// Pushes a new commit with no history to `branch` upstream, as a force-push that rewrites it.
+fn force_push_unrelated(work: &Path, branch: &str, content: &str) -> String {
+    git(work, &["checkout", "--quiet", "--orphan", content]);
+    let replacement = commit(work, "a.txt", content);
+    git(
+        work,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            &format!("{content}:{branch}"),
+        ],
+    );
+    replacement
+}
+
+#[test]
+fn forced_is_stored_when_a_sync_keeps_a_move() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        commit(&work, "a.txt", "second version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        force_push_unrelated(&work, "main", "rewritten");
+        harness.pass(REPO_LIST).await;
+
+        let pool = raw_database(&harness).await;
+        assert_eq!(
+            stored_forced(&pool, "refs/heads/main").await,
+            [Some(false), Some(false), Some(true)],
+            "new, fast-forwarded, then force-pushed, each recorded by the sync that kept it"
+        );
+    });
+}
+
+#[test]
+fn a_move_kept_before_forced_was_stored_is_marked_by_the_next_pass() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        force_push_unrelated(&work, "main", "rewritten");
+        drop(harness.pass(REPO_LIST).await);
+
+        let pool = raw_database(&harness).await;
+        sqlx::raw_sql(
+            "DROP INDEX git_ref_changes_forced;
+             ALTER TABLE git_ref_changes DROP COLUMN forced;
+             ALTER TABLE items DROP COLUMN git_bytes;
+             PRAGMA user_version = 2;",
+        )
+        .execute(&pool)
+        .await
+        .expect("the database goes back to the schema before forced");
+        drop(Database::open(&harness.data().join("mirrorwatch.db")).await);
+        assert_eq!(
+            stored_forced(&pool, "refs/heads/main").await,
+            [Some(false), None],
+            "the migration marks the new ref and leaves the move for git"
+        );
+
+        harness.pass(REPO_LIST).await;
+        assert_eq!(
+            stored_forced(&pool, "refs/heads/main").await,
+            [Some(false), Some(true)],
+            "a pass with nothing new upstream fills in the move"
+        );
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let detail = get_json(address, "/api/items/github/example-org/tool").await;
+        assert_eq!(
+            ref_change(&detail, 0, "refs/heads/main")["forced"],
+            true,
+            "the item page shows the stored value: {detail}"
+        );
+    });
+}
+
+#[test]
+fn the_overview_names_the_newest_rewrite_of_history() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        git(&work, &["branch", "feature"]);
+        git(&work, &["push", "--quiet", "origin", "main", "feature"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let key = "github:example-org/tool";
+        let rewritten = async || {
+            let overview = get_json(address, "/api/overview").await;
+            overview_item(&overview, key)
+                .get("rewritten")
+                .cloned()
+                .unwrap_or_else(|| panic!("the overview's {key} says rewritten: {overview}"))
+        };
+        let second = commit(&work, "a.txt", "second version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        assert_eq!(
+            rewritten().await,
+            Value::Null,
+            "new refs and a fast-forward rewrite nothing"
+        );
+
+        force_push_unrelated(&work, "feature", "feature-rewritten");
+        harness.pass(REPO_LIST).await;
+        assert_eq!(
+            rewritten().await["ref"],
+            "refs/heads/feature",
+            "the one force-push"
+        );
+        let replacement = force_push_unrelated(&work, "main", "main-rewritten");
+        harness.pass(REPO_LIST).await;
+        let detail = get_json(address, "/api/items/github/example-org/tool").await;
+        let snapshot = detail["snapshots"][0]["name"].as_str().expect("a name");
+        let taken_at = detail["snapshots"][0]["taken_at"].as_str().expect("a time");
+        assert_eq!(
+            rewritten().await,
+            json!({
+                "ref": "refs/heads/main",
+                "from": second,
+                "to": replacement,
+                "snapshot": snapshot,
+                "at": taken_at,
+            }),
+            "the newest of two force-pushes"
+        );
+    });
+}
+
+#[test]
+fn git_bytes_measure_each_mirror_after_every_check() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let watchlist = format!("{REPO_LIST}{MODEL_LIST}");
+        harness.pass(&watchlist).await;
+        let Dashboard { address, .. } = harness.dashboard(&watchlist, None).await;
+
+        let overview = get_json(address, "/api/overview").await;
+        let repo_bytes = overview_item(&overview, "github:example-org/tool")["git_bytes"]
+            .as_u64()
+            .expect("a byte count");
+        assert!(repo_bytes > 0, "the mirror takes room: {overview}");
+        assert_eq!(
+            overview_item(&overview, "huggingface:example-lab/tiny")["git_bytes"],
+            0,
+            "a model has no mirror: {overview}"
+        );
+
+        let pool = raw_database(&harness).await;
+        sqlx::query("UPDATE items SET git_bytes = 0")
+            .execute(&pool)
+            .await
+            .expect("the sizes are cleared");
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        harness.pass(&watchlist).await;
+        let overview = get_json(address, "/api/overview").await;
+        assert_eq!(
+            overview_item(&overview, "github:example-org/tool")["git_bytes"],
+            repo_bytes,
+            "measured again after a failed check, with nothing fetched: {overview}"
+        );
     });
 }

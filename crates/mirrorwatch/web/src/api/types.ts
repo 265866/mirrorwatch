@@ -29,6 +29,21 @@ export interface ItemSummary {
     files: number;
     /** Bytes the item's stored files take on disk, compressed. Git data isn't counted. */
     stored_bytes: number;
+    /** Bytes the repository's git mirror takes, measured after each sync; 0 for a model or before the first copy. */
+    git_bytes: number;
+    /** The newest force-push, or tag moved off its history, among the item's refs; null when none. */
+    rewritten: Rewrite | null;
+}
+
+export interface Rewrite {
+    /** `refs/heads/master`. */
+    ref: string;
+    /** What the ref named before (`previous_oid`), and after. */
+    from: string;
+    to: string;
+    /** The snapshot that kept the new value, and when it was taken. */
+    snapshot: string;
+    at: string;
 }
 
 export interface Disk {

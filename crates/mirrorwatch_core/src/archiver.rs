@@ -153,6 +153,12 @@ impl Archiver {
                 "couldn't check the free disk space"
             );
         }
+        if let Err(error) = self.mark_forced().await {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "couldn't mark earlier force-pushes"
+            );
+        }
         let mut failures = 0;
         for entry in &entries {
             if !self.check_entry(entry).await? {
@@ -180,6 +186,9 @@ impl Archiver {
             }
             WatchedItem::HuggingFace(model) => self.check_model(&key, model, &state).await,
         };
+        if let WatchedItem::GitHub(repo) = &entry.item {
+            self.measure_mirror(&key, repo).await?;
+        }
         let now = Timestamp::now();
         match result {
             Ok(Checked::Kept) => {
@@ -555,6 +564,34 @@ impl Archiver {
             );
         }
         Ok(())
+    }
+
+    /// Fills in `forced` for every recorded move of a ref that doesn't have it yet: those kept
+    /// before mirrorwatch recorded it, and those git couldn't judge at the time. Items that are
+    /// down or no longer watched are included, since their history still shows. A move git
+    /// still can't judge stays unknown, with a warning, and is tried again next pass.
+    async fn mark_forced(&self) -> Result<()> {
+        for change in self.database.unmarked_moves().await? {
+            let repo = RepoName::try_new(&change.repo)?;
+            if let Some(forced) = self
+                .git
+                .forced(&repo, &change.oid, &change.previous_oid)
+                .await
+            {
+                self.database.set_forced(&change, forced).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the bytes `repo`'s mirror takes, when there is one, whatever its check found.
+    async fn measure_mirror(&self, key: &str, repo: &RepoName) -> Result<()> {
+        let path = self.git.repo_path(repo);
+        if !path.is_dir() {
+            return Ok(());
+        }
+        let bytes = task::spawn_blocking(move || disk_space::directory_bytes(&path)).await?;
+        self.database.set_git_bytes(key, bytes).await
     }
 
     /// Records the bytes the data takes, and alerts once when free space falls below

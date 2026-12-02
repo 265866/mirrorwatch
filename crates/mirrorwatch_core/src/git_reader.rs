@@ -453,35 +453,6 @@ impl GitReader {
         })
     }
 
-    /// Whether `commit` has `ancestor` in its history, or is it. Each is peeled to a commit
-    /// first, as an annotated tag names one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when either id is malformed, or git can't read either as a commit.
-    pub async fn contains(&self, repo: &RepoName, commit: &str, ancestor: &str) -> Result<bool> {
-        let commit = format!("{}^{{commit}}", checked_oid(commit)?);
-        let ancestor = format!("{}^{{commit}}", checked_oid(ancestor)?);
-        let mut child = self
-            .git(repo)
-            .args(["merge-base", "--is-ancestor", &ancestor, &commit])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let stderr = read_stderr(&mut child);
-        let status = child.wait().await?;
-        match status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => {
-                let message = stderr.await.unwrap_or_default();
-                tracing::debug!(%status, stderr = %message.trim(), "git merge-base failed");
-                bail!("git couldn't compare {ancestor} with {commit} ({status})");
-            }
-        }
-    }
-
     /// The commit whose id starts with `prefix`. An annotated tag's id names the commit it
     /// points to, as git's `<prefix>^{commit}` does.
     ///

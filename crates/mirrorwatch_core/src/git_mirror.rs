@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use tokio::process::Command;
 
 use crate::database::RefChange;
+use crate::git_reader;
 use crate::repo_name::RepoName;
 use crate::timestamp::Timestamp;
 
@@ -173,7 +174,7 @@ impl GitMirror {
         ]))
         .await?;
         let incoming = self.incoming(&git_dir).await?;
-        let changes = diff_refs(known, &incoming);
+        let mut changes = diff_refs(known, &incoming);
         if changes.is_empty() {
             self.delete_incoming(&git_dir).await?;
             return Ok(SyncResult {
@@ -194,6 +195,11 @@ impl GitMirror {
             writeln!(commands, "delete {INCOMING}{short}")?;
         }
         update_refs(self.git(&git_dir), &commands).await?;
+        for change in &mut changes {
+            if let (Some(oid), Some(previous)) = (&change.oid, known.get(&change.name)) {
+                change.forced = self.forced(repo, oid, previous).await;
+            }
+        }
         let uses_lfs = self.uses_lfs(&git_dir, &changes).await;
         Ok(SyncResult {
             snapshot: Some(snapshot),
@@ -201,6 +207,50 @@ impl GitMirror {
             uses_lfs,
             default_branch,
         })
+    }
+
+    /// Whether `commit` has `ancestor` in its history, or is it. Each is peeled to a commit
+    /// first, as an annotated tag names one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when either id isn't one, or git can't read either as a commit.
+    pub async fn contains(&self, repo: &RepoName, commit: &str, ancestor: &str) -> Result<bool> {
+        let commit = format!("{}^{{commit}}", git_reader::checked_oid(commit)?);
+        let ancestor = format!("{}^{{commit}}", git_reader::checked_oid(ancestor)?);
+        let output = self
+            .git(&self.repo_path(repo))
+            .args(["merge-base", "--is-ancestor", &ancestor, &commit])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .await?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => bail!(
+                "git couldn't compare {ancestor} with {commit} ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        }
+    }
+
+    /// Whether a ref that moved from `previous` to `oid` was forced: moved to a commit that
+    /// doesn't contain the one before. `None`, with a warning, when git can't tell, so a ref
+    /// it can't read never fails a sync; a later pass tries again.
+    pub async fn forced(&self, repo: &RepoName, oid: &str, previous: &str) -> Option<bool> {
+        match self.contains(repo, oid, previous).await {
+            Ok(contains) => Some(!contains),
+            Err(error) => {
+                tracing::warn!(
+                    %repo,
+                    error = format!("{error:#}"),
+                    "couldn't tell whether a ref was force-pushed"
+                );
+                None
+            }
+        }
     }
 
     /// Creates the bare repository if it's new, and sets its remote, the settings that keep git
@@ -416,6 +466,7 @@ fn diff_refs(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) 
             changes.push(RefChange {
                 name: name.clone(),
                 oid: Some(oid.clone()),
+                forced: (!before.contains_key(name)).then_some(false),
             });
         }
     }
@@ -424,6 +475,7 @@ fn diff_refs(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) 
             changes.push(RefChange {
                 name: name.clone(),
                 oid: None,
+                forced: Some(false),
             });
         }
     }
@@ -496,19 +548,23 @@ mod tests {
             RefChange {
                 name: "refs/heads/main".to_owned(),
                 oid: Some(PEELED.to_owned()),
+                forced: None,
             },
             RefChange {
                 name: "refs/heads/new".to_owned(),
                 oid: Some(MAIN.to_owned()),
+                forced: Some(false),
             },
             RefChange {
                 name: "refs/heads/old".to_owned(),
                 oid: None,
+                forced: Some(false),
             },
         ];
         assert_eq!(
             changes, expected,
-            "moved, new and deleted, in ref order; unchanged left out"
+            "moved, new and deleted, in ref order; unchanged left out; only a move left for git \
+             to judge"
         );
     }
 }

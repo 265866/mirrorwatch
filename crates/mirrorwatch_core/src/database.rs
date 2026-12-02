@@ -112,6 +112,19 @@ CREATE TABLE flags (
     r"
 ALTER TABLE items ADD COLUMN default_branch TEXT;
 ",
+    r"
+ALTER TABLE git_ref_changes ADD COLUMN forced INTEGER;
+UPDATE git_ref_changes SET forced = 0
+FROM (SELECT item_key, snapshot, ref_name,
+             LAG(oid) OVER (PARTITION BY item_key, ref_name ORDER BY snapshot) AS previous_oid
+      FROM git_ref_changes) AS history
+WHERE git_ref_changes.item_key = history.item_key
+  AND git_ref_changes.snapshot = history.snapshot
+  AND git_ref_changes.ref_name = history.ref_name
+  AND (git_ref_changes.oid IS NULL OR history.previous_oid IS NULL);
+CREATE INDEX git_ref_changes_forced ON git_ref_changes (item_key, snapshot) WHERE forced = 1;
+ALTER TABLE items ADD COLUMN git_bytes INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The connection pool to `mirrorwatch.db`.
@@ -146,6 +159,27 @@ pub struct RefChange {
     pub name: String,
     /// The object it now names, or `None` once it's gone upstream.
     pub oid: Option<String>,
+    /// Whether it moved to a commit that doesn't contain the one it named before. `Some(false)`
+    /// for a ref that appeared or disappeared; `None` while git hasn't said, which a later pass
+    /// fills in.
+    pub forced: Option<bool>,
+}
+
+/// A recorded move of a ref whose `forced` is still unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmarkedMove {
+    /// The item's key.
+    pub item_key: String,
+    /// The repository, `owner/name`.
+    pub repo: String,
+    /// The snapshot that kept the move.
+    pub snapshot: String,
+    /// The full ref name.
+    pub ref_name: String,
+    /// What it named before.
+    pub previous_oid: String,
+    /// What it named after.
+    pub oid: String,
 }
 
 /// A release as GitHub lists it, apart from its assets.
@@ -508,16 +542,89 @@ impl Database {
         }
         for change in changes {
             sqlx::query(
-                "INSERT INTO git_ref_changes (item_key, snapshot, ref_name, oid) VALUES (?, ?, ?, ?)",
+                "INSERT INTO git_ref_changes (item_key, snapshot, ref_name, oid, forced)
+                 VALUES (?, ?, ?, ?, ?)",
             )
             .bind(key)
             .bind(snapshot)
             .bind(&change.name)
             .bind(change.oid.as_deref())
+            .bind(change.forced)
             .execute(&mut *transaction)
             .await?;
         }
         transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Every recorded move of a GitHub repository's ref whose `forced` is unknown: one recorded
+    /// before the column existed, or one git couldn't judge when it was kept. A ref that
+    /// appeared is never unknown: the migration and each sync record it as not forced.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn unmarked_moves(&self) -> Result<Vec<UnmarkedMove>> {
+        let rows = sqlx::query(
+            "SELECT * FROM (
+                 SELECT change.item_key, item.name, change.snapshot, change.ref_name, change.oid,
+                        (SELECT earlier.oid FROM git_ref_changes AS earlier
+                         WHERE earlier.item_key = change.item_key
+                           AND earlier.ref_name = change.ref_name
+                           AND earlier.snapshot < change.snapshot
+                         ORDER BY earlier.snapshot DESC LIMIT 1) AS previous_oid
+                 FROM git_ref_changes AS change JOIN items AS item ON item.key = change.item_key
+                 WHERE change.forced IS NULL AND change.oid IS NOT NULL
+                   AND item.kind = 'github')
+             WHERE previous_oid IS NOT NULL
+             ORDER BY item_key, snapshot, ref_name",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut moves = Vec::with_capacity(rows.len());
+        for row in rows {
+            moves.push(UnmarkedMove {
+                item_key: row.try_get("item_key")?,
+                repo: row.try_get("name")?,
+                snapshot: row.try_get("snapshot")?,
+                ref_name: row.try_get("ref_name")?,
+                previous_oid: row.try_get("previous_oid")?,
+                oid: row.try_get("oid")?,
+            });
+        }
+        Ok(moves)
+    }
+
+    /// Records whether `change` rewrote history.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn set_forced(&self, change: &UnmarkedMove, forced: bool) -> Result<()> {
+        sqlx::query(
+            "UPDATE git_ref_changes SET forced = ?
+             WHERE item_key = ? AND snapshot = ? AND ref_name = ?",
+        )
+        .bind(forced)
+        .bind(&change.item_key)
+        .bind(&change.snapshot)
+        .bind(&change.ref_name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records the bytes the item's git mirror takes on disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error, or a size past 2^63 bytes.
+    pub async fn set_git_bytes(&self, key: &str, bytes: u64) -> Result<()> {
+        sqlx::query("UPDATE items SET git_bytes = ? WHERE key = ?")
+            .bind(to_sql(bytes)?)
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

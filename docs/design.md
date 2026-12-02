@@ -57,7 +57,10 @@ A pass for a GitHub repository:
 3. Otherwise `git fetch` into `refs/incoming/`, a diff against the recorded refs, and one
    `git update-ref --stdin` that keeps each new or moved ref under `refs/snapshots/<UTC time>/`
    and removes `refs/incoming/`. A deleted ref is recorded in the database as a change to nothing;
-   its commits stay in the earlier snapshot.
+   its commits stay in the earlier snapshot. A moved ref is recorded as forced when its new commit
+   doesn't contain the old one (`git merge-base --is-ancestor`, on the peeled commits). When git
+   can't tell, the sync still succeeds: it logs a warning and leaves `forced` unknown, and the
+   next pass fills it in.
 4. `git lfs fetch --all` for the changed refs, when one of their `.gitattributes` uses LFS. The
    database records the snapshot first, and marks the LFS fetch owed until it succeeds; an owed
    fetch is retried every pass for all refs, without a new snapshot, and fails the check until it
@@ -92,6 +95,17 @@ Discord refuses waits for the next try.
   the database's `git_ref_changes` holds the history of each ref, from which the state at any
   snapshot follows. Snapshot names are `YYYYMMDDTHHMMSSZ`, with `-001` and up when two land in
   one second, so they sort in time order.
+- **Whether a move was forced is stored, not computed when shown.** The overview, which polls
+  every few seconds, names each item's newest force-push from one query, and an item page runs no
+  git for it. The sync has the old and new ids at hand, so it records the answer. Moves recorded
+  before the `forced` column existed, and any git couldn't judge, are filled in at the start of
+  each pass, for every repository, including those taken down or no longer watched. This happens
+  in the pass rather than on a page view, since the overview needs the answer even for items
+  nobody opened.
+- **Each mirror's size is measured after every check.** The pass walks the repository's
+  directory after each check that finds a mirror, whether the check succeeded, failed, or found
+  the repository down, and stores the bytes on the item, so the overview reads them without
+  touching the disk.
 - **Fetch into `refs/incoming/`, then keep the diff.** Fetching straight into a snapshot
   namespace would need the changed refs before the fetch, and `ls-remote` can race a push. The
   diff is taken against what the fetch actually brought. A crash between the fetch and the update
@@ -150,9 +164,8 @@ Discord refuses waits for the next try.
   comparison lists, beside the diff, up to 50 commits only each side has, such as those a
   force-push dropped. A short commit id resolves only from 4 to 40 hex digits, and only to a
   commit; one git can't choose for is refused rather than guessed. An item page gives each changed
-  ref what it named before, from the database, and marks it forced when its new commit doesn't
-  contain the old one (`git merge-base --is-ancestor`, on the peeled commits). That check runs
-  per page view, only for refs that moved; a pair git can't read is logged and shown as not forced.
+  ref what it named before and whether it was forced, both from the database, so a page view
+  runs no git; a move whose `forced` is still unknown shows as not forced.
   Text is cut at 1 MiB, diffs at 2 MiB, and listings at 16 MiB. Downloads stream
   from git (`cat-file`, `archive`, `bundle`) or the blob store, decompressed on the way, so none
   is held in memory; when git fails partway, the download breaks rather than ending short. Each
