@@ -5,7 +5,7 @@ members = ["crates/*"]
 # The custom lints from trellis, at the commit this project was last generated or updated from.
 [workspace.metadata.dylint]
 libraries = [
-    { git = "https://github.com/265866/trellis", rev = "94fe618309290c872462170e07a559559a873d5b", pattern = "lints" },
+    { git = "https://github.com/265866/trellis", rev = "88c914e0bd093fb6aaac35002d7e30c4a4da6037", pattern = "lints" },
 ]
 
 # Settings for `trellis-policy check`, which `just policy` runs. Changing them is a rule change.
