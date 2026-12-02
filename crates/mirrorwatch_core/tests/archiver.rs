@@ -1577,6 +1577,61 @@ fn the_watchlist_is_edited_through_the_dashboard() {
 }
 
 #[test]
+fn the_overview_shows_watchlist_edits_before_the_next_pass() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let client = Client::new();
+        let url = format!("http://{address}/api/watchlist");
+        let item = |overview: &Value, key: &str| {
+            overview["items"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["key"] == key))
+                .cloned()
+        };
+
+        let added = client
+            .post(&url)
+            .header("x-mirrorwatch", "1")
+            .json(&json!({"kind": "huggingface", "name": "example-lab/tiny", "note": "small"}))
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(added.status().as_u16(), 201, "added");
+        let overview = get_json(address, "/api/overview").await;
+        let tiny = item(&overview, "huggingface:example-lab/tiny").expect("listed at once");
+        assert_eq!(tiny["watched"], true, "{tiny}");
+        assert_eq!(tiny["note"], "small", "{tiny}");
+        assert!(overview["version"].is_string(), "{overview}");
+
+        let edited = client
+            .put(format!("{url}/huggingface/example-lab/tiny"))
+            .header("x-mirrorwatch", "1")
+            .json(&json!({"note": "edited", "releases": true}))
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(edited.status().as_u16(), 204, "edited");
+        let overview = get_json(address, "/api/overview").await;
+        let tiny = item(&overview, "huggingface:example-lab/tiny").expect("still listed");
+        assert_eq!(tiny["note"], "edited", "{tiny}");
+
+        let removed = client
+            .delete(format!("{url}/huggingface/example-lab/tiny"))
+            .header("x-mirrorwatch", "1")
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(removed.status().as_u16(), 204, "removed");
+        let overview = get_json(address, "/api/overview").await;
+        let tiny = item(&overview, "huggingface:example-lab/tiny").expect("kept, unwatched");
+        assert_eq!(tiny["watched"], false, "{tiny}");
+        let tool = item(&overview, "github:example-org/tool").expect("the other entry");
+        assert_eq!(tool["watched"], true, "{tool}");
+    });
+}
+
+#[test]
 fn the_web_ui_falls_back_to_its_index_for_its_own_routes() {
     block_on(async {
         let harness = Harness::start().await;

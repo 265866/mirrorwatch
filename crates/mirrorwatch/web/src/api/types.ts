@@ -57,6 +57,8 @@ export interface Overview {
     /** When the next pass starts, unless one is running or was asked for. */
     next_pass_at: string | null;
     interval_minutes: number;
+    /** The running build's version. */
+    version: string;
 }
 
 export interface RefChange {

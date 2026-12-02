@@ -37,6 +37,7 @@ use crate::git_mirror::GitMirror;
 use crate::git_reader::{self, GitReader, Resolution};
 use crate::repo_name::RepoName;
 use crate::sha256_digest::Sha256Digest;
+use crate::timestamp::Timestamp;
 use crate::watched_item::WatchedItem;
 
 /// The flag the service keeps the next pass's start time in.
@@ -52,6 +53,7 @@ const ANCESTRY_CHECKS: usize = 8;
 /// What the handlers share.
 #[derive(Debug)]
 pub struct WebState {
+    database: Database,
     query: DashboardQuery,
     reader: GitReader,
     blobs: BlobStore,
@@ -94,6 +96,7 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         None,
     );
     let state = Arc::new(WebState {
+        database: database.clone(),
         query: DashboardQuery::new(database),
         reader: GitReader::new(mirror),
         blobs: BlobStore::new(&options.config.data_dir, options.config.zstd_level),
@@ -308,6 +311,7 @@ struct Overview {
     last_pass: Option<PassView>,
     next_pass_at: Option<String>,
     interval_minutes: u32,
+    version: &'static str,
 }
 
 async fn overview(State(state): Shared) -> ApiResult<Json<Overview>> {
@@ -329,6 +333,7 @@ async fn overview(State(state): Shared) -> ApiResult<Json<Overview>> {
         last_pass: state.query.passes().await?.into_iter().next(),
         next_pass_at: state.query.flag(NEXT_PASS_FLAG).await?,
         interval_minutes: config.as_ref().map_or(0, |config| config.interval_minutes),
+        version: env!("CARGO_PKG_VERSION"),
     }))
 }
 
@@ -813,6 +818,17 @@ async fn edit_config(
         .map_err(|error| refused(&error))
 }
 
+/// Brings the items the dashboard lists in line with the watchlist just written, so an added,
+/// edited or removed entry shows at once rather than after the next pass.
+async fn sync_items(state: &WebState) -> ApiResult<()> {
+    let config = state.config.load().map_err(|error| refused(&error))?;
+    state
+        .database
+        .sync_watchlist(&config.entries(), Timestamp::now())
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct WatchlistEntry {
     kind: String,
@@ -886,6 +902,7 @@ async fn add_entry(State(state): Shared, Json(entry): Json<WatchlistEntry>) -> A
         )
     })
     .await?;
+    sync_items(&state).await?;
     state.wake.notify_one();
     Ok((StatusCode::CREATED, Json(entry)).into_response())
 }
@@ -914,12 +931,14 @@ async fn update_entry(
         )
     })
     .await?;
+    sync_items(&state).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove_entry(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<StatusCode> {
     let item = watched_item(&path.kind, &path.owner, &path.name)?;
     edit_config(Arc::clone(&state), move |config| config.remove(&item)).await?;
+    sync_items(&state).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
