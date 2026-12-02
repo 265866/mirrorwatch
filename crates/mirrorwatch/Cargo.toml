@@ -1,0 +1,19 @@
+[package]
+name = "mirrorwatch"
+description = "Keeps local copies of watched GitHub repositories and Hugging Face models, and alerts on Discord when one is taken down."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mirrorwatch"
+path = "src/main.rs"
+
+[dependencies]
+mirrorwatch_core = { path = "../mirrorwatch_core" }
+
+[lints]
+workspace = true

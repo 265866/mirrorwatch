@@ -1,0 +1,25 @@
+# The image's Debian packages are the newest when it builds, so every Monday this runs the release
+# workflow on main, which rebuilds the latest release's image when Debian has updated them, signed
+# by the same workflow as a released one. GitHub turns off a scheduled workflow after 60 days
+# without activity in a public repository; on its own here, the schedule takes only these weekly
+# runs with it, never a release.
+name: Refresh the image
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions: {}
+
+jobs:
+  refresh:
+    name: Run the release workflow's image refresh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run the release workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main

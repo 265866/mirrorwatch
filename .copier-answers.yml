@@ -1,0 +1,26 @@
+# Copier writes this file. `uvx copier update` reads it to update the project from trellis.
+_commit: v0.21.1
+_src_path: https://github.com/265866/trellis.git
+architectures:
+- x86_64
+author: '265866'
+description: Keeps local copies of watched GitHub repositories and Hugging Face models,
+    and alerts on Discord when one is taken down.
+github_owner: '265866'
+image:
+    packages:
+    - git
+    - git-lfs
+interface: service
+kind: service
+license: MIT OR Apache-2.0
+other_interfaces: []
+project_name: mirrorwatch
+topics:
+- archive
+- github
+- huggingface
+- dmca
+- mirror
+visibility: public
+web_ui: false
