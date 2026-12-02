@@ -2,10 +2,11 @@ import { useState, type ReactNode } from "react";
 import type { Disk, ItemSummary, Overview as OverviewData } from "../api/types";
 import { IconBranch, IconChevronRight, IconPlay, IconSearch } from "../components/icons";
 import { Page } from "../components/Shell";
-import { Empty, ErrorState, KindIcon, LinkedText, Meta, Pill, Skeleton, SkeletonList, Spinner, StatusIcon } from "../components/ui";
+import { ReasonText, stateSentence } from "../components/StateReason";
+import { Empty, ErrorState, KindIcon, Meta, Pill, Skeleton, SkeletonList, Spinner, StatusIcon } from "../components/ui";
 import { formatBytes, formatFull, formatWhen, plural, refKind, refName } from "../lib/format";
 import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
-import { Link, withQuery } from "../lib/router";
+import { Link, navigate, withQuery } from "../lib/router";
 import { itemBytes, itemHref, itemStatus, type Tone } from "../lib/status";
 import { useNow } from "../lib/useApi";
 
@@ -83,7 +84,7 @@ function RunNowButton({ running, compact }: { running: boolean; compact?: boolea
     return (
         <button
             type="button"
-            className={compact ? "btn icon ghost phone-only" : "btn primary headline-action desktop-only"}
+            className={compact ? "btn sm phone-only strip-run" : "btn primary headline-action desktop-only"}
             onClick={() => void runPassNow()}
             disabled={running}
             aria-busy={running || undefined}
@@ -91,7 +92,7 @@ function RunNowButton({ running, compact }: { running: boolean; compact?: boolea
             title={running ? "Pass running" : "Run a pass now"}
         >
             {running ? <Spinner /> : <IconPlay size={compact ? 14 : 12} />}
-            {compact ? null : running ? "Running…" : "Run now"}
+            {running ? "Running…" : "Run now"}
         </button>
     );
 }
@@ -135,20 +136,26 @@ function DiskStrip({ disk }: { disk: Disk }) {
     const total = Math.max(disk.total_bytes, 1);
     const used = disk.total_bytes - disk.free_bytes;
     const minFree = disk.min_free_gb * GB;
-    const state = disk.free_bytes < minFree ? "low" : disk.free_bytes < minFree * 1.5 ? "near" : "ok";
+    const state = disk.free_bytes < minFree ? "low" : disk.free_bytes < minFree * 2 ? "near" : "ok";
+    const percent = Math.round((used / total) * 100);
     const markerLeft = Math.max(0, Math.min(100, ((disk.total_bytes - minFree) / total) * 100));
     return (
         <div className={`disk-strip ${state}`}>
             <span className="disk-strip-label">Disk</span>
             <span className="disk-bar" role="img" aria-label={`${formatBytes(used)} used of ${formatBytes(disk.total_bytes)}; alert below ${disk.min_free_gb} GB free`}>
                 <span className="used" style={{ width: `${(used / total) * 100}%` }} />
-                <span className="marker" style={{ left: `${markerLeft}%` }} title={`min free ${disk.min_free_gb} GB`} />
+                <span className="marker" style={{ left: `${markerLeft}%` }} />
             </span>
             <Meta>
+                <span>{percent}% used</span>
                 <span className={state === "low" ? "tone-danger" : state === "near" ? "tone-warning" : undefined}>
                     {formatBytes(disk.free_bytes)} free of {formatBytes(disk.total_bytes)}
                 </span>
-                <span title={`Kept copies on this disk; ${disk.reserve_gb} GB stays in reserve`}>archive {formatBytes(disk.data_bytes)}</span>
+                <span className="disk-threshold">
+                    <i className="notch" aria-hidden="true" />
+                    alert at {disk.min_free_gb} GB
+                </span>
+                <span title={`Kept copies on this disk; downloads stop short of the last ${disk.reserve_gb} GB`}>archive {formatBytes(disk.data_bytes)}</span>
             </Meta>
         </div>
     );
@@ -189,12 +196,15 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
                             if (event.key === "Escape") {
                                 setFilter("");
                                 event.currentTarget.blur();
+                            } else if (event.key === "Enter" && needle && sorted[0]) {
+                                navigate(itemHref(sorted[0].kind, sorted[0].name));
                             }
                         }}
-                        placeholder="Item"
+                        placeholder="Filter"
                         aria-label="Filter items"
-                        title="Filter items (/)"
+                        title="Filter items; Enter opens the first match"
                     />
+                    {filter ? null : <kbd className="hide-phone">/</kbd>}
                 </span>
                 <span aria-hidden="true">Status</span>
                 <span className="hide-phone" aria-hidden="true">
@@ -227,10 +237,8 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
 
 /** Why a row isn't plain "Up", in secondary text: the pill carries the color. */
 function reasonText(item: ItemSummary): ReactNode {
-    if (item.availability === "taken_down") return item.availability_detail ? <LinkedText text={item.availability_detail} /> : "Taken down upstream";
-    if (item.availability === "gone") return item.availability_detail ? <LinkedText text={item.availability_detail} /> : "Deleted upstream";
-    if (item.consecutive_failures > 0 && item.last_error) return item.last_error;
-    return null;
+    const sentence = stateSentence(item);
+    return sentence ? <ReasonText text={sentence} /> : null;
 }
 
 function RewriteChip({ item }: { item: ItemSummary }) {
@@ -239,7 +247,7 @@ function RewriteChip({ item }: { item: ItemSummary }) {
     if (!rewrite) return null;
     return (
         <Link
-            className="chip-link"
+            className="chip-link event"
             href={withQuery(`${itemHref(item.kind, item.name)}/compare`, { ref: rewrite.ref, from: rewrite.from, to: rewrite.to })}
             title={`${refName(rewrite.ref)} ${refKind(rewrite.ref) === "tag" ? "moved" : "force-pushed"} · ${formatFull(rewrite.at)} · open the compare`}
         >

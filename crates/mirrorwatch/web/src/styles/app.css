@@ -234,7 +234,8 @@ time {
 .meta > *::before {
     content: "·";
     position: absolute;
-    left: -10px;
+    left: -7px;
+    transform: translateX(-50%);
     color: var(--text-3);
     font-weight: 400;
 }
@@ -1682,6 +1683,7 @@ a.last-commit:hover {
     display: flex;
     gap: 10px;
     align-items: baseline;
+    white-space: nowrap;
 }
 
 .added {
@@ -1854,10 +1856,21 @@ a.last-commit:hover {
     border-radius: var(--radius-card);
 }
 
-.compare-form .segmented,
 .compare-form .field.grow {
     flex: 1 1 280px;
     max-width: 46ch;
+}
+
+.compare-form .segmented {
+    align-self: flex-start;
+}
+
+.empty-inline {
+    align-self: flex-end;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-3);
 }
 
 .compare-commits {
@@ -1976,12 +1989,9 @@ a.change-ref:hover .ref-name {
 }
 
 .release-notes {
-    white-space: pre-line;
-    color: var(--text-2);
-    display: -webkit-box;
-    -webkit-line-clamp: 4;
-    -webkit-box-orient: vertical;
+    max-height: 60px;
     overflow: hidden;
+    color: var(--text-2);
     overflow-wrap: anywhere;
 }
 
@@ -2016,44 +2026,48 @@ a.change-ref:hover .ref-name {
     border-radius: 0;
 }
 
+/* The toggle covers the whole head; the copy button sits above it, next to the id it copies. */
 .revision-head {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 0 8px 0 0;
+    min-height: 48px;
+    padding: 0 16px 0 0;
 }
 
 .revision-toggle {
-    flex: 1;
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 14px;
+    gap: 8px;
     min-height: 48px;
-    padding: 8px 0 8px 16px;
+    padding: 0 0 0 16px;
     border: 0;
     background: none;
-    text-align: left;
     cursor: pointer;
-    min-width: 0;
 }
 
-.revision-id {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
+.revision-toggle::after {
+    content: "";
+    position: absolute;
+    inset: 0;
 }
 
-.revision-id .chevron {
-    margin-right: -2px;
+.revision-head > .btn {
+    position: relative;
+    z-index: 1;
+    margin-left: -4px;
 }
 
 .revision-meta {
+    margin-left: 6px;
+    min-width: 0;
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
 }
 
 .revision-when {
+    margin-left: auto;
     color: var(--text-2);
     white-space: nowrap;
 }
@@ -2061,8 +2075,6 @@ a.change-ref:hover .ref-name {
 .revision.open .revision-head {
     border-bottom: 1px solid var(--border);
 }
-
-/* ---------- Alerts ---------- */
 
 /* ---------- Watchlist ---------- */
 
@@ -2253,16 +2265,9 @@ a.change-ref:hover .ref-name {
 .toast-message {
     flex: 1;
     min-width: 0;
-}
-
-.toast-action {
-    font-weight: 600;
-    padding: 0 4px;
-}
-
-.toast-action:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 @keyframes rise {
@@ -2461,22 +2466,6 @@ a.change-ref:hover .ref-name {
         border-radius: 0;
     }
 
-    .revision-head {
-        align-items: flex-start;
-    }
-
-    .revision-when {
-        padding-top: 14px;
-    }
-
-    .revision-head > .btn {
-        margin-top: 4px;
-    }
-
-    .revision-meta {
-        flex-basis: calc(100% - 24px);
-        margin-left: 24px;
-    }
 
     .picker-button .picker-chips {
         display: none;
@@ -3005,7 +2994,7 @@ diffs-container:focus,
     z-index: 30;
     min-width: 100%;
     width: max-content;
-    max-width: min(480px, calc(100vw - 24px));
+    max-width: min(640px, calc(100vw - 24px));
     border-radius: var(--radius-card);
     background: var(--raised-2);
     border: 1px solid var(--border-strong);
@@ -3115,6 +3104,15 @@ diffs-container:focus,
 
 .alert-pending {
     font-size: var(--fs-meta);
+}
+
+.unread-dot {
+    width: 7px;
+    height: 7px;
+    margin-right: -4px;
+    border-radius: 50%;
+    background: var(--danger);
+    flex-shrink: 0;
 }
 
 .alert-reason {
@@ -3401,17 +3399,15 @@ diffs-container:focus,
 }
 
 .shortcut-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 14px;
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 10px 20px;
+    align-items: center;
+    margin-top: 16px;
 }
 
 .shortcut-list > div {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 16px;
+    display: contents;
 }
 
 .shortcut-list dt {
@@ -3604,12 +3600,13 @@ diffs-container:focus,
     }
 
     .download-list .file-row {
-        grid-template-columns: minmax(0, 1fr) 40px 60px 20px;
+        grid-template-columns: minmax(0, 1fr) 60px 20px;
         column-gap: 8px;
         padding-left: 12px;
     }
 
-    .download-list .file-icon {
+    .download-list .file-icon,
+    .release .download-list .file-details {
         display: none;
     }
 
@@ -3680,9 +3677,20 @@ diffs-container:focus,
 
     .alert-reason {
         white-space: normal;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
+        flex-wrap: wrap;
+    }
+
+    .alert-reason-text {
+        display: flex;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .alert-reason-text > .clip {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .add-main {
@@ -3751,8 +3759,19 @@ diffs-container:focus,
         display: none;
     }
 
-    .setting-row {
-        gap: 12px;
+    .setting-row:has(.setting-control) {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .setting-control {
+        flex-direction: row-reverse;
+        justify-content: flex-end;
+    }
+
+    .setting-state {
+        justify-content: flex-start;
     }
 
     .setting-row .input-unit {
@@ -3763,18 +3782,12 @@ diffs-container:focus,
         flex: 0 0 auto;
     }
 
-    .revision-toggle {
-        flex-wrap: nowrap;
-        overflow: hidden;
-    }
-
     .revision-meta {
         display: none !important;
     }
 
-    .diff-summary-actions {
-        flex-basis: 100%;
-        margin-left: 0;
+    .diff-summary-actions .btn {
+        padding: 0 8px;
     }
 
     .toasts {
@@ -3782,6 +3795,408 @@ diffs-container:focus,
         right: 16px;
         width: auto;
         bottom: calc(68px + env(safe-area-inset-bottom));
+    }
+}
+
+/* ---------- Round 4 ---------- */
+
+.item {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+
+.meta {
+    column-gap: 14px;
+}
+
+/* A ref event, such as a force-push: amber like the warning it is, but a chip with an icon, never a dot. */
+.badge.event,
+.chip-link.event {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+}
+
+.chip-link.event:hover {
+    background: color-mix(in srgb, var(--warning) 24%, transparent);
+    color: var(--warning-text);
+}
+
+.reason-label {
+    font-weight: 500;
+}
+
+.notice-link {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.notice-link .icon {
+    align-self: center;
+}
+
+.notice-short {
+    display: none;
+}
+
+/* Toasts: one line, as wide as the message. */
+.toasts {
+    width: auto;
+    max-width: min(560px, calc(100vw - 40px));
+    align-items: flex-end;
+}
+
+.toast {
+    max-width: 100%;
+}
+
+.toast-link {
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 3px;
+}
+
+.toast-link:hover {
+    text-decoration-color: currentColor;
+}
+
+.toast-button {
+    flex-shrink: 0;
+}
+
+.shortcut-list dt {
+    justify-self: start;
+}
+
+.shortcut-list dd {
+    margin: 0;
+}
+
+/* Overview filter: visibly a field. */
+.filter-field {
+    height: 26px;
+    padding: 0 6px;
+    margin-left: -6px;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    transition: border-color var(--dur) var(--ease);
+}
+
+.filter-field:hover,
+.filter-field:focus-within {
+    border-color: var(--border-strong);
+    background: var(--raised);
+}
+
+.filter-field kbd {
+    height: 18px;
+    min-width: 18px;
+}
+
+/* Disk: % used, the alert threshold as a labelled notch. */
+.disk-threshold {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.notch {
+    display: inline-block;
+    width: 2px;
+    height: 10px;
+    border-radius: 1px;
+    background: var(--text);
+}
+
+.disk-strip.near .disk-bar .used {
+    background: var(--warning);
+}
+
+/* Watchlist: the status sits next to the name; actions at the far right. */
+.entry,
+.entry-head {
+    grid-template-columns: 18px minmax(200px, 380px) 140px 100px minmax(72px, 1fr);
+}
+
+.entry-actions {
+    justify-self: end;
+}
+
+/* Settings: the page frame is full width; only the cards are narrow. */
+.settings-group {
+    max-width: 760px;
+}
+
+.setting-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.setting-state {
+    display: inline-flex;
+    justify-content: flex-end;
+    min-width: 64px;
+}
+
+/* Release notes in Markdown. */
+.markdown {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.markdown ul,
+.markdown ol {
+    padding-left: 18px;
+}
+
+.markdown ul {
+    list-style: disc;
+}
+
+.markdown ol {
+    list-style: decimal;
+}
+
+.markdown li::marker {
+    color: var(--text-3);
+}
+
+.markdown code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--hover);
+}
+
+.markdown .md-heading {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.release-notes.open {
+    max-height: none;
+}
+
+/* Diffs: whole-line tints for every added and removed line, and quiet separators. */
+.code-host {
+    --diffs-bg-deletion-override: color-mix(in srgb, var(--raised) 55%, var(--diff-del));
+    --diffs-bg-addition-override: color-mix(in srgb, var(--raised) 55%, var(--diff-add));
+    --diffs-bg-separator-override: color-mix(in srgb, var(--raised) 94%, var(--text));
+}
+
+.path-name {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.path-dir {
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-3);
+}
+
+.path-base {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.diff-file-link .diff-file-path {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+}
+
+.diff-file-name {
+    display: inline-flex;
+    min-width: 0;
+}
+
+/* The file's first lines as plain text until the highlighter has drawn its rows. */
+.code-host.pending {
+    position: relative;
+}
+
+.code-host.pending diffs-container {
+    position: absolute;
+    inset: 6px 0 auto;
+    opacity: 0;
+}
+
+.code-preview {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 20px;
+    color: var(--text-2);
+    white-space: pre;
+    overflow: hidden;
+}
+
+.code-preview-line {
+    display: block;
+}
+
+.code-preview-number {
+    display: inline-block;
+    width: 52px;
+    padding-right: 18px;
+    text-align: right;
+    color: var(--text-3);
+}
+
+.file-bar-dir {
+    color: var(--text-3);
+    font-weight: 400;
+}
+
+.strip-run {
+    gap: 6px;
+}
+
+@media (max-width: 767px) {
+    .page-body,
+    .item,
+    .tab-body,
+    .tab-stack {
+        gap: 10px;
+    }
+
+    /* Below the item root the header is one line: name, status, ⋯. */
+    /* The bottom bar already leads to Overview; deep pages keep the room for the item and the view. */
+    .crumbs .crumb:not(.current):first-child:not(:nth-last-child(2)) {
+        display: none;
+    }
+
+    .item.deep .item-header {
+        padding-top: 0;
+        grid-template-areas: "title actions";
+        row-gap: 0;
+    }
+
+    .item.deep .item-meta {
+        display: none;
+    }
+
+    .item.deep .item-title h1 {
+        font-size: 16px;
+    }
+
+    .item.deep .item-title .kind-icon {
+        display: none;
+    }
+
+    .item.deep .banner {
+        min-height: 36px;
+        padding: 4px 8px 4px 12px;
+        margin-bottom: 0;
+    }
+
+    .item.deep .notice-name {
+        display: none;
+    }
+
+    .item.deep .notice-short {
+        display: inline;
+    }
+
+    .item.deep .banner .banner-text {
+        white-space: nowrap;
+        display: block;
+    }
+
+    .file-open .toolbar .path-crumbs,
+    .file-open .toolbar-end,
+    .file-open .last-commit {
+        display: none;
+    }
+
+    .file-bar {
+        padding-right: 16px;
+        gap: 6px;
+    }
+
+    .file-bar > .icon {
+        display: none;
+    }
+
+    .file-bar-meta {
+        display: none;
+    }
+
+    .file-bar-name {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .commit-head-actions {
+        flex-wrap: nowrap;
+    }
+
+    .commit-head-actions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0 8px;
+    }
+
+    .add-row {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .add-main {
+        display: contents;
+    }
+
+    .add-main > .icon {
+        display: none;
+    }
+
+    .add-input {
+        order: 1;
+        flex: 0 0 auto;
+        margin: 2px 16px 0;
+        width: auto;
+    }
+
+    .add-options {
+        order: 2;
+        padding-top: 4px;
+    }
+
+    .add-button {
+        order: 3;
+        margin: 0 16px 12px;
+        flex: 0 0 auto;
+    }
+
+    .add-row .form-error {
+        order: 4;
+    }
+
+    .entry,
+    .entry-head {
+        grid-template-columns: 18px minmax(0, 1fr) auto;
+    }
+
+    .disk-threshold .notch {
+        height: 8px;
+    }
+
+    .toasts {
+        max-width: none;
+        align-items: stretch;
     }
 }
 

@@ -3,7 +3,6 @@ import { unseenCount, useAlerts } from "../lib/alertsStore";
 import { formatWhen } from "../lib/format";
 import { useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
-import { itemStatus } from "../lib/status";
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from "../lib/theme";
 import { dismissToast, useToasts } from "../lib/toast";
 import { useNow } from "../lib/useApi";
@@ -19,21 +18,16 @@ const NAV = [
 
 function NavLinks({ className }: { className: string }) {
     const { pathname } = useLocation();
-    const overview = useOverview();
     const alerts = useAlerts();
-    const attention = overview.data?.items.filter((item) => itemStatus(item).attention).length ?? 0;
     const unseen = unseenCount(alerts.data, alerts.seen);
     return (
         <>
             {NAV.map((item) => {
                 const active = item.match(pathname);
+                // One count in the nav: new alerts. The Overview's headline already says what needs attention.
                 const badge =
-                    item.href === "/" && attention > 0 ? (
-                        <span className="nav-badge" aria-label={`${attention} need attention`}>
-                            {attention}
-                        </span>
-                    ) : item.href === "/alerts" && unseen > 0 && !active ? (
-                        <span className="nav-badge neutral" aria-label={`${unseen} new since your last visit`}>
+                    item.href === "/alerts" && unseen > 0 && !active ? (
+                        <span className="nav-badge" aria-label={`${unseen} new since your last visit`}>
                             {unseen}
                         </span>
                     ) : null;
@@ -78,11 +72,35 @@ function Toaster() {
             {toasts.map((toast) => (
                 <div className="toast" key={toast.id}>
                     {toast.tone ? <StatusIcon tone={toast.tone} size={15} /> : null}
-                    <span className="toast-message">{toast.message}</span>
-                    {toast.action ? (
-                        <Link className="toast-action" href={toast.action.href}>
+                    <span className="toast-message">
+                        {toast.subject ? (
+                            <>
+                                <Link className="toast-link" href={toast.subject.href}>
+                                    {toast.subject.label}
+                                </Link>{" "}
+                            </>
+                        ) : null}
+                        {toast.message}
+                        {toast.action?.href ? (
+                            <>
+                                {" "}
+                                <Link className="toast-link" href={toast.action.href}>
+                                    {toast.action.label}
+                                </Link>
+                            </>
+                        ) : null}
+                    </span>
+                    {toast.action?.run ? (
+                        <button
+                            type="button"
+                            className="btn sm ghost toast-button"
+                            onClick={() => {
+                                toast.action?.run?.();
+                                dismissToast(toast.id);
+                            }}
+                        >
                             {toast.action.label}
-                        </Link>
+                        </button>
                     ) : null}
                     <button type="button" className="btn icon sm ghost" aria-label="Dismiss" onClick={() => dismissToast(toast.id)}>
                         <IconX size={13} />
@@ -117,12 +135,15 @@ function useFocusOnNavigate() {
 
 const SHORTCUTS: [string, string][] = [
     ["?", "Show these shortcuts"],
-    ["/", "Filter: items, branches and tags"],
+    ["/", "Filter items, branches or tags"],
     ["j / k", "Next / previous row"],
     ["Enter", "Open the focused row"],
     ["[ / ]", "Previous / next tab"],
     ["y", "Pin the code view to its commit"],
-    ["g o / g a / g w / g s", "Overview, Alerts, Watchlist, Settings"],
+    ["g o", "Go to Overview"],
+    ["g a", "Go to Alerts"],
+    ["g w", "Go to Watchlist"],
+    ["g s", "Go to Settings"],
 ];
 
 /** Page-wide keys: `?` for the sheet, `/` for the page's filter, `j`/`k` through rows, `g` then a letter to go. */

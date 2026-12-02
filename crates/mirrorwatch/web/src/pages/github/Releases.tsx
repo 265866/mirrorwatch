@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { blobUrl } from "../../api/client";
 import type { Release } from "../../api/types";
 import { DownloadRow } from "../../components/DownloadRow";
+import { Markdown } from "../../components/Markdown";
 import { Badge, Empty } from "../../components/ui";
 import { formatFull, formatWhen } from "../../lib/format";
 import { useNow } from "../../lib/useApi";
@@ -68,11 +69,11 @@ function Notes({ text }: { text: string }) {
     return (
         <div className="release-notes-wrap">
             <div ref={ref} className={open ? "release-notes open" : "release-notes"}>
-                {text}
+                <Markdown text={text} />
             </div>
             {overflows || open ? (
                 <button type="button" className="link-button" onClick={() => setOpen(!open)} aria-expanded={open}>
-                    {open ? "Show less" : "Show more"}
+                    {open ? "less" : "more"}
                 </button>
             ) : null}
         </div>

@@ -1,14 +1,23 @@
 import { useSyncExternalStore } from "react";
 import type { Tone } from "./status";
 
-export interface Toast {
-    id: number;
-    message: string;
-    tone: Tone | null;
-    action?: { label: string; href: string };
+export interface ToastAction {
+    label: string;
+    /** A link, or a callback such as Undo. */
+    href?: string;
+    run?: () => void;
 }
 
-const LIFETIME_MS = 4000;
+export interface Toast {
+    id: number;
+    /** An item the message is about, shown first as a link. */
+    subject?: { label: string; href: string };
+    message: string;
+    tone: Tone | null;
+    action?: ToastAction;
+}
+
+const PHONE = window.matchMedia("(max-width: 767px)");
 let toasts: Toast[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
@@ -22,12 +31,15 @@ export function dismissToast(id: number) {
     emit();
 }
 
-/** Confirms an action in a small note at the bottom of the window, gone after 4 s. */
-export function toast(message: string, options: { tone?: Tone; action?: Toast["action"] } = {}) {
+/**
+ * Confirms an action in one line at the bottom of the window. At most two show; each goes after
+ * 4 s, or 3 s on a phone, where it sits over the list.
+ */
+export function toast(message: string, options: { tone?: Tone; subject?: Toast["subject"]; action?: ToastAction } = {}) {
     const id = nextId++;
-    toasts = [...toasts.slice(-1), { id, message, tone: options.tone ?? null, action: options.action }];
+    toasts = [...toasts.slice(-1), { id, message, tone: options.tone ?? null, subject: options.subject, action: options.action }];
     emit();
-    window.setTimeout(() => dismissToast(id), LIFETIME_MS);
+    window.setTimeout(() => dismissToast(id), PHONE.matches ? 3000 : options.action?.run ? 6000 : 4000);
 }
 
 export function useToasts() {

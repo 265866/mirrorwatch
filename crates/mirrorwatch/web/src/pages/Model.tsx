@@ -4,7 +4,8 @@ import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
 import { FileView, TextDiff } from "../components/LazyDiff";
 import { IconChevronRight, IconDiff, IconFile } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, Meta, SkeletonList, When } from "../components/ui";
+import { Badge, CopyButton, Empty, ErrorState, Meta, SkeletonList, Tabs, When } from "../components/ui";
+import { itemHref } from "../lib/status";
 import { baseName, formatBytes, plural } from "../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";
@@ -41,10 +42,9 @@ export function ModelBody({ item }: { item: ModelDetail }) {
     const openFile = useOpenFile();
     if (item.revisions.length === 0) return <Empty>No revision kept yet</Empty>;
     return (
-        <section className="revisions" aria-label="Revisions">
-            <h2 className="section-title">
-                Revisions <span className="count">{item.revisions.length}</span>
-            </h2>
+        <>
+            <Tabs label="Model" tabs={[{ href: itemHref("huggingface", item.name), label: "Revisions", count: item.revisions.length, current: true }]} />
+            <section className="revisions tab-body" aria-label="Revisions">
             {item.revisions.map((revision, index) => (
                 <Revision
                     key={revision.revision}
@@ -55,6 +55,7 @@ export function ModelBody({ item }: { item: ModelDetail }) {
                 />
             ))}
         </section>
+        </>
     );
 }
 
@@ -88,21 +89,19 @@ function Revision({
                     }}
                 >
                     <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                    <span className="revision-id">
-                        <span className="hash strong">{revision.revision.slice(0, 7)}</span>
-                        {current ? <Badge>current</Badge> : null}
-                        {revision.completed_at ? null : <Badge>incomplete</Badge>}
-                    </span>
-                    <Meta className="revision-meta">
-                        <span>{plural(revision.files.length, "file")}</span>
-                        <span title="The files' full size; the overview counts what they take on disk">{formatBytes(total)} files total</span>
-                        {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
-                    </Meta>
+                    <span className="hash strong">{revision.revision.slice(0, 7)}</span>
                 </button>
+                <CopyButton value={revision.revision} label="Copy revision id" />
+                {current ? <Badge>current</Badge> : null}
+                {revision.completed_at ? null : <Badge>incomplete</Badge>}
+                <Meta className="revision-meta">
+                    <span>{plural(revision.files.length, "file")}</span>
+                    <span>{formatBytes(total)} files total</span>
+                    {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
+                </Meta>
                 <span className="revision-when">
                     <When at={revision.first_seen_at} prefix="first seen " />
                 </span>
-                <CopyButton value={revision.revision} label="Copy revision id" />
             </div>
             {open ? (
                 <div className="download-list">

@@ -1,0 +1,41 @@
+import type { ItemSummary } from "../api/types";
+import { IconExternal } from "./icons";
+import { LinkedText } from "./ui";
+
+const TAKEDOWN = /^Reason:\s*([^.]+?)\.?\s*(?:Notice:\s*(\S+?))?\.?\s*$/i;
+
+/** The words for an item's state, the same on the Overview, the item banner and Alerts. */
+export function stateSentence(item: Pick<ItemSummary, "availability" | "availability_detail" | "consecutive_failures" | "last_error">) {
+    if (item.availability === "taken_down") return item.availability_detail ?? "Taken down upstream";
+    if (item.availability === "gone") return item.availability_detail ?? "Deleted upstream";
+    if (item.consecutive_failures > 0) return item.last_error ?? "The last check failed";
+    return null;
+}
+
+/**
+ * A takedown's "Reason: dmca. Notice: https://…/2026-12-01-streamgrab.md" as "DMCA · 2026-12-01-streamgrab.md ↗",
+ * keeping the part of the link that tells notices apart. Any other text shows as is, with its links.
+ */
+export function ReasonText({ text }: { text: string }) {
+    const match = TAKEDOWN.exec(text.trim());
+    if (!match?.[1]) return <LinkedText text={text} />;
+    const reason = match[1].trim();
+    const label = reason.length <= 6 ? reason.toUpperCase() : reason;
+    const notice = match[2];
+    const noticeName = notice ? decodeURIComponent(notice.split(/[?#]/)[0]?.split("/").filter(Boolean).pop() ?? "notice") : null;
+    return (
+        <>
+            <span className="reason-label">{label}</span>
+            {notice ? (
+                <>
+                    {" · "}
+                    <a className="link notice-link" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
+                        <span className="notice-name">{noticeName}</span>
+                        <span className="notice-short">notice</span>
+                        <IconExternal size={11} />
+                    </a>
+                </>
+            ) : null}
+        </>
+    );
+}

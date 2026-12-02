@@ -1,4 +1,4 @@
-import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
+import { parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "../lib/format";
@@ -16,7 +16,7 @@ const THEMES = { dark: "pierre-dark", light: "pierre-light" } as const;
 
 function useCodeOptions() {
     const theme = useTheme();
-    return { theme: THEMES, themeType: theme, overflow: "scroll" } as const;
+    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: "scroll" }) as const, [theme]);
 }
 
 // Building the highlighted DOM blocks the main thread: 330 ms for a 250 KB file, over a second
@@ -65,6 +65,25 @@ export function FileView({
         return () => window.clearInterval(timer);
     }, [contents]);
 
+    // The highlighter draws its rows a moment after mounting. Until then the first lines show as
+    // plain text in the same metrics, so the panel is never empty.
+    const [drawn, setDrawn] = useState(false);
+    const fileOptions = useMemo(
+        () => ({
+            ...options,
+            disableFileHeader: true,
+            enableLineSelection: onSelect !== undefined,
+            controlledSelection: true,
+            lineHoverHighlight: "number" as const,
+            onLineSelected: (range: LineRange | null) => {
+                onSelect?.(range ? { start: Math.min(range.start, range.end), end: Math.max(range.start, range.end) } : null);
+            },
+            onPostRender: () => setDrawn(true),
+        }),
+        [options, onSelect],
+    );
+    const preview = useMemo(() => contents.split("\n").slice(0, 60), [contents]);
+
     if (contents.length > HIGHLIGHT_MAX) {
         return (
             <>
@@ -74,21 +93,18 @@ export function FileView({
         );
     }
     return (
-        <div ref={host} className="code-host">
-            <File
-                file={{ name, contents }}
-                selectedLines={selected ?? null}
-                options={{
-                    ...options,
-                    disableFileHeader: true,
-                    enableLineSelection: onSelect !== undefined,
-                    controlledSelection: true,
-                    lineHoverHighlight: "number",
-                    onLineSelected: (range) => {
-                        onSelect?.(range ? { start: Math.min(range.start, range.end), end: Math.max(range.start, range.end) } : null);
-                    },
-                }}
-            />
+        <div ref={host} className={drawn ? "code-host" : "code-host pending"}>
+            {drawn ? null : (
+                <pre className="code-preview" aria-hidden="true">
+                    {preview.map((line, index) => (
+                        <span key={index} className="code-preview-line">
+                            <span className="code-preview-number">{index + 1}</span>
+                            {line || " "}
+                        </span>
+                    ))}
+                </pre>
+            )}
+            <File file={{ name, contents }} selectedLines={selected ?? null} options={fileOptions} />
         </div>
     );
 }
@@ -119,6 +135,8 @@ function fileId(index: number) {
 export interface DiffLinks {
     /** The code view of `path` after the change, or before it for a deleted file. */
     view: (path: string, deleted: boolean) => string;
+    /** Both sides' text of a changed file, so the unchanged lines between hunks can be expanded. */
+    load?: (file: FileDiffMetadata) => Promise<FileDiffLoadedFiles>;
     /** The raw bytes of `path`, for an image preview. */
     raw: (path: string, deleted: boolean) => string;
 }
@@ -130,16 +148,40 @@ const FEW_FILES = 3;
 const BIG_FILE_LINES = 150;
 
 /** Starts closed in a diff of more than a few files: deletions, lockfiles, binaries and big changes. */
+/** What a deletion of up to this many lines keeps open: often the change the owner came to see. */
+const OPEN_DELETION_LINES = 400;
+
 function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }, fileCount: number) {
+    if (file.type === "deleted") return lines.removed > OPEN_DELETION_LINES;
     if (fileCount <= FEW_FILES) return false;
-    return file.type === "deleted" || LOCKFILE.test(file.name) || isBinary(file) || lines.added + lines.removed > BIG_FILE_LINES;
+    return LOCKFILE.test(file.name) || isBinary(file) || lines.added + lines.removed > BIG_FILE_LINES;
+}
+
+/** A path cut in its folder part, so the file name and its extension always show. */
+export function PathName({ path }: { path: string }) {
+    const cut = path.lastIndexOf("/");
+    return (
+        <span className="path-name" title={path}>
+            {cut >= 0 ? <span className="path-dir">{path.slice(0, cut + 1)}</span> : null}
+            <span className="path-base">{path.slice(cut + 1)}</span>
+        </span>
+    );
 }
 
 const FILE_ANCHOR = /^#diff-file-(\d+)$/;
 
 /** Every file of a unified diff with a list that jumps to each, Collapse all and Expand all. */
 export function PatchView({ patch, truncated, links }: { patch: string; truncated: boolean; links?: DiffLinks }) {
-    const files = useMemo(() => parsePatchFiles(patch).flatMap((parsed) => parsed.files), [patch]);
+    // Deleted files first: in a force-push or a takedown commit they are usually the point.
+    const files = useMemo(
+        () =>
+            parsePatchFiles(patch)
+                .flatMap((parsed) => parsed.files)
+                .map((file, index) => ({ file, index }))
+                .sort((a, b) => Number(b.file.type === "deleted") - Number(a.file.type === "deleted") || a.index - b.index)
+                .map(({ file }) => file),
+        [patch],
+    );
     const counts = useMemo(() => files.map(countLines), [files]);
     const totals = counts.reduce((sum, lines) => ({ added: sum.added + lines.added, removed: sum.removed + lines.removed }), { added: 0, removed: 0 });
     const [open, setOpen] = useState<Set<number>>(() => new Set(files.flatMap((file, index) => (startsClosed(file, counts[index] ?? { added: 0, removed: 0 }, files.length) ? [] : [index]))));
@@ -175,7 +217,9 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                         <li key={fileId(index)}>
                             <a href={`#${fileId(index)}`} className="diff-file-link">
                                 <span className="diff-dot" data-type={file.type} aria-hidden="true" />
-                                <span className="mono">{file.name}</span>
+                                <span className="mono diff-file-path">
+                                    <PathName path={file.name} />
+                                </span>
                                 {isBinary(file) ? (
                                     <span className="faint">binary</span>
                                 ) : (
@@ -265,14 +309,8 @@ function DiffFile({
                 <button type="button" className="diff-file-toggle" aria-expanded={open} onClick={onToggle}>
                     <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
                     <span className="diff-file-name mono">
-                        {file.prevName && file.prevName !== file.name ? (
-                            <>
-                                <span className="faint">{file.prevName} → </span>
-                                {file.name}
-                            </>
-                        ) : (
-                            file.name
-                        )}
+                        {file.prevName && file.prevName !== file.name ? <span className="faint">{file.prevName} → </span> : null}
+                        <PathName path={file.name} />
                     </span>
                     <Badge>{STATUS[file.type]}</Badge>
                     {binary ? <Badge>binary</Badge> : whole ? <span className="faint">{formatCount(lines.added + lines.removed)} lines</span> : null}
@@ -292,7 +330,7 @@ function DiffFile({
                     <BinaryPreview file={file} links={links} />
                 ) : (
                     <div className="code-host">
-                        <FileDiff fileDiff={file} options={{ ...options, diffStyle: "unified", disableFileHeader: true }} />
+                        <FileDiff fileDiff={file} options={{ ...options, diffStyle: "unified", disableFileHeader: true, loadDiffFiles: links?.load, expansionLineCount: 20 }} />
                     </div>
                 )
             ) : null}

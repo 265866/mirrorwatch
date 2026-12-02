@@ -1,9 +1,9 @@
 import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
 import { Picker, type PickerOption } from "../../components/Picker";
-import { IconRotate } from "../../components/icons";
+import { IconBranch } from "../../components/icons";
 import { Badge } from "../../components/ui";
-import { compareRefs, formatWhen, formatWhenWithClock, plural, refKind, refName, shortOid } from "../../lib/format";
+import { compareRefs, formatStamp, plural, refKind, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../../lib/router";
 import { useApi, useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
@@ -62,8 +62,8 @@ export function changeVerb(change: RefChange): "new" | "deleted" | "force-pushed
 export function ChangeBadge({ change, withRef }: { change: RefChange; withRef?: boolean }) {
     const verb = changeVerb(change);
     return (
-        <Badge title={verb === "force-pushed" ? "Rewritten: the new commit doesn't contain the old one" : undefined}>
-            {verb === "force-pushed" ? <IconRotate size={11} /> : null}
+        <Badge tone={verb === "force-pushed" ? "event" : undefined} title={verb === "force-pushed" ? "Rewritten: the new commit doesn't contain the old one" : undefined}>
+            {verb === "force-pushed" ? <IconBranch size={11} /> : null}
             {withRef ? `${refName(change.ref)} ${verb}` : verb}
         </Badge>
     );
@@ -89,15 +89,15 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     );
 }
 
-/** Each snapshot's label in the one time format, with the clock only where two would read the same. */
+/** Each snapshot's label: "Dec 1, 17:42", with seconds only where two share a minute. */
 export function useSnapshotTime(snapshots: Snapshot[]) {
     const now = useNow();
-    const plain = new Map(snapshots.map((snapshot) => [snapshot.name, formatWhen(snapshot.taken_at, now)]));
+    const plain = new Map(snapshots.map((snapshot) => [snapshot.name, formatStamp(snapshot.taken_at, now)]));
     const counts = new Map<string, number>();
     for (const label of plain.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
     return (snapshot: Snapshot) => {
-        const label = plain.get(snapshot.name) ?? formatWhen(snapshot.taken_at, now);
-        return (counts.get(label) ?? 0) > 1 ? formatWhenWithClock(snapshot.taken_at, now) : label;
+        const label = plain.get(snapshot.name) ?? formatStamp(snapshot.taken_at, now);
+        return (counts.get(label) ?? 0) > 1 ? formatStamp(snapshot.taken_at, now, true) : label;
     };
 }
 
@@ -121,7 +121,7 @@ export function SnapshotPicker({
         chips: (
             <>
                 {index === 0 ? <Badge>newest</Badge> : null}
-                <ChangeChips snapshot={snapshot} initial={index === oldest} />
+                <ChangeChips snapshot={snapshot} initial={index === oldest} limit={index === 0 ? 1 : 2} />
             </>
         ),
     }));
@@ -153,14 +153,16 @@ export function RefPicker({
     placeholder?: string;
     label?: string;
 }) {
+    // Without a recorded default branch, main or master stands in for it.
+    const pinned = defaultBranch ?? refs.find((ref) => ref === "refs/heads/main" || ref === "refs/heads/master") ?? null;
     const options: PickerOption<string>[] = [...refs]
-        .sort((a, b) => compareRefs(a, b, defaultBranch))
+        .sort((a, b) => compareRefs(a, b, pinned))
         .map((ref) => ({
             value: ref,
             label: refName(ref),
             text: refName(ref),
             group: refKind(ref) === "tag" ? "Tags" : "Branches",
-            chips: ref === defaultBranch ? <Badge>default</Badge> : undefined,
+            chips: ref === pinned ? <Badge>default</Badge> : undefined,
         }));
     return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} filterable={options.length > 8} filterTarget />;
 }

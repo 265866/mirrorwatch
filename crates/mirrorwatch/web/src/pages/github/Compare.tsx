@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
-import type { Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
+import type { BlobView, Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
 import { IconArrowLeft, IconArrowRight, IconDownload, IconFolder, IconHistory } from "../../components/icons";
-import { CopyButton, Empty, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../../components/ui";
+import { CopyButton, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../../components/ui";
 import { compareRefs, plural, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
@@ -53,12 +53,12 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                     {commit?.parents.map((parentOid, index) => (
                         <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Parent commit ${parentOid}`}>
                             <IconArrowLeft size={14} />
-                            {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"} <span className="hash">{shortOid(parentOid)}</span>
+                            {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"} <span className="hash hide-phone">{shortOid(parentOid)}</span>
                         </Link>
                     ))}
                     <Link className="btn sm" href={withQuery(base, { oid })}>
                         <IconFolder size={14} />
-                        Browse files
+                        Browse<span className="hide-phone"> files</span>
                     </Link>
                     <a className="btn sm" href={repoApi(item.name).archive(oid)} download>
                         <IconDownload size={14} />
@@ -78,6 +78,16 @@ function diffLinks(item: GithubDetail, before: string | null, after: string): Di
     return {
         view: (path, deleted) => withQuery(base, { oid: at(deleted), file: path }),
         raw: (path, deleted) => repoApi(item.name).raw(at(deleted), path),
+        load: async (file) => {
+            const text = async (oid: string, path: string) => {
+                const blob = await get<BlobView>(repoApi(item.name).blob(oid, path));
+                if (blob.text === null || blob.truncated) throw new Error(`${path} can't be shown as text`);
+                return { name: path, contents: blob.text };
+            };
+            if (!before) throw new Error("No parent to read the old side from");
+            const [oldFile, newFile] = await Promise.all([text(before, file.prevName ?? file.name), text(after, file.name)]);
+            return { oldFile, newFile };
+        },
     };
 }
 
@@ -241,11 +251,12 @@ function CompareForm({
         [history, item.default_branch],
     );
     const [mode, setMode] = useState<Mode>(refs.length > 0 && (initialRef || !from) ? "ref" : "commits");
-    return (
-        <div className="compare-form">
+    // The switch sits in the form's own row, before its fields.
+    const modeSwitch = (
+        <div className="field">
+            <span className="field-label">Compare</span>
             <Segmented
                 label="Compare"
-                size="sm"
                 value={mode}
                 onChange={setMode}
                 options={[
@@ -253,16 +264,21 @@ function CompareForm({
                     { value: "commits", label: "Two commits" },
                 ]}
             />
+        </div>
+    );
+    return (
+        <div className="compare-form">
             {mode === "ref" ? (
-                <RefForm item={item} refs={refs} history={history} initialRef={initialRef} from={from} to={to} onDone={onDone} />
+                <RefForm item={item} refs={refs} history={history} initialRef={initialRef} from={from} to={to} onDone={onDone} modeSwitch={modeSwitch} />
             ) : (
-                <CommitsForm item={item} from={from} to={to} onDone={onDone} />
+                <CommitsForm item={item} from={from} to={to} onDone={onDone} modeSwitch={modeSwitch} />
             )}
         </div>
     );
 }
 
 function RefForm({
+    modeSwitch,
     item,
     refs,
     history,
@@ -278,13 +294,21 @@ function RefForm({
     from: string;
     to: string;
     onDone: () => void;
+    modeSwitch: ReactNode;
 }) {
     const time = useSnapshotTime(item.snapshots);
     const [ref, setRef] = useState(initialRef && refs.includes(initialRef) ? initialRef : (refs[0] ?? ""));
     const values = history.get(ref) ?? [];
     const [fromOid, setFromOid] = useState(values.some((value) => value.oid === from) ? from : (values.at(-2)?.oid ?? ""));
     const [toOid, setToOid] = useState(values.some((value) => value.oid === to) ? to : (values.at(-1)?.oid ?? ""));
-    if (refs.length === 0) return <Empty>No branch or tag has changed between snapshots</Empty>;
+    if (refs.length === 0) {
+        return (
+            <div className="form-row">
+                {modeSwitch}
+                <span className="empty-inline">No branch or tag has changed between snapshots</span>
+            </div>
+        );
+    }
 
     const changeRef = (next: string) => {
         setRef(next);
@@ -316,6 +340,7 @@ function RefForm({
     });
     return (
         <form className="form-row" onSubmit={submit}>
+            {modeSwitch}
             <div className="field">
                 <span className="field-label">Branch or tag</span>
                 <RefPicker refs={refs} value={ref} defaultBranch={item.default_branch} onChange={changeRef} />
@@ -354,7 +379,7 @@ async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | 
     }
 }
 
-function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: string; to: string; onDone: () => void }) {
+function CommitsForm({ item, from, to, onDone, modeSwitch }: { item: GithubDetail; from: string; to: string; onDone: () => void; modeSwitch: ReactNode }) {
     const refs = useApi<RefState[]>(repoApi(item.name).refs());
     const [fromText, setFromText] = useState(from);
     const [toText, setToText] = useState(to);
@@ -405,6 +430,7 @@ function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: str
     );
     return (
         <form className="form-row" onSubmit={(event) => void submit(event)} noValidate>
+            {modeSwitch}
             {field("from", "From", fromText, setFromText)}
             {field("to", "To", toText, setToText)}
             <button type="submit" className="btn primary" disabled={busy || !fromText.trim() || !toText.trim()}>

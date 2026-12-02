@@ -3,7 +3,7 @@ import { repoApi } from "../../api/client";
 import type { BlobView, Log, TreeEntry } from "../../api/types";
 import { FileView, type LineRange } from "../../components/LazyDiff";
 import { FileRow } from "../../components/DownloadRow";
-import { IconDownload, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
+import { IconDownload, IconFile, IconFileArchive, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
 import { CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
 import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
@@ -104,7 +104,7 @@ export function CodeTab({ item }: { item: GithubDetail }) {
     });
 
     return (
-        <div ref={anchor} className="tab-stack">
+        <div ref={anchor} className={file ? "tab-stack file-open" : "tab-stack"}>
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
                 <Breadcrumbs repo={item.name.split("/")[1] ?? item.name} path={file ?? path} dirHref={dirHref} />
@@ -133,7 +133,7 @@ export function CodeTab({ item }: { item: GithubDetail }) {
                     <>
                         <LastCommit name={item.name} oid={selection.oid} path={file ?? path} />
                         {file ? (
-                            <Blob name={item.name} oid={selection.oid} path={file} onMissing={onMissing} />
+                            <Blob name={item.name} oid={selection.oid} path={file} onMissing={onMissing} historyHref={historyHref} />
                         ) : (
                             <Tree name={item.name} oid={selection.oid} path={path} hrefWith={hrefWith} onMissing={onMissing} />
                         )}
@@ -238,7 +238,7 @@ function Tree({
     );
 }
 
-function Blob({ name, oid, path, onMissing }: { name: string; oid: string; path: string; onMissing: (path: string) => void }) {
+function Blob({ name, oid, path, onMissing, historyHref }: { name: string; oid: string; path: string; onMissing: (path: string) => void; historyHref: string }) {
     const blob = useApi<BlobView>(repoApi(name).blob(oid, path));
     const [lines, setLines] = useLineHash();
     useEffect(() => {
@@ -251,12 +251,21 @@ function Blob({ name, oid, path, onMissing }: { name: string; oid: string; path:
         <div className="blob">
             <div className="file-bar">
                 <IconFile size={15} />
-                <span className="file-bar-name mono">{fileName}</span>
+                <span className="file-bar-name mono" title={path}>
+                    {path.includes("/") ? <span className="file-bar-dir phone-inline">{path.slice(0, path.lastIndexOf("/") + 1)}</span> : null}
+                    {fileName}
+                </span>
                 <span className="file-bar-meta">
                     {view ? formatBytes(view.size) : null}
                     {lineCount !== null ? ` · ${formatCount(lineCount)} ${lineCount === 1 ? "line" : "lines"}` : null}
                 </span>
                 <span className="file-bar-end">
+                    <Link className="btn icon sm phone-only" href={historyHref} aria-label="History" title={`Commits that changed ${path}`}>
+                        <IconHistory size={14} />
+                    </Link>
+                    <a className="btn icon sm phone-only" href={repoApi(name).archive(oid)} download aria-label="Download .tar.gz" title={`.tar.gz of ${shortOid(oid)}`}>
+                        <IconFileArchive size={14} />
+                    </a>
                     <a className="btn sm" href={repoApi(name).raw(oid, path)} download={fileName} title={`Download ${fileName}`}>
                         <IconDownload size={14} />
                         Raw

@@ -61,9 +61,6 @@ function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: Github
                 )}
             </div>
             <span className="snapshot-id">
-                <span className="hash hide-phone" title={`Snapshot ${snapshot.name}`}>
-                    {snapshot.name}
-                </span>
                 <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} />
             </span>
         </li>

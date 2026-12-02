@@ -24,7 +24,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const monthDayYear = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
-const clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const full = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     year: "numeric",
@@ -55,22 +54,9 @@ export function formatWhen(iso: string, now: number) {
     return (date.getFullYear() === new Date(now).getFullYear() ? monthDay : monthDayYear).format(date);
 }
 
-/** `formatWhen` plus the time of day to the second, only where two things would otherwise read the same. */
-export function formatWhenWithClock(iso: string, now: number) {
-    return `${formatWhen(iso, now)} · ${clock.format(new Date(iso))}`;
-}
-
 /** The full local timestamp, for a `title`. */
 export function formatFull(iso: string) {
     return full.format(new Date(iso));
-}
-
-export function formatDuration(fromIso: string, toIso: string) {
-    const seconds = Math.max(0, Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 1000));
-    if (seconds < 60) return `${seconds} s`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
-    return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
 export function shortOid(oid: string) {
@@ -107,4 +93,15 @@ export function formatSaving(size: number, storedSize: number, compressed: boole
 
 export function baseName(path: string) {
     return path.split("/").pop() ?? path;
+}
+
+const stamp = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const stampYear = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const seconds = new Intl.DateTimeFormat("en-US", { second: "2-digit" });
+
+/** A point in time that names a version, such as a snapshot: "Dec 1, 17:42", with ":05" seconds when asked. */
+export function formatStamp(iso: string, now: number, withSeconds = false) {
+    const date = new Date(iso);
+    const text = (date.getFullYear() === new Date(now).getFullYear() ? stamp : stampYear).format(date);
+    return withSeconds ? `${text}:${seconds.format(date).padStart(2, "0")}` : text;
 }

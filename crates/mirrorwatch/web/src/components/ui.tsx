@@ -94,7 +94,7 @@ export function Pill({ tone, children, title }: { tone: Tone; children: ReactNod
 }
 
 /** A short label in a tinted chip, such as "new", "latest" or "force-pushed". */
-export function Badge({ children, tone = "neutral", title }: { children: ReactNode; tone?: Tone; title?: string }) {
+export function Badge({ children, tone = "neutral", title }: { children: ReactNode; tone?: Tone | "event"; title?: string }) {
     return (
         <span className={`badge ${tone}`} title={title}>
             {children}

@@ -111,7 +111,7 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
             setReleases(true);
             setAttempted(false);
             if (params.get("add")) navigate("/watchlist", { replace: true });
-            toast(`Added ${entry.name} · first copy runs now`, { tone: "ok", action: { label: "Open", href: itemHref(entry.kind, entry.name) } });
+            toast("added · first copy runs now", { tone: "ok", subject: { label: entry.name, href: itemHref(entry.kind, entry.name) } });
             onAdded(entryKey(entry));
             field.current?.focus();
         }
@@ -130,7 +130,7 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                         setAttempted(false);
                         action.clearError();
                     }}
-                    placeholder="Add owner/name or a GitHub or Hugging Face URL"
+                    placeholder="owner/name or URL"
                     aria-label="Repository or model to add"
                     spellCheck={false}
                     autoCapitalize="off"
@@ -211,7 +211,21 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
         if (await remove.run(() => api.removeEntry(target.kind, target.name))) {
             setRemoving(null);
             setFocusKey(next ? entryKey(next) : null);
-            toast(`Stopped watching ${target.name} · its copies stay`, { tone: "neutral" });
+            toast("no longer watched · copies stay", {
+                tone: "neutral",
+                subject: { label: target.name, href: itemHref(target.kind, target.name) },
+                action: {
+                    label: "Undo",
+                    run: () =>
+                        void api.addEntry(target).then(
+                            () => {
+                                toast("watched again", { tone: "ok", subject: { label: target.name, href: itemHref(target.kind, target.name) } });
+                                onChanged();
+                            },
+                            (error: unknown) => toast(`Couldn't watch it again: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger" }),
+                        ),
+                },
+            });
             onChanged();
         }
     };
@@ -295,7 +309,7 @@ function EntryRow({
         }
         if (await action.run(() => api.editEntry(entry.kind, entry.name, change))) {
             setEditing(false);
-            toast(`Saved ${entry.name}`, { tone: "ok" });
+            toast("saved", { tone: "ok", subject: { label: entry.name, href: itemHref(entry.kind, entry.name) } });
             onChanged();
         }
     };

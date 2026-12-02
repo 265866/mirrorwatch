@@ -85,3 +85,8 @@ export function useAlerts() {
         () => state,
     );
 }
+
+/** The newest alert time seen before this read of the store, for marking what is new on a visit. */
+export function alertsSeenAt() {
+    return state.seen;
+}

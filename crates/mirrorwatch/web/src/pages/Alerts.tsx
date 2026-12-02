@@ -1,19 +1,19 @@
-import { useEffect } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Alert } from "../api/types";
 import { Page } from "../components/Shell";
-import { Badge, Empty, ErrorState, LinkedText, SkeletonList, StatusIcon, When } from "../components/ui";
-import { markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
-import { formatWhen } from "../lib/format";
+import { ReasonText } from "../components/StateReason";
+import { Empty, ErrorState, Meta, Pill, SkeletonList, StatusIcon, When } from "../components/ui";
+import { alertsSeenAt, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { Link } from "../lib/router";
 import { itemHref, KIND_LABEL, parseItemKey, type Tone } from "../lib/status";
-import { useNow } from "../lib/useApi";
 
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/;
 
 interface Parsed {
+    /** The item's status when the alert was sent, worded as the Overview's badge: "Failing ×3". */
     label: string;
     tone: Tone;
-    /** The reason, without the sentence that the label already says. */
+    /** The same sentence the Overview and the item banner use for that state. */
     reason: string;
     /** When the last good copy was taken, from "Last successful copy: …", or "never". */
     lastCopy: string | null;
@@ -29,39 +29,41 @@ function parseAlert(alert: Alert): Parsed {
     if (alert.item_key) text = text.replace(`${alert.item_key} `, "");
     const [first = "", ...restLines] = text.split("\n");
     const lastLine = restLines.find((line) => line.startsWith("Last successful copy:"));
-    const lastIso = lastLine ? ISO.exec(lastLine)?.[0] : undefined;
-    const lastCopy = lastLine ? (lastIso ? formatWhen(lastIso, Date.now()) : "never") : null;
+    const lastCopy = lastLine ? (ISO.exec(lastLine)?.[0] ?? "never") : null;
     const rest = restLines.filter((line) => line !== lastLine).join(" ");
-    const known: [RegExp, string, Tone][] = [
-        [/^was taken down\.\s*/i, "Taken down", "danger"],
-        [/^is gone:?\s*/i, "Gone", "gone"],
-        [/^failed (\d+) checks? in a row\.\s*(?:Last error:\s*)?/i, "Failing", "warning"],
-        [/^(?:is )?back(?: up)?[.:]?\s*/i, "Back up", "ok"],
-        [/^was force-pushed[.:]?\s*/i, "Force-pushed", "warning"],
-    ];
-    for (const [pattern, label, tone] of known) {
-        const match = pattern.exec(first);
-        if (!match) continue;
-        let reason = `${first.slice(match[0].length)} ${rest}`.trim();
-        if (label === "Gone" && /doesn't exist/.test(reason)) reason = "Not found upstream: deleted, made private or renamed";
-        if (label === "Failing" && match[1]) reason = `${reason} · ${match[1]} failures in a row at the time`;
-        return { label, tone, reason, lastCopy };
-    }
+    const after = (match: RegExpExecArray) => `${first.slice(match[0].length)} ${rest}`.trim();
+    let match = /^was taken down\.\s*/i.exec(first);
+    if (match) return { label: "Taken down", tone: "danger", reason: after(match) || "Taken down upstream", lastCopy };
+    match = /^is gone:?\s*/i.exec(first);
+    if (match) return { label: "Gone", tone: "gone", reason: "Deleted upstream", lastCopy };
+    match = /^failed (\d+) checks? in a row\.\s*(?:Last error:\s*)?/i.exec(first);
+    if (match) return { label: `Failing ×${match[1]}`, tone: "warning", reason: after(match) || "The last check failed", lastCopy };
+    match = /^(?:is )?back(?: up)?[.:]?\s*/i.exec(first);
+    if (match) return { label: "Up", tone: "ok", reason: after(match) || "Back up", lastCopy };
     const lower = text.toLowerCase();
-    const tone: Tone = lower.includes("disk") || lower.includes("fail") ? "warning" : "neutral";
-    return { label: lower.includes("disk") ? "Disk" : "Notice", tone, reason: `${first} ${rest}`.trim(), lastCopy };
+    return {
+        label: lower.includes("disk") ? "Disk low" : "Notice",
+        tone: lower.includes("disk") || lower.includes("fail") ? "warning" : "neutral",
+        reason: `${first} ${rest}`.trim(),
+        lastCopy,
+    };
 }
 
 export function AlertsPage() {
     const alerts = useAlerts();
     const list = alerts.data;
-    const now = useNow();
+    // What was seen before this visit; alerts after it stay under New until the next visit.
+    const [baseline] = useState(alertsSeenAt);
     useEffect(() => {
         if (list) markAlertsSeen();
     }, [list]);
-    const startOfToday = new Date(now).setHours(0, 0, 0, 0);
-    const today = list?.filter((alert) => Date.parse(alert.created_at) >= startOfToday) ?? [];
-    const earlier = list?.filter((alert) => Date.parse(alert.created_at) < startOfToday) ?? [];
+    const fresh = list?.filter((alert) => Date.parse(alert.created_at) > baseline) ?? [];
+    const earlier = list?.filter((alert) => Date.parse(alert.created_at) <= baseline) ?? [];
+    const groups: [string, Alert[]][] = [
+        ["New", fresh],
+        ["Earlier", earlier],
+    ];
+    const shown = groups.filter(([, group]) => group.length > 0);
     return (
         <Page title="Alerts" width="medium" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
             <h1 className="page-title" tabIndex={-1}>
@@ -76,38 +78,37 @@ export function AlertsPage() {
             ) : list.length === 0 ? (
                 <Empty>No alerts yet</Empty>
             ) : (
-                <>
-                    {[
-                        ["Today", today],
-                        ["Earlier", earlier],
-                    ].map(([label, group]) =>
-                        typeof label === "string" && Array.isArray(group) && group.length > 0 ? (
-                            <section key={label} className="alert-group" aria-label={label}>
-                                <h2 className="section-title">{label}</h2>
-                                <ul className="list alert-list">
-                                    {group.map((alert) => (
-                                        <AlertRow key={alert.id} alert={alert} />
-                                    ))}
-                                </ul>
-                            </section>
-                        ) : null,
-                    )}
-                </>
+                shown.map(([label, group]) => (
+                    <AlertGroup key={label} label={shown.length > 1 ? label : null}>
+                        {group.map((alert) => (
+                            <AlertRow key={alert.id} alert={alert} fresh={label === "New"} />
+                        ))}
+                    </AlertGroup>
+                ))
             )}
         </Page>
     );
 }
 
-/** One alert: the item leads, its status at the time and when, then the reason on one line. The row opens the item. */
-function AlertRow({ alert }: { alert: Alert }) {
+function AlertGroup({ label, children }: { label: string | null; children: ReactNode }) {
+    return (
+        <section className="alert-group" aria-label={label ?? "Alerts"}>
+            {label ? <h2 className="section-title">{label}</h2> : null}
+            <ul className="list alert-list">{children}</ul>
+        </section>
+    );
+}
+
+/** One alert: the item and its status at the time, then the reason and when. The row opens the item. */
+function AlertRow({ alert, fresh }: { alert: Alert; fresh: boolean }) {
     const item = parseItemKey(alert.item_key);
     const parsed = parseAlert(alert);
-    const reason = [parsed.reason, parsed.lastCopy ? `last copy ${parsed.lastCopy}` : null].filter(Boolean).join(" · ");
     return (
-        <li className="alert">
+        <li className={fresh ? "alert fresh" : "alert"}>
             <StatusIcon tone={parsed.tone} size={16} />
             <div className="alert-body">
                 <div className="alert-line">
+                    {fresh ? <span className="unread-dot" role="img" aria-label="New" title="New since your last visit" /> : null}
                     {item ? (
                         <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>
                             {item.name}
@@ -115,21 +116,30 @@ function AlertRow({ alert }: { alert: Alert }) {
                     ) : (
                         <span className="alert-item">mirrorwatch</span>
                     )}
-                    <Badge tone={parsed.tone}>{parsed.label}</Badge>
+                    <Pill tone={parsed.tone} title="The status when the alert was sent">
+                        {parsed.label}
+                    </Pill>
                     {alert.delivered_at ? null : (
                         <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
                             not sent yet
                         </span>
                     )}
-                </div>
-                <div className="alert-line">
-                    <p className="alert-reason" title={reason}>
-                        {item ? <span className="faint">{KIND_LABEL[item.kind]} · </span> : null}
-                        <LinkedText text={reason} />
-                    </p>
                     <span className="alert-when">
                         <When at={alert.created_at} />
                     </span>
+                </div>
+                <div className="alert-line">
+                    <Meta className="alert-reason">
+                        {item ? <span className="faint hide-phone">{KIND_LABEL[item.kind]}</span> : null}
+                        <span className="alert-reason-text" title={parsed.reason}>
+                            <span className="clip">
+                                <ReasonText text={parsed.reason} />
+                            </span>
+                        </span>
+                        {parsed.lastCopy ? (
+                            <span className="faint">last copy {parsed.lastCopy === "never" ? "never" : <When at={parsed.lastCopy} />}</span>
+                        ) : null}
+                    </Meta>
                 </div>
             </div>
         </li>

@@ -5,7 +5,7 @@ import { IconCheck } from "../components/icons";
 import { Page, ThemeSwitch } from "../components/Shell";
 import { ErrorState, Skeleton, Spinner } from "../components/ui";
 import { refreshOverview } from "../lib/overviewStore";
-import { useAction, useApi } from "../lib/useApi";
+import { useApi } from "../lib/useApi";
 
 interface Field {
     key: keyof Settings;
@@ -53,7 +53,7 @@ function rangeText(field: Field) {
 export function SettingsPage() {
     const read = useApi<Watchlist>(api.watchlist);
     return (
-        <Page title="Settings" width="narrow" updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
+        <Page title="Settings" updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
             <h1 className="page-title" tabIndex={-1}>
                 Settings
             </h1>
@@ -100,10 +100,11 @@ export function SettingsPage() {
     );
 }
 
+/** Each field saves on its own when it loses focus or on Enter, and says "Saved" beside it. */
 function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
     const [values, setValues] = useState(() => toValues(settings));
-    // The settings the form last showed. When a reload brings others, each field the user hasn't
-    // edited takes the new value, and each edited one keeps the edit.
+    // The settings the form last showed. When a reload brings others, each field the user isn't
+    // editing takes the new value.
     const [shown, setShown] = useState(settings);
     if (shown !== settings) {
         const before = toValues(shown);
@@ -115,41 +116,39 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
         setShown(settings);
         setValues(next);
     }
-    const action = useAction();
-    const [saved, setSaved] = useState(false);
+    const [saving, setSaving] = useState<keyof Settings | null>(null);
+    const [saved, setSaved] = useState<keyof Settings | null>(null);
+    const [failed, setFailed] = useState<{ key: keyof Settings; message: string } | null>(null);
     useEffect(() => {
         if (!saved) return;
-        const timer = window.setTimeout(() => setSaved(false), 2500);
+        const timer = window.setTimeout(() => setSaved(null), 2500);
         return () => window.clearTimeout(timer);
     }, [saved]);
-    const errors = Object.fromEntries(
-        FIELDS.map((field) => {
-            const text = values[field.key].trim();
-            const value = Number(text);
-            const ok = text !== "" && Number.isInteger(value) && value >= field.min && (field.max === undefined || value <= field.max);
-            return [field.key, ok ? null : `Use a whole number, ${rangeText(field)}`];
-        }),
-    ) as Record<keyof Settings, string | null>;
-    const valid = FIELDS.every((field) => errors[field.key] === null);
-    const dirty = FIELDS.some((field) => values[field.key].trim() !== String(settings[field.key]));
-    const submit = async (event: FormEvent) => {
-        event.preventDefault();
-        if (!valid || !dirty) return;
-        const next: Settings = {
-            interval_minutes: Number(values.interval_minutes),
-            min_free_gb: Number(values.min_free_gb),
-            reserve_gb: Number(values.reserve_gb),
-            zstd_level: Number(values.zstd_level),
-        };
-        if (await action.run(() => api.saveSettings(next))) {
-            setSaved(true);
+    const errorOf = (field: Field) => {
+        const text = values[field.key].trim();
+        const value = Number(text);
+        const ok = text !== "" && Number.isInteger(value) && value >= field.min && (field.max === undefined || value <= field.max);
+        return ok ? null : `Use a whole number, ${rangeText(field)}`;
+    };
+    const commit = async (field: Field) => {
+        const text = values[field.key].trim();
+        if (errorOf(field) || text === String(settings[field.key]) || saving) return;
+        setSaving(field.key);
+        setFailed(null);
+        try {
+            await api.saveSettings({ ...settings, [field.key]: Number(text) });
+            setSaved(field.key);
             onSaved();
+        } catch (error) {
+            setFailed({ key: field.key, message: error instanceof Error ? error.message : String(error) });
+        } finally {
+            setSaving(null);
         }
     };
     return (
-        <form className="card settings-rows" onSubmit={(event) => void submit(event)} noValidate>
+        <form className="card settings-rows" onSubmit={(event: FormEvent) => event.preventDefault()} noValidate>
             {FIELDS.map((field) => {
-                const error = errors[field.key];
+                const error = errorOf(field) ?? (failed?.key === field.key ? failed.message : null);
                 const id = `setting-${field.key}`;
                 return (
                     <div className="setting-row" key={field.key}>
@@ -161,47 +160,40 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
                                 {error ?? field.help}
                             </span>
                         </div>
-                        <span className={error ? "input-unit invalid" : "input-unit"}>
-                            <input
-                                id={id}
-                                className="input num"
-                                type="number"
-                                inputMode="numeric"
-                                min={field.min}
-                                max={field.max}
-                                step={1}
-                                value={values[field.key]}
-                                onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
-                                aria-invalid={error ? true : undefined}
-                                aria-describedby={`${id}-help`}
-                            />
-                            <span className="unit">{field.unit}</span>
+                        <span className="setting-control">
+                            <span className="setting-state" aria-live="polite">
+                                {saving === field.key ? <Spinner size={12} /> : saved === field.key ? (
+                                    <span className="saved">
+                                        <IconCheck size={14} />
+                                        Saved
+                                    </span>
+                                ) : null}
+                            </span>
+                            <span className={error ? "input-unit invalid" : "input-unit"}>
+                                <input
+                                    id={id}
+                                    className="input num"
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={field.min}
+                                    max={field.max}
+                                    step={1}
+                                    value={values[field.key]}
+                                    onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
+                                    onBlur={() => void commit(field)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === "Enter") void commit(field);
+                                        if (event.key === "Escape") setValues({ ...values, [field.key]: String(settings[field.key]) });
+                                    }}
+                                    aria-invalid={error ? true : undefined}
+                                    aria-describedby={`${id}-help`}
+                                />
+                                <span className="unit">{field.unit}</span>
+                            </span>
                         </span>
                     </div>
                 );
             })}
-            {dirty || saved || action.error ? (
-                <div className="settings-footer">
-                    {action.error ? <span className="form-error">{action.error}</span> : null}
-                    {saved && !dirty ? (
-                        <span className="saved" role="status">
-                            <IconCheck size={14} />
-                            Saved
-                        </span>
-                    ) : null}
-                    {dirty ? (
-                        <>
-                            <button type="button" className="btn ghost" onClick={() => setValues(toValues(settings))}>
-                                Reset
-                            </button>
-                            <button type="submit" className="btn primary" disabled={!valid || action.busy} title={valid ? undefined : "Fix the marked field first"}>
-                                {action.busy ? <Spinner /> : null}
-                                Save
-                            </button>
-                        </>
-                    ) : null}
-                </div>
-            ) : null}
         </form>
     );
 }

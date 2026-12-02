@@ -89,8 +89,8 @@ export function DownloadRow({
             title={`Download ${download} · ${saving ?? "stored as is"}`}
             details={
                 <span className="sha">
-                    <span className="hash hide-phone" title={`sha256 ${file.sha256}`}>
-                        {file.sha256.slice(0, 12)}
+                    <span className="hash" title={`sha256 ${file.sha256}`}>
+                        {file.sha256.slice(0, 8)}
                     </span>
                     <CopyButton value={file.sha256} label={`Copy sha256 of ${download}`} />
                 </span>
