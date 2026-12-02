@@ -62,7 +62,7 @@ export async function runPassNow() {
                 const failing = failures > 0 ? state.data?.items.find((item) => item.watched && item.consecutive_failures > 0) : undefined;
                 const checked = `Pass done · ${pass.items ?? 0} checked`;
                 if (failing && failures === 1) {
-                    toast(`${checked} · failed:`, { tone: "warning", action: { label: failing.name, href: itemHref(failing.kind, failing.name) } });
+                    toast(`${checked} · failed:`, { tone: "warning", action: { label: failing.name, href: itemHref(failing.kind, failing.name) }, about: `${failing.kind}:${failing.name}` });
                 } else {
                     toast(failures > 0 ? `${checked} · ${plural(failures, "failure")}` : `${checked} · no failures`, { tone: failures > 0 ? "warning" : "ok" });
                 }

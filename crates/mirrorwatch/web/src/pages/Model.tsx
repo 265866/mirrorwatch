@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
-import { blobUrl, getText, revisionArchiveUrl } from "../api/client";
+import { useState } from "react";
+import { blobUrl, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
-import { FileView, TextDiff } from "../components/LazyDiff";
-import { IconChevronRight, IconDownload, IconX } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList, useTimeLabels } from "../components/ui";
+import { InlinePanel, InlineText, setOpenPanel, useEscapeToClose, useStoredText } from "../components/InlineViewer";
+import { TextDiff } from "../components/LazyDiff";
+import { IconChevronRight, IconDownload } from "../components/icons";
+import { Badge, CodeSkeleton, CopyButton, Empty, ErrorState, Meta, useTimeLabels } from "../components/ui";
 import { baseName, formatBytes, plural } from "../lib/format";
-import { hrefWithParams, navigate, useLocation } from "../lib/router";
+import { useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";
 
 const VIEWABLE_MAX = 1_000_000;
@@ -32,35 +33,19 @@ function useOpenFile(): OpenFile | null {
     return rev && path ? { rev, path, diff: params.get("diff") === "1" } : null;
 }
 
-// True while the open file's history entry is one this page pushed, so closing it can go Back.
-let pushedOpen = false;
-
 /** Opening a file adds a history entry, so Back closes it; switching files replaces it; closing goes back to before. */
 function setOpenFile(next: OpenFile | null) {
-    const href = hrefWithParams({ rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null });
-    const isOpen = new URLSearchParams(window.location.search).has("file");
-    if (next && !isOpen) {
-        pushedOpen = true;
-        navigate(href);
-    } else if (!next && pushedOpen) {
-        pushedOpen = false;
-        window.history.back();
-    } else {
-        navigate(href, { replace: true });
-    }
+    setOpenPanel("file", { rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null });
+}
+
+function closeFile() {
+    setOpenFile(null);
 }
 
 /** A model's revisions, newest first; each opens to its files. Esc closes an open file. */
 export function ModelBody({ item }: { item: ModelDetail }) {
     const openFile = useOpenFile();
-    useEffect(() => {
-        if (!openFile) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && isShortcut(event) && !document.querySelector("dialog[open]")) setOpenFile(null);
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [openFile]);
+    useEscapeToClose(openFile !== null, closeFile);
     const time = useTimeLabels(item.revisions.map((revision) => revision.first_seen_at));
     return (
         <div className="tab-stack">
@@ -203,7 +188,7 @@ function Revision({
                                     ) : null
                                 }
                             >
-                                {showing === "text" ? <InlineFile file={file} /> : null}
+                                {showing === "text" ? <InlineText name={file.path} file={file} onClose={closeFile} /> : null}
                                 {showing === "diff" && old ? <InlineDiff before={old} after={file} /> : null}
                             </DownloadRow>
                         );
@@ -214,73 +199,19 @@ function Revision({
     );
 }
 
-function useText(file: ModelFile | null) {
-    const url = file ? blobUrl(file.sha256, baseName(file.path), true) : null;
-    const [state, setState] = useState<{ url: string; text: string | null; error: string | null } | null>(null);
-    useEffect(() => {
-        if (!url) return;
-        const controller = new AbortController();
-        setState({ url, text: null, error: null });
-        getText(url, controller.signal)
-            .then((text) => setState({ url, text, error: null }))
-            .catch((error: unknown) => {
-                if (!controller.signal.aborted) setState({ url, text: null, error: error instanceof Error ? error.message : String(error) });
-            });
-        return () => controller.abort();
-    }, [url]);
-    return state?.url === url ? state : null;
-}
-
-/** The open file's own header: what it is, its size, a download, and ×. */
-function PanelHead({ file, what }: { file: ModelFile; what: string }) {
-    const name = baseName(file.path);
-    return (
-        <div className="inline-head">
-            <span className="inline-head-name mono">{file.path}</span>
-            <span className="faint">
-                {what} · {formatBytes(file.size)}
-            </span>
-            <span className="inline-head-end">
-                <a className="btn sm" href={blobUrl(file.sha256, name)} download={name}>
-                    <IconDownload size={14} />
-                    Download
-                </a>
-                <button type="button" className="btn icon sm ghost" onClick={() => setOpenFile(null)} aria-label={`Close ${name}`} title="Close (Esc)">
-                    <IconX size={14} />
-                </button>
-            </span>
-        </div>
-    );
-}
-
-function InlineFile({ file }: { file: ModelFile }) {
-    const read = useText(file);
-    return (
-        <div className="inline-viewer">
-            <PanelHead file={file} what="view" />
-            <div className="inline-body">
-                {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} size={file.size} downloadHref={blobUrl(file.sha256, baseName(file.path))} /> : <SkeletonList rows={4} meta={false} />}
-            </div>
-        </div>
-    );
-}
-
 function InlineDiff({ before, after }: { before: ModelFile; after: ModelFile }) {
-    const old = useText(before);
-    const next = useText(after);
+    const old = useStoredText(before, before.path);
+    const next = useStoredText(after, after.path);
     const error = old?.error ?? next?.error;
     return (
-        <div className="inline-viewer">
-            <PanelHead file={after} what="diff with the previous revision" />
-            <div className="inline-body">
-                {error ? (
-                    <ErrorState message={error} />
-                ) : old?.text != null && next?.text != null ? (
-                    <TextDiff name={after.path} before={old.text} after={next.text} />
-                ) : (
-                    <SkeletonList rows={4} meta={false} />
-                )}
-            </div>
-        </div>
+        <InlinePanel name={after.path} file={after} what="diff with the previous revision" onClose={closeFile}>
+            {error ? (
+                <ErrorState message={error} />
+            ) : old?.text != null && next?.text != null ? (
+                <TextDiff name={after.path} before={old.text} after={next.text} />
+            ) : (
+                <CodeSkeleton lines={8} />
+            )}
+        </InlinePanel>
     );
 }

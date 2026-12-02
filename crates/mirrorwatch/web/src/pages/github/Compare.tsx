@@ -3,7 +3,7 @@ import { ApiError, get, repoApi } from "../../api/client";
 import type { BlobView, Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
 import { IconArrowLeft, IconArrowRight, IconBranch, IconDownload, IconFolder, IconHistory } from "../../components/icons";
-import { Badge, CopyButton, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
+import { Badge, CopyButton, ErrorState, Menu, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
 import { compareRefs, formatCount, plural, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
@@ -48,7 +48,7 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                     {read.data ? <h2 className="commit-head-subject">{commit?.subject ?? shortOid(oid)}</h2> : <Skeleton width="45%" height={18} />}
                     <div className="commit-head-actions">
                         {path ? (
-                            <Link className="btn sm" href={withQuery(`${base}/commits`, context)} title={`Commits that changed ${path}`}>
+                            <Link className="btn sm hide-phone" href={withQuery(`${base}/commits`, context)} title={`Commits that changed ${path}`}>
                                 <IconHistory size={14} />
                                 File history
                             </Link>
@@ -58,20 +58,27 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                                 <IconArrowLeft size={14} />
                                 <span>
                                     {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"}
-                                    <span className="hash hide-phone"> {shortOid(parentOid)}</span>
+                                    <span className="hash"> {shortOid(parentOid)}</span>
                                 </span>
                             </Link>
                         ))}
-                        <Link className="btn sm" href={withQuery(base, { oid })}>
+                        <Link className="btn sm hide-phone" href={withQuery(base, { oid })}>
                             <IconFolder size={14} />
-                            <span>
-                                Browse<span className="hide-phone"> files</span>
-                            </span>
+                            Browse files
                         </Link>
                         <a className="btn sm" href={repoApi(item.name).archive(oid)} download title={`The code at ${shortOid(oid)} as .tar.gz`}>
                             <IconDownload size={14} />
                             .tar.gz
                         </a>
+                        {/* A phone keeps one compact row: Parent, .tar.gz, and the rest in ⋯. */}
+                        <Menu
+                            label="Commit actions"
+                            className="phone-only"
+                            items={[
+                                ...(path ? [{ label: "File history", icon: <IconHistory size={14} />, href: withQuery(`${base}/commits`, context) }] : []),
+                                { label: "Browse files", icon: <IconFolder size={14} />, href: withQuery(base, { oid }) },
+                            ]}
+                        />
                     </div>
                 </div>
                 {read.data ? (

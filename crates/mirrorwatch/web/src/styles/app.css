@@ -37,8 +37,6 @@
     --radius-card: 8px;
     --sidebar-width: 216px;
     --rail-width: 360px;
-    /* Form pages (Settings) keep their cards to this width inside the full-width page frame. */
-    --form-width: 680px;
     --pad: 24px;
     --tabs-height: 41px;
 
@@ -1407,18 +1405,42 @@ a.last-commit:hover {
     color: var(--text-3);
 }
 
+/* The open file's bar, in two rows: the file and its actions, then the commit that last changed it. */
 .file-bar {
     position: sticky;
     top: var(--tabs-height);
     z-index: 5;
     display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 44px;
-    padding: 0 8px 0 16px;
+    flex-direction: column;
+    padding: 0 8px 6px 16px;
     background: var(--raised);
     border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
     color: var(--text-2);
+}
+
+.file-bar-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    min-width: 0;
+}
+
+.file-bar-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-size: var(--fs-body);
+    font-weight: 600;
+}
+
+.file-bar-dir {
+    display: none;
+    color: var(--text-3);
+    font-weight: 400;
 }
 
 .file-bar-meta {
@@ -1426,6 +1448,38 @@ a.last-commit:hover {
     font-size: var(--fs-meta);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+}
+
+/* A file loading: the code's gutter and line height, no row dividers. */
+.code-skeleton {
+    padding: 6px 0;
+}
+
+.code-skeleton-line {
+    display: flex;
+    align-items: center;
+    height: 20px;
+}
+
+.code-skeleton-number {
+    flex-shrink: 0;
+    width: 52px;
+    padding-right: 18px;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    opacity: 0.6;
+}
+
+/* Opening a file focuses its code, so the keyboard continues there. */
+.blob-body:focus {
+    outline: none;
+}
+
+.blob-body:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
 }
 
 .blob .notice-line {
@@ -1505,10 +1559,6 @@ a.last-commit:hover {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.phone-inline {
-    display: none !important;
 }
 
 .commit-subject {
@@ -2268,10 +2318,6 @@ a.change-ref:hover .ref-name {
         display: inline-flex !important;
     }
 
-    .phone-inline {
-        display: inline !important;
-    }
-
     .desktop-only,
     .hide-phone {
         display: none !important;
@@ -2618,21 +2664,47 @@ diffs-container:focus,
     display: none !important;
 }
 
+/* The overview filter: its own row above the table, a field with its / key at the right end. */
+.list-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
 .filter-field {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-width: 0;
+    width: 280px;
+    max-width: 100%;
+    height: 32px;
+    padding: 0 6px 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--raised);
+    cursor: text;
+    transition:
+        border-color var(--dur) var(--ease),
+        box-shadow var(--dur) var(--ease);
+}
+
+.filter-field:hover {
+    border-color: color-mix(in srgb, var(--border-strong) 60%, var(--text-3));
+}
+
+.filter-field:focus-within {
+    border-color: var(--focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent);
 }
 
 .filter-input {
     flex: 1;
     min-width: 0;
-    height: 24px;
+    height: 100%;
     border: 0;
     background: none;
     color: var(--text);
-    font-size: var(--fs-meta);
+    font-size: var(--fs-body);
     outline: none;
 }
 
@@ -2640,8 +2712,16 @@ diffs-container:focus,
     color: var(--text-3);
 }
 
-.filter-field:focus-within {
-    color: var(--text);
+.filter-field kbd {
+    flex-shrink: 0;
+}
+
+.items-list .list-head > :first-child {
+    padding-left: 30px;
+}
+
+.chip-under {
+    display: none;
 }
 
 /* Disk: one labelled line. */
@@ -2973,12 +3053,11 @@ button.file-tag:hover {
     color: var(--text-3);
 }
 
-/* Alerts: the row opens the item; name first, status and time on the right, the reason under it. */
+/* Alerts, an event log: what happened and when, then the item and why. The whole row opens the item. */
 .alert {
     position: relative;
     display: flex;
-    gap: 12px;
-    padding: 12px 16px;
+    padding: 12px 16px 12px 20px;
     border-top: 1px solid var(--border);
     transition: background var(--dur) var(--ease);
 }
@@ -2997,7 +3076,7 @@ button.file-tag:hover {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
 }
 
 .alert-line {
@@ -3008,46 +3087,67 @@ button.file-tag:hover {
 }
 
 .alert-item {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 60%;
     font-weight: 500;
     font-size: var(--fs-row);
+}
+
+.alert-item-name {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .alert-when {
-    color: var(--text-3);
+    color: var(--text-2);
     font-size: var(--fs-meta);
     white-space: nowrap;
 }
 
-.alert-when-wide {
+.alert-action {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     margin-left: auto;
+    font-size: var(--fs-meta);
+    white-space: nowrap;
 }
 
-/* Unread: a small neutral dot in the left gutter, so names stay aligned, and a semibold name. */
+/* Unread: a 6 px accent dot centered in the 20 px left gutter, a semibold name, a faint tint. */
+.alert.unread {
+    background: color-mix(in srgb, var(--focus) 5%, transparent);
+}
+
+.alert.unread:hover,
+.alert.unread:focus-within {
+    background: color-mix(in srgb, var(--focus) 9%, var(--hover));
+}
+
 .unread-dot {
     position: absolute;
-    left: 5px;
+    left: 7px;
     top: 20px;
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-3);
+    background: var(--focus);
 }
 
 .alert.unread .alert-item {
     font-weight: 600;
 }
 
-.alert:not(.unread) .alert-item {
-    font-weight: 500;
-}
-
-.alert-run {
-    color: var(--text-2);
+/* The name and its facts read as one line: the facts' first separator dot shows after the name. */
+.alert-line > .alert-reason {
+    clip-path: none;
+    margin-left: -10px;
+    padding-left: 14px;
     font-size: var(--fs-meta);
-    white-space: nowrap;
 }
 
 .page-title-row {
@@ -3075,6 +3175,7 @@ button.file-tag:hover {
 }
 
 .alert-reason {
+    flex: 1;
     color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3119,12 +3220,13 @@ button.file-tag:hover {
     color: var(--text-3);
 }
 
+/* The options under the input, with the one status line at their end; 12 px below, like the input above. */
 .add-options {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 10px 14px;
-    padding: 0 16px 4px 42px;
+    padding: 0 16px 12px 42px;
 }
 
 .add-note {
@@ -3132,16 +3234,25 @@ button.file-tag:hover {
     height: 28px;
 }
 
-.add-row .form-error {
-    padding: 0 16px 10px 42px;
+/* A pasted URL's owner/name, as it will be added. */
+.add-parsed {
+    flex-shrink: 0;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-/* While the options are open, the error line keeps its height, so an error doesn't push the list down. */
-.add-row:has(.add-options) .add-error {
-    display: block;
-    min-height: 16px;
-    line-height: 16px;
-    box-sizing: content-box;
+/* An already watched name: one line in place of the button and the options. */
+.add-exists {
+    flex-shrink: 0;
+    padding-right: 8px;
+    color: var(--text-2);
+    font-size: var(--fs-meta);
+    white-space: nowrap;
+}
+
+.add-exists .mono {
+    color: var(--text);
 }
 
 /* The watchlist is configuration, in the Overview's table: kind, name, note, releases, actions. */
@@ -3183,9 +3294,10 @@ button.file-tag:hover {
     color: var(--text-2);
 }
 
+/* The trash stays faintly visible, and comes up fully on hover or focus. */
 @media (hover: hover) {
     .entry:not(:hover):not(:focus-within):not(.editing) .entry-actions .btn.ghost {
-        opacity: 0;
+        opacity: 0.4;
     }
 }
 
@@ -3255,8 +3367,8 @@ button.file-tag:hover {
     align-items: center;
     justify-content: space-between;
     gap: 24px;
-    min-height: 64px;
-    padding: 10px 16px;
+    min-height: 52px;
+    padding: 8px 16px;
 }
 
 .setting-row + .setting-row {
@@ -3273,6 +3385,12 @@ button.file-tag:hover {
 .setting-label {
     font-weight: 500;
     font-size: var(--fs-row);
+}
+
+.setting-label[title] {
+    cursor: help;
+    text-decoration: underline dotted var(--border-strong);
+    text-underline-offset: 4px;
 }
 
 .setting-help {
@@ -3394,10 +3512,50 @@ button.file-tag:hover {
     animation: rise 160ms var(--ease);
 }
 
+/* Below 1200 px the force-push chip goes under the name, and the reason wraps to two lines with a short notice link. */
 @media (max-width: 1199px) {
+    .items-list .item-row {
+        height: auto;
+        min-height: 52px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+    }
+
+    .chip-beside {
+        display: none;
+    }
+
+    .chip-under {
+        display: inline-flex;
+        align-self: flex-start;
+        margin-top: 4px;
+    }
+
+    .reason-text {
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+    }
+
+    .reason-text .notice-link {
+        display: inline;
+    }
+
+    .reason-text .notice-name {
+        display: none;
+    }
+
+    .reason-text .notice-short {
+        display: inline;
+    }
+}
+
+/* Below 1000 px: no Size column. */
+@media (max-width: 999px) {
     .items-list .list-head,
     .items-list .item-row {
-        grid-template-columns: minmax(200px, 1.4fr) 112px minmax(0, 1fr) 80px;
+        grid-template-columns: minmax(0, 1.4fr) 112px minmax(0, 1fr) 84px;
     }
 
     .items-list .cell-size {
@@ -3463,21 +3621,13 @@ button.file-tag:hover {
     }
 
     .items-list .list-head {
-        display: flex;
-        height: 40px;
-    }
-
-    .items-list .list-head > :not(.filter-field) {
         display: none;
     }
 
     .filter-field {
         flex: 1;
-    }
-
-    .filter-input {
+        width: auto;
         height: 40px;
-        font-size: var(--fs-body);
     }
 
     .items-list .item-row {
@@ -3575,6 +3725,18 @@ button.file-tag:hover {
         flex-wrap: wrap;
     }
 
+    /* On a phone the item's facts go under its name. */
+    .alert-line > .alert-reason {
+        flex-basis: 100%;
+        margin-left: 0;
+        padding-left: 0;
+        clip-path: inset(-8px -8px -8px 0);
+    }
+
+    .alert-item {
+        max-width: 100%;
+    }
+
     .alert-reason-text {
         display: flex;
         min-width: 0;
@@ -3610,15 +3772,12 @@ button.file-tag:hover {
         width: 100%;
     }
 
-    .add-row .form-error {
-        padding-left: 16px;
-    }
-
+    /* The name gets the whole first line; the note and the releases switch share the second. */
     .entry {
         grid-template-columns: 18px minmax(0, 1fr) auto auto;
         grid-template-areas:
-            "icon item releases actions"
-            ". note note note";
+            "icon item item actions"
+            ". note releases releases";
         column-gap: 8px;
         row-gap: 0;
         padding-right: 4px;
@@ -3782,31 +3941,6 @@ button.file-tag:hover {
     margin: 0;
 }
 
-/* Overview filter: visibly a field. */
-.filter-field {
-    height: 26px;
-    padding: 0 6px;
-    margin-left: -6px;
-    border-radius: var(--radius);
-    border: 1px solid transparent;
-    transition: border-color var(--dur) var(--ease);
-}
-
-.filter-field:hover,
-.filter-field:focus-within {
-    border-color: var(--border-strong);
-    background: var(--raised);
-}
-
-.filter-field kbd {
-    height: 18px;
-    min-width: 18px;
-}
-
-.settings-group {
-    max-width: var(--form-width);
-}
-
 .setting-control {
     display: inline-flex;
     align-items: center;
@@ -3928,9 +4062,9 @@ button.file-tag:hover {
     color: var(--text-3);
 }
 
-/* The phone's Run pass: an icon in the overview's top bar, as light as the other bar buttons. */
+/* The phone's Run pass: a small labelled button in the overview's top bar. */
 .strip-run {
-    color: var(--text-2);
+    gap: 5px;
 }
 
 .strips {
@@ -3967,10 +4101,13 @@ button.file-tag:hover {
 
     .file-bar {
         padding-right: 16px;
+    }
+
+    .file-bar-row {
         gap: 6px;
     }
 
-    .file-bar > .icon {
+    .file-bar-row > .icon {
         display: none;
     }
 
@@ -3978,20 +4115,9 @@ button.file-tag:hover {
         display: none;
     }
 
-    .file-path {
-        flex: 1;
-    }
-
-    /* Three short actions share a row; File history, when there, takes its own. */
     .commit-head-actions .btn {
-        flex: 1 1 0;
-        min-width: 0;
-        padding: 0 8px;
+        padding: 0 10px;
         white-space: nowrap;
-    }
-
-    .commit-head-actions .btn:first-child:nth-last-child(4) {
-        flex-basis: 100%;
     }
 
     .add-row {
@@ -4025,8 +4151,17 @@ button.file-tag:hover {
         flex: 0 0 auto;
     }
 
-    .add-row .form-error {
-        order: 4;
+    .add-parsed {
+        order: 1;
+        align-self: flex-start;
+        max-width: calc(100% - 32px);
+        margin: 0 16px 8px;
+    }
+
+    .add-exists {
+        order: 2;
+        margin: 0 16px 12px;
+        white-space: normal;
     }
 
     .toasts {
@@ -4057,9 +4192,10 @@ button.file-tag:hover {
     color: var(--text-2);
 }
 
+/* The name gives way after the note, and never below a few characters. */
 .item-heading {
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: 6em;
     font-size: var(--fs-title);
     letter-spacing: -0.01em;
     white-space: nowrap;
@@ -4080,6 +4216,22 @@ button.file-tag:hover {
     min-width: min-content;
     margin-left: 4px;
     font-variant-numeric: tabular-nums;
+}
+
+.item-menu {
+    display: none;
+    margin-left: auto;
+}
+
+/* Below about 1100 px the header's actions live in the ⋯ menu, as on the phone. */
+@media (max-width: 1099px) {
+    .item-header > .item-actions {
+        display: none;
+    }
+
+    .item-header > .item-menu {
+        display: block;
+    }
 }
 
 .item-actions {
@@ -4238,62 +4390,21 @@ button.file-tag:hover {
 }
 
 
-/* The open file's bar: its path, size, the commit that last changed it, then History and Raw. */
-.file-path {
-    display: flex;
-    min-width: 0;
-    flex: 0 1 auto;
-    white-space: nowrap;
-}
-
-/* Long folder paths give way from the left, so the file name always shows whole. */
-.file-path-dirs {
-    display: flex;
-    justify-content: flex-end;
-    min-width: 0;
-    overflow: hidden;
-}
-
-.file-path-dirs a {
-    color: var(--text-2);
-}
-
-.file-path-dirs a:hover {
-    color: var(--text);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-}
-
-.file-path-sep {
-    color: var(--text-3);
-    padding: 0 3px;
-}
-
-.file-path-part {
-    display: inline-flex;
-}
-
-.file-path-name {
-    flex-shrink: 0;
-    color: var(--text);
-    font-weight: 600;
-}
-
 .file-commit {
-    flex: 1 1 0;
-    min-width: 0;
     display: flex;
     align-items: baseline;
-    justify-content: flex-end;
     gap: 8px;
+    min-width: 0;
+    height: 18px;
+    padding-left: 25px;
     overflow: hidden;
     white-space: nowrap;
-    color: var(--text-2);
+    color: var(--text-3);
     font-size: var(--fs-meta);
 }
 
 .file-commit-author {
-    color: var(--text);
+    color: var(--text-2);
     font-weight: 500;
 }
 
@@ -4316,16 +4427,27 @@ button.file-tag:hover {
     flex-shrink: 0;
 }
 
+/* On a phone the toolbar's path is hidden, so the bar shows the folders; the commit line gives way to the code. */
 @media (max-width: 767px) {
     .file-commit,
-    .file-path-root,
-    .file-bar > .btn.icon {
+    .file-bar-row > .btn.icon {
         display: none;
     }
 
-    .file-path-dirs a {
-        pointer-events: none;
-        color: var(--text-3);
+    .file-bar {
+        padding-bottom: 0;
+    }
+
+    .file-bar-row {
+        height: 44px;
+    }
+
+    .file-bar-dir {
+        display: inline;
+    }
+
+    .file-bar-name {
+        flex: 1;
     }
 }
 
@@ -4495,8 +4617,7 @@ button.file-tag:hover {
     background: var(--active);
 }
 
-.entry-note-cell .entry-note,
-.entry-note-empty {
+.entry-note-cell .entry-note {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -4505,8 +4626,23 @@ button.file-tag:hover {
     font-size: var(--fs-body);
 }
 
-.entry-note-empty {
+/* An empty note shows nothing but a pencil while the row is hovered (always, faintly, on touch). */
+.entry-note-pencil {
+    display: block;
     color: var(--text-3);
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease);
+}
+
+.entry:hover .entry-note-pencil,
+.entry-note-edit:focus-visible .entry-note-pencil {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .entry-note-pencil {
+        opacity: 0.6;
+    }
 }
 
 .entry-note-cell .entry-edit {
@@ -4597,7 +4733,12 @@ button.file-tag:hover {
 }
 
 
+/* Every phone row is the same height, with or without a releases switch. */
 @media (max-width: 767px) {
+    .entry-releases {
+        min-height: 40px;
+    }
+
     .entry-releases .switch {
         min-height: 40px;
     }
@@ -4615,10 +4756,13 @@ button.file-tag:hover {
     flex-shrink: 0;
 }
 
+/* A zero width keeps the note out of the line's minimum width, so it gives way before anything
+   else; it grows back to its text where there is room. */
 .item-facts > .item-facts-note {
-    flex-shrink: 1;
-    min-width: 48px;
-    max-width: 420px;
+    flex: 1 1 auto;
+    width: 0;
+    min-width: 3em;
+    max-width: max-content;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -4647,16 +4791,31 @@ button.file-tag:hover {
 }
 
 
+/* On a phone: the title, the meta line under it, then one compact row of actions. */
 @media (max-width: 767px) {
+    .commit-head {
+        gap: 6px;
+    }
+
     .commit-head-line {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
+        display: contents;
+    }
+
+    .commit-head-subject {
+        order: 1;
+    }
+
+    .commit-head-meta {
+        order: 2;
     }
 
     .commit-head-actions {
-        flex-wrap: wrap;
-        order: 2;
+        order: 3;
+        margin-top: 4px;
+    }
+
+    .commit-head .dropped-note {
+        order: 4;
     }
 }
 
@@ -4678,6 +4837,36 @@ button.file-tag:hover {
     font-size: var(--fs-body);
 }
 
+
+/* Mid widths (768–999 px): the sidebar plus a narrow content column. Tables give their fixed
+   columns back, two-column views stack, and a revision's summary takes its own line. */
+@media (min-width: 768px) and (max-width: 999px) {
+    .entry,
+    .entry-head {
+        grid-template-columns: 18px minmax(0, 1.3fr) minmax(0, 1fr) 56px 40px;
+        column-gap: 12px;
+    }
+
+    .revision-head {
+        flex-wrap: wrap;
+        row-gap: 0;
+        padding-bottom: 8px;
+    }
+
+    .revision-meta {
+        order: 9;
+        flex: 1 1 calc(100% - 150px);
+        margin-left: 40px;
+        white-space: normal;
+    }
+}
+
+/* Below 1200 px the compare's commit lists stack, so each keeps room for its subjects. */
+@media (max-width: 1199px) {
+    .compare-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
 
 @media (prefers-reduced-motion: reduce) {
     *,

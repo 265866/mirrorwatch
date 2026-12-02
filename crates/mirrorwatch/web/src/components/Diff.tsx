@@ -17,8 +17,9 @@ const THEMES = { dark: "pierre-dark", light: "pierre-light" } as const;
 // Shown only for the moment before a file's full text arrives and gives the exact count.
 i18n.set({ messages: { unknownUnmodifiedLines: "Unmodified lines below" } });
 
-// The page's own surface behind the code. A removed or added line gets a light tint (about a
-// tenth of red or green); the strong color is kept for its number and its − or + mark.
+// The page's own surface behind the code. A removed or added line gets a faint tint (about 6% of
+// red or green), so a deleted file never reads as a red wall; the strong color is kept for its
+// number and its − or + mark.
 const LINE_TINT_CSS = `
 :host {
     --diffs-light-bg: var(--raised);
@@ -26,8 +27,8 @@ const LINE_TINT_CSS = `
 }
 [data-line][data-line-type^="change-"],
 [data-no-newline][data-line-type^="change-"] {
-    --mix-light: 92%;
-    --mix-dark: 89%;
+    --mix-light: 95%;
+    --mix-dark: 94%;
 }
 [data-column-number][data-line-type^="change-"] {
     --mix-light: 76%;
@@ -214,21 +215,18 @@ export interface DiffLinks {
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|flake\.lock|mix\.lock|pubspec\.lock|Podfile\.lock)$/;
-/** Up to this many files, lockfiles and binaries open too. */
-const FEW_FILES = 3;
 const BIG_FILE_LINES = 150;
-/** A whole-file deletion longer than this waits behind its "Show" row. */
-const OPEN_DELETION_LINES = 50;
+/** A deleted text file up to this long stays open: it is often why the diff was opened. */
+const OPEN_DELETION_LINES = 500;
 
 /**
- * The only file in a diff is open. Otherwise a whole-file deletion over about 50 lines, any other
- * file over about 150 changed lines, and in a bigger diff lockfiles and binaries start closed.
+ * The same rule on commit and compare pages: lockfiles and binaries start closed behind their
+ * "Show" row, as does a deleted file over 500 lines or any other file over 150 changed lines.
  */
-function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }, fileCount: number) {
-    if (fileCount === 1) return false;
+function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }) {
+    if (LOCKFILE.test(file.name) || isBinary(file)) return true;
     if (file.type === "deleted") return lines.removed > OPEN_DELETION_LINES;
-    if (lines.added + lines.removed > BIG_FILE_LINES) return true;
-    return fileCount > FEW_FILES && (LOCKFILE.test(file.name) || isBinary(file));
+    return lines.added + lines.removed > BIG_FILE_LINES;
 }
 
 /** `#diff-file-3`, or a line in it: `#diff-file-3-R121` on the new side, `-L40-L45` on the old. */
@@ -286,7 +284,7 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
     );
     const counts = useMemo(() => files.map(countLines), [files]);
     const totals = counts.reduce((sum, lines) => ({ added: sum.added + lines.added, removed: sum.removed + lines.removed }), { added: 0, removed: 0 });
-    const [open, setOpen] = useState<Set<number>>(() => new Set(files.flatMap((file, index) => (startsClosed(file, counts[index] ?? { added: 0, removed: 0 }, files.length) ? [] : [index]))));
+    const [open, setOpen] = useState<Set<number>>(() => new Set(files.flatMap((file, index) => (startsClosed(file, counts[index] ?? { added: 0, removed: 0 }) ? [] : [index]))));
     const [anchor, setAnchor] = useState<DiffAnchor | null>(() => parseAnchor(window.location.hash));
 
     // A jump link, or a URL that arrives with `#diff-file-7` or `#diff-file-7-R12`, opens that file

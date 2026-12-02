@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Kind } from "../api/types";
 import { copyText } from "../lib/clipboard";
-import { formatFull, formatStamp, formatWhen } from "../lib/format";
+import { formatFull, formatWhen, formatWhenApart } from "../lib/format";
 import { Link, navigate } from "../lib/router";
 import type { Tone } from "../lib/status";
 import { toast } from "../lib/toast";
@@ -26,6 +26,24 @@ export function Skeleton({ width = "100%", height = 12, className }: { width?: s
 }
 
 const WIDTHS = ["42%", "31%", "56%", "38%", "47%", "27%", "51%"];
+const CODE_WIDTHS = ["34%", "58%", "46%", null, "28%", "64%", "52%", "40%", null, "22%", "61%", "48%", "36%", null, "55%", "30%"];
+
+/** Placeholder lines shaped like code: a line-number gutter and uneven bars at the code's 20 px line height. */
+export function CodeSkeleton({ lines = 16 }: { lines?: number }) {
+    return (
+        <div className="code-skeleton" aria-hidden="true">
+            {Array.from({ length: lines }, (_, index) => {
+                const width = CODE_WIDTHS[index % CODE_WIDTHS.length];
+                return (
+                    <div className="code-skeleton-line" key={index}>
+                        <span className="code-skeleton-number">{index + 1}</span>
+                        {width ? <Skeleton width={width} height={10} /> : null}
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
 
 /** Placeholder rows shaped like a list's: a name and some meta at the right. */
 export function SkeletonList({ rows = 5, meta = true }: { rows?: number; meta?: boolean }) {
@@ -132,28 +150,28 @@ export function KindIcon({ kind, size = 16 }: { kind: Kind; size?: number }) {
 }
 
 /**
- * Labels for a list of moments, such as snapshots or revisions. Relative ("16 h ago") while every
- * label differs; when two would read the same, every one is the absolute time ("Dec 2, 01:42", with
- * seconds when only they tell two apart), and the relative time moves to the tooltip.
+ * Labels for a list of moments, such as snapshots, revisions or alerts, in the one format while
+ * every label differs. When two would read the same, every one adds the clock time ("17 h ago ·
+ * 17:42"), with seconds when the minute matches too.
  */
 export function useTimeLabels(times: string[]) {
     const now = useNow();
     const distinct = (labels: string[]) => new Set(labels).size === labels.length;
-    const absolute = !distinct(times.map((at) => formatWhen(at, now)));
-    const seconds = absolute && !distinct(times.map((at) => formatStamp(at, now))) && distinct(times.map((at) => formatStamp(at, now, true)));
+    const plain = distinct(times.map((at) => formatWhen(at, now)));
+    const seconds = !plain && !distinct(times.map((at) => formatWhenApart(at, now, "minute"))) && distinct(times.map((at) => formatWhenApart(at, now, "second")));
     return {
-        label: (at: string) => (absolute ? formatStamp(at, now, seconds) : formatWhen(at, now)),
-        tooltip: (at: string) => (absolute ? formatWhen(at, now) : formatFull(at)),
+        label: (at: string) => (plain ? formatWhen(at, now) : formatWhenApart(at, now, seconds ? "second" : "minute")),
+        tooltip: (at: string) => formatFull(at),
     };
 }
 
-/** A time in the one format ("3 min ago", or the date past a day), with the full timestamp on hover; `stamp` always shows the date. */
-export function When({ at, prefix, stamp = false }: { at: string; prefix?: string; stamp?: boolean }) {
+/** A time in the one format ("3 min ago", "3 d ago", or the date past a week), with the full timestamp on hover. */
+export function When({ at, prefix }: { at: string; prefix?: string }) {
     const now = useNow();
     return (
         <time dateTime={at} title={formatFull(at)}>
             {prefix}
-            {stamp ? formatStamp(at, now) : formatWhen(at, now)}
+            {formatWhen(at, now)}
         </time>
     );
 }
@@ -179,13 +197,13 @@ export function LinkedText({ text }: { text: string }) {
 }
 
 /** An on/off switch with its label, in place of a native checkbox the theme can't style. */
-export function Switch({ checked, onChange, label, form, ariaLabel }: { checked: boolean; onChange: (checked: boolean) => void; label: string; form?: string; ariaLabel?: string }) {
+export function Switch({ checked, onChange, label, form, ariaLabel }: { checked: boolean; onChange: (checked: boolean) => void; label?: string; form?: string; ariaLabel?: string }) {
     return (
         <button type="button" role="switch" aria-checked={checked} aria-label={ariaLabel} className="switch" form={form} onClick={() => onChange(!checked)}>
             <span className="switch-track" aria-hidden="true">
                 <span className="switch-thumb" />
             </span>
-            <span className="switch-label">{label}</span>
+            {label ? <span className="switch-label">{label}</span> : null}
         </button>
     );
 }

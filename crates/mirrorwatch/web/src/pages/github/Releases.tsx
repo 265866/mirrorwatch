@@ -2,25 +2,38 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { blobUrl, releaseArchiveUrl } from "../../api/client";
 import type { Release } from "../../api/types";
 import { DownloadRow } from "../../components/DownloadRow";
+import { InlineText, setOpenPanel, useEscapeToClose } from "../../components/InlineViewer";
 import { Markdown } from "../../components/Markdown";
 import { IconDownload } from "../../components/icons";
 import { Badge, Empty } from "../../components/ui";
 import { formatFull, formatWhen } from "../../lib/format";
-import { Link } from "../../lib/router";
+import { Link, useLocation } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
-/** Release files shown as text in the browser rather than downloaded: checksums, notes, signatures. */
+/** Release files that open in the inline viewer rather than download: checksums, notes, signatures. */
 const TEXT_ASSET = /(\.(txt|md|json|ya?ml|toml|asc|sig|sha(1|256|512)|sum|csv)$)|SUMS/i;
-const TEXT_OPEN_MAX = 2_000_000;
+const TEXT_OPEN_MAX = 1_000_000;
+
+/** The open release file is in the URL, `?asset=<id>`, so Back closes it, as on a model. */
+function setOpenAsset(id: number | null) {
+    setOpenPanel("asset", { asset: id === null ? null : String(id) });
+}
+
+function closeAsset() {
+    setOpenAsset(null);
+}
 
 export function ReleasesTab({ item }: { item: GithubDetail }) {
+    const { params } = useLocation();
+    const openAsset = Number(params.get("asset") ?? NaN);
+    useEscapeToClose(!Number.isNaN(openAsset), closeAsset);
     if (item.releases.length === 0) return <Empty>{item.releases_kept ? "No releases" : "Releases are off for this repository"}</Empty>;
     return (
         <div className="releases">
             {item.releases.map((release, index) => (
-                <ReleaseCard key={release.id} name={item.name} release={release} latest={index === 0 && !release.prerelease && !release.draft} />
+                <ReleaseCard key={release.id} name={item.name} release={release} latest={index === 0 && !release.prerelease && !release.draft} openAsset={openAsset} />
             ))}
         </div>
     );
@@ -33,7 +46,7 @@ function extraName(release: Release) {
     return name;
 }
 
-function ReleaseCard({ name: repo, release, latest }: { name: string; release: Release; latest: boolean }) {
+function ReleaseCard({ name: repo, release, latest, openAsset }: { name: string; release: Release; latest: boolean; openAsset: number }) {
     const now = useNow();
     const name = extraName(release);
     const codeHref = `${itemHref("github", repo)}?ref=${encodeURIComponent(`refs/tags/${release.tag_name}`)}`;
@@ -68,15 +81,20 @@ function ReleaseCard({ name: repo, release, latest }: { name: string; release: R
                 <p className="empty">No files</p>
             ) : (
                 <div className="download-list">
-                    {release.assets.map((asset) => (
-                        <DownloadRow
-                            key={asset.id}
-                            name={asset.name}
-                            file={asset}
-                            href={blobUrl(asset.sha256, asset.name)}
-                            open={TEXT_ASSET.test(asset.name) && asset.size <= TEXT_OPEN_MAX ? { href: blobUrl(asset.sha256, asset.name, true) } : undefined}
-                        />
-                    ))}
+                    {release.assets.map((asset) => {
+                        const showing = asset.id === openAsset;
+                        return (
+                            <DownloadRow
+                                key={asset.id}
+                                name={asset.name}
+                                file={asset}
+                                href={blobUrl(asset.sha256, asset.name)}
+                                open={TEXT_ASSET.test(asset.name) && asset.size <= TEXT_OPEN_MAX ? { onClick: () => setOpenAsset(showing ? null : asset.id), pressed: showing } : undefined}
+                            >
+                                {showing ? <InlineText name={asset.name} file={asset} onClose={closeAsset} /> : null}
+                            </DownloadRow>
+                        );
+                    })}
                 </div>
             )}
         </article>

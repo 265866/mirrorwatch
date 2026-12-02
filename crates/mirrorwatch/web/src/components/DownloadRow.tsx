@@ -64,8 +64,8 @@ export function FileRow({
 }
 
 /**
- * A stored release or model file. Its name opens it (`open`: a viewer, or the text in a new tab)
- * or, for a binary file, downloads it; the download icon always downloads. Size and the icon sit in
+ * A stored release or model file. Its name opens it in the inline viewer (`open`) or, for a
+ * binary file, downloads it; the download icon always downloads. Size and the icon sit in
  * fixed columns, so they line up from row to row. `tag` follows the name, such as "changed".
  */
 export function DownloadRow({
@@ -79,7 +79,7 @@ export function DownloadRow({
     name: string;
     file: StoredFile;
     href: string;
-    open?: { onClick: () => void; pressed: boolean } | { href: string };
+    open?: { onClick: () => void; pressed: boolean };
     tag?: ReactNode;
     children?: ReactNode;
 }) {
@@ -91,10 +91,6 @@ export function DownloadRow({
             <a className="file-name row-link" href={href} download={download} title={`Download ${download}\n${title}`}>
                 {name}
             </a>
-        ) : "href" in open ? (
-            <a className="file-name row-link" href={open.href} target="_blank" rel="noreferrer noopener" title={`Open ${download} as text\n${title}`}>
-                {name}
-            </a>
         ) : (
             <button type="button" className="file-name row-link" onClick={open.onClick} aria-expanded={open.pressed} title={`View ${download}\n${title}`}>
                 {name}
@@ -102,7 +98,7 @@ export function DownloadRow({
         );
     return (
         <div className="file-item">
-            <div className={open && "pressed" in open && open.pressed ? "file-row download-row active" : "file-row download-row"}>
+            <div className={open?.pressed ? "file-row download-row active" : "file-row download-row"}>
                 <span className="file-icon">{fileIcon(name)}</span>
                 <span className="file-name-cell">
                     {nameLink}

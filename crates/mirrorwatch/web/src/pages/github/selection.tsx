@@ -85,7 +85,9 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
             {shown.map((change) => (
                 <ChangeBadge key={change.ref} change={change} withRef />
             ))}
-            {sorted.length > shown.length ? <Badge>+{sorted.length - shown.length}</Badge> : null}
+            {sorted.length > shown.length ? (
+                <Badge title={sorted.slice(shown.length).map((change) => `${refName(change.ref)} ${changeVerb(change)}`).join("\n")}>{`+${plural(sorted.length - shown.length, "change")}`}</Badge>
+            ) : null}
         </>
     );
 }

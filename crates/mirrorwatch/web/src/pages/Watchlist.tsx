@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
 import { api, get, lookupUrl } from "../api/client";
 import type { ItemSummary, Kind, Lookup, Watchlist, WatchlistEntry } from "../api/types";
-import { IconCheck, IconPlus, IconTrash } from "../components/icons";
+import { IconCheck, IconPencil, IconPlus, IconTrash } from "../components/icons";
 import { Page } from "../components/Shell";
 import { Empty, ErrorState, KindIcon, Pill, Segmented, SkeletonList, Spinner, StatusIcon, Switch } from "../components/ui";
 import { refreshOverview, useOverview } from "../lib/overviewStore";
@@ -127,7 +127,7 @@ function flashRow(key: string) {
  * One input. The kind comes from a pasted URL, else from where the name exists, preselected in one
  * kind control that can still be changed. While the lookup runs the button waits; Enter pressed
  * meanwhile adds once the lookup answers, with the kind it found. A name found nowhere takes a
- * second click; a name already watched links to its item.
+ * second click; a name already watched collapses to one line that links to its item.
  */
 function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key: string) => void }) {
     const { params } = useLocation();
@@ -152,8 +152,7 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
     const problem = !input.trim() ? "Enter owner/name or a URL" : !valid ? "Use owner/name, or paste a GitHub or Hugging Face URL" : null;
     const open = input.trim() !== "";
     const missing = verdict?.missing === true;
-    const noun = `${KIND_LABEL[kind]} ${kind === "github" ? "repository" : "model"}`;
-    const label = looking ? "Looking up…" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${noun}`;
+    const label = !valid ? "Add" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${parsed.name}`;
 
     const add = async () => {
         const entry: WatchlistEntry = { kind, name: parsed.name, note: note.trim() || null, releases: kind === "github" && releases };
@@ -204,15 +203,10 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
         if (existing) flashRow(entryKey(existing));
     }, [existing]);
 
-    const shownProblem = attempted ? problem : null;
-    const status = existing ? (
-        <>
-            <StatusIcon tone="neutral" size={14} />
-            Already watched:{" "}
-            <Link className="link" href={itemHref(existing.kind, existing.name)}>
-                open {existing.name} →
-            </Link>
-        </>
+    // One status line, inline in the options row: an error, the lookup running, or what it found.
+    const error = (attempted ? problem : null) ?? action.error;
+    const status = error ? (
+        <span className="form-error">{error}</span>
     ) : !valid ? null : looking ? (
         <>
             <Spinner size={12} />
@@ -230,9 +224,9 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                 <IconPlus size={16} className="icon faint" />
                 <input
                     ref={field}
-                    className={shownProblem ? "add-input invalid" : "add-input"}
+                    className={error ? "add-input invalid" : "add-input"}
                     value={input}
-                    // Enter is handled here: the browser's own submit skips a disabled button (while looking up) or a link (already watched).
+                    // Enter is handled here: the browser's own submit skips a disabled button (while looking up) or a missing one (already watched).
                     onKeyDown={(event) => {
                         if (event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
                     }}
@@ -249,23 +243,32 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                     spellCheck={false}
                     autoCapitalize="off"
                     autoComplete="off"
-                    aria-invalid={shownProblem ? true : undefined}
-                    aria-describedby="add-problem add-lookup"
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby="add-lookup"
                 />
-                {open ? (
-                    existing ? (
-                        <Link className="btn add-button" href={itemHref(existing.kind, existing.name)}>
-                            Open {existing.name}
+                {existing ? (
+                    <span id="add-lookup" className="add-exists" aria-live="polite">
+                        <span className="mono">{existing.name}</span> is already watched ·{" "}
+                        <Link className="link" href={itemHref(existing.kind, existing.name)}>
+                            Open →
                         </Link>
-                    ) : (
-                        <button type="submit" className={missing || looking ? "btn add-button" : "btn primary add-button"} disabled={action.busy || looking} aria-busy={looking || action.busy || undefined}>
-                            {action.busy || queued ? <Spinner /> : null}
+                    </span>
+                ) : open ? (
+                    <>
+                        {/* A pasted URL shows the name it resolves to. */}
+                        {parsed.kind && valid ? (
+                            <span className="badge add-parsed mono" title={`Adds ${KIND_LABEL[parsed.kind]} ${parsed.name}`}>
+                                {parsed.name}
+                            </span>
+                        ) : null}
+                        <button type="submit" className={missing || looking || !valid ? "btn add-button" : "btn primary add-button"} disabled={action.busy || looking} aria-busy={action.busy || undefined}>
+                            {action.busy ? <Spinner /> : null}
                             {label}
                         </button>
-                    )
+                    </>
                 ) : null}
             </div>
-            {open ? (
+            {open && !existing ? (
                 <div className="add-options">
                     <Segmented
                         label="Kind"
@@ -279,17 +282,13 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                             setArmed(false);
                         }}
                     />
-                    <span id="add-lookup" className={existing ? "add-lookup" : verdict ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
-                        {status}
-                    </span>
                     <input className="input add-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note (optional)" aria-label="Note" />
                     {kind === "github" ? <Switch checked={releases} onChange={setReleases} label="Keep releases" /> : null}
+                    <span id="add-lookup" className={verdict && !error ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
+                        {status}
+                    </span>
                 </div>
             ) : null}
-            {/* The line is always there, so an error appearing doesn't push the table down. */}
-            <p id="add-problem" className="form-error add-error" aria-live="polite">
-                {shownProblem ?? action.error ?? ""}
-            </p>
         </form>
     );
 }
@@ -490,14 +489,14 @@ function EntryRow({
                 ) : (
                     // The note itself is what you click (or focus and press Enter) to edit it.
                     <button ref={editButton} type="button" className="entry-note-edit" onClick={edit} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
-                        {entry.note ? <span className="entry-note">{entry.note}</span> : <span className="entry-note-empty">Add a note</span>}
+                        {entry.note ? <span className="entry-note">{entry.note}</span> : <IconPencil size={13} className="icon entry-note-pencil" />}
                     </button>
                 )}
             </span>
             <span className="entry-releases" title={github ? undefined : "Models have no releases"}>
                 {github ? (
                     <>
-                        <Switch checked={releases} onChange={toggleReleases} label={releases ? "kept" : "off"} ariaLabel={`Keep releases for ${entry.name}`} />
+                        <Switch checked={releases} onChange={toggleReleases} ariaLabel={`Keep releases for ${entry.name}`} />
                         {savedReleases ? (
                             <span className="saved-inline" role="status">
                                 <IconCheck size={12} />
@@ -505,7 +504,9 @@ function EntryRow({
                             </span>
                         ) : null}
                     </>
-                ) : null}
+                ) : (
+                    <span className="faint">—</span>
+                )}
             </span>
             <span className="entry-actions">
                 <button type="button" className="btn icon sm ghost" onClick={onRemove} aria-label={`Stop watching ${entry.name}`} title="Stop watching; the copies stay">

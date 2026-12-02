@@ -87,8 +87,7 @@ export function SettingsPage() {
                 <div className="card settings-rows">
                     <div className="setting-row">
                         <div className="setting-text">
-                            <span className="setting-label">Theme</span>
-                            <span className="setting-help">System follows your device.</span>
+                            <span className="setting-label" title="System follows your device.">Theme</span>
                         </div>
                         <ThemeSwitch />
                     </div>
@@ -151,13 +150,20 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
                 return (
                     <div className="setting-row" key={field.key}>
                         <div className="setting-text">
-                            <label className="setting-label" htmlFor={id}>
+                            {/* The help is a tooltip on the label; only an error takes a line. */}
+                            <label className="setting-label" htmlFor={id} title={field.help}>
                                 {field.label}
                             </label>
-                            <span className={error ? "setting-help setting-error" : "setting-help"} id={`${id}-help`}>
-                                {error ? <IconCircleAlert size={13} /> : null}
-                                {error ?? field.help}
-                            </span>
+                            {error ? (
+                                <span className="setting-help setting-error" id={`${id}-help`}>
+                                    <IconCircleAlert size={13} />
+                                    {error}
+                                </span>
+                            ) : (
+                                <span className="visually-hidden" id={`${id}-help`}>
+                                    {field.help}
+                                </span>
+                            )}
                         </div>
                         <span className="setting-control">
                             <span className="setting-state" aria-live="polite">

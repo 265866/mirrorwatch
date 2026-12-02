@@ -28,9 +28,9 @@ export function stateSentence(item: Pick<ItemSummary, "name" | "availability" | 
 
 /**
  * A takedown's "Reason: dmca. Notice: https://…/2026-12-01-streamgrab.md" as "DMCA · 2026-12-01-streamgrab.md ↗",
- * keeping the part of the link that tells notices apart. Any other text shows as is, with its links.
+ * keeping the part of the link that tells notices apart; with `notice` false, only "DMCA". Any other text shows as is, with its links.
  */
-export function ReasonText({ text }: { text: string }) {
+export function ReasonText({ text, notice: showNotice = true }: { text: string; notice?: boolean }) {
     const match = TAKEDOWN.exec(text.trim());
     if (!match?.[1]) return <LinkedText text={text} />;
     const reason = match[1].trim();
@@ -40,7 +40,7 @@ export function ReasonText({ text }: { text: string }) {
     return (
         <>
             <span className="reason-label">{label}</span>
-            {notice ? (
+            {notice && showNotice ? (
                 <>
                     {" · "}
                     <a className="link notice-link" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>

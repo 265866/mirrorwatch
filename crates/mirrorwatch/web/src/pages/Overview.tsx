@@ -137,15 +137,14 @@ function RunNowButton({ running, compact }: { running: boolean; compact?: boolea
     return (
         <button
             type="button"
-            className={compact ? "btn icon ghost phone-only strip-run" : "btn primary headline-action desktop-only"}
+            className={compact ? "btn sm phone-only strip-run" : "btn primary headline-action desktop-only"}
             onClick={() => void runPassNow()}
             disabled={running}
             aria-busy={running || undefined}
-            aria-label={running ? "Running…" : "Run pass"}
             title={running ? "A pass is running" : "Check every item now"}
         >
-            {running ? <Spinner /> : <IconPlay size={compact ? 15 : 12} />}
-            {compact ? null : running ? "Running…" : "Run pass"}
+            {running ? <Spinner /> : <IconPlay size={12} />}
+            {running ? "Running…" : "Run pass"}
         </button>
     );
 }
@@ -240,9 +239,9 @@ function ItemsList({ items, statusFilter, onClearStatus }: { items: ItemSummary[
     const watched = sorted.filter((item) => item.watched);
     const unwatched = sorted.filter((item) => !item.watched);
     return (
-        <section className="list items-list" aria-label="Items">
-            <div className="list-head">
-                <span className="filter-field">
+        <>
+            <div className="list-toolbar">
+                <label className="filter-field">
                     <IconSearch size={13} className="icon faint" />
                     <input
                         className="filter-input"
@@ -262,38 +261,43 @@ function ItemsList({ items, statusFilter, onClearStatus }: { items: ItemSummary[
                         title="Filter items; Enter opens the first match"
                     />
                     {filter ? null : <kbd className="hide-phone">/</kbd>}
-                </span>
-                <span aria-hidden="true">Status</span>
-                <span className="hide-phone" aria-hidden="true">
-                    Reason
-                </span>
-                <span className="hide-phone" aria-hidden="true">
-                    Last copy
-                </span>
-                <span className="num hide-phone" aria-hidden="true" title="Git copy plus kept files, on disk">
-                    Size
-                </span>
+                </label>
             </div>
-            {watched.map((item) => (
-                <ItemRow key={item.key} item={item} />
-            ))}
-            {sorted.length === 0 ? <p className="empty">{needle ? `No item matches “${filter}”` : "No item"}</p> : null}
-            {statusFilter ? (
-                <button type="button" className="list-group-toggle" onClick={onClearStatus}>
-                    Showing {FILTER_LABEL[statusFilter].label} only · show all {items.filter((item) => item.watched).length}
-                </button>
-            ) : null}
-            {unwatched.length > 0 ? (
-                <>
-                    <button type="button" className="list-group-toggle" aria-expanded={showUnwatched || needle !== ""} onClick={() => setShowUnwatched(!showUnwatched)}>
-                        <IconChevronRight size={14} className={showUnwatched || needle ? "icon chevron open" : "icon chevron"} />
-                        Not watched
-                        <span className="count">{unwatched.length}</span>
+            <section className="list items-list" aria-label="Items">
+                <div className="list-head">
+                    <span aria-hidden="true">Item</span>
+                    <span aria-hidden="true">Status</span>
+                    <span className="hide-phone" aria-hidden="true">
+                        Reason
+                    </span>
+                    <span className="hide-phone" aria-hidden="true">
+                        Last copy
+                    </span>
+                    <span className="num cell-size hide-phone" aria-hidden="true" title="Git copy plus kept files, on disk">
+                        Size
+                    </span>
+                </div>
+                {watched.map((item) => (
+                    <ItemRow key={item.key} item={item} />
+                ))}
+                {sorted.length === 0 ? <p className="empty">{needle ? `No item matches “${filter}”` : "No item"}</p> : null}
+                {statusFilter ? (
+                    <button type="button" className="list-group-toggle" onClick={onClearStatus}>
+                        Showing {FILTER_LABEL[statusFilter].label} only · show all {items.filter((item) => item.watched).length}
                     </button>
-                    {showUnwatched || needle ? unwatched.map((item) => <ItemRow key={item.key} item={item} />) : null}
-                </>
-            ) : null}
-        </section>
+                ) : null}
+                {unwatched.length > 0 ? (
+                    <>
+                        <button type="button" className="list-group-toggle" aria-expanded={showUnwatched || needle !== ""} onClick={() => setShowUnwatched(!showUnwatched)}>
+                            <IconChevronRight size={14} className={showUnwatched || needle ? "icon chevron open" : "icon chevron"} />
+                            Not watched
+                            <span className="count">{unwatched.length}</span>
+                        </button>
+                        {showUnwatched || needle ? unwatched.map((item) => <ItemRow key={item.key} item={item} />) : null}
+                    </>
+                ) : null}
+            </section>
+        </>
     );
 }
 
@@ -305,13 +309,13 @@ function reasonText(item: ItemSummary): ReactNode {
     return failing ? `${failureRun(item.consecutive_failures)} · ${sentence}` : <ReasonText text={sentence} />;
 }
 
-function RewriteChip({ item }: { item: ItemSummary }) {
+function RewriteChip({ item, className }: { item: ItemSummary; className: string }) {
     const now = useNow();
     const rewrite = item.rewritten;
     if (!rewrite) return null;
     return (
         <Link
-            className="chip-link event"
+            className={`chip-link event ${className}`}
             href={withQuery(`${itemHref(item.kind, item.name)}/compare`, { ref: rewrite.ref, from: rewrite.from, to: rewrite.to })}
             title={`${refName(rewrite.ref)} ${refKind(rewrite.ref) === "tag" ? "moved" : "force-pushed"} · ${formatFull(rewrite.at)} · open the compare`}
         >
@@ -338,6 +342,8 @@ function ItemRow({ item }: { item: ItemSummary }) {
                         {item.name}
                     </Link>
                     {item.note ? <span className="item-note">{item.note}</span> : null}
+                    {/* Below 1000 px the chip moves under the name, where it has room. */}
+                    <RewriteChip item={item} className="chip-under" />
                 </span>
             </span>
             <span className="cell-status">
@@ -349,7 +355,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
                         {reason}
                     </span>
                 ) : null}
-                <RewriteChip item={item} />
+                <RewriteChip item={item} className="chip-beside" />
             </span>
             <span className="cell-copy muted" title={item.last_success_at ? formatFull(item.last_success_at) : undefined}>
                 {copied ?? "never"}

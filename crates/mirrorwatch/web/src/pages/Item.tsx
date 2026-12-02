@@ -5,13 +5,13 @@ import { IconBranch, IconDownload, IconExternal, IconPlus, IconRotate } from "..
 import { ItemFacts } from "../components/ItemFacts";
 import { ReasonText, stateSentence } from "../components/StateReason";
 import { Page } from "../components/Shell";
-import { Badge, Empty, ErrorState, KindIcon, Menu, type MenuItem, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, Tabs, When } from "../components/ui";
+import { Badge, CodeSkeleton, Empty, ErrorState, KindIcon, Menu, type MenuItem, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, Tabs, When } from "../components/ui";
 import { refKind, refName, shortOid } from "../lib/format";
 import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { usePageMenuItems } from "../lib/pageMenu";
 import { Link, useLocation, withQuery } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
-import { toast } from "../lib/toast";
+import { clearToastsAbout, toast } from "../lib/toast";
 import { prefetch, useAction, useApi } from "../lib/useApi";
 import { CodeTab } from "./github/Code";
 import { CommitsTab } from "./github/Commits";
@@ -51,6 +51,8 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
     useEffect(() => {
         if (hasCopy) prefetch(repoApi(name).refs());
     }, [hasCopy, name]);
+    // A toast about this item, such as a pass that names it, is done once the item is open.
+    useEffect(() => clearToastsAbout(`${kind}:${name}`), [kind, name]);
     const deep = deepView(kind, rest, params);
     const crumbs = deep ? [{ href: "/", label: "Overview" }, { href: itemHref(kind, name), label: name }] : [{ href: "/", label: "Overview" }];
     // A commit opened from a compare has a step back to that compare.
@@ -130,13 +132,13 @@ function useItemCheck(item: ItemSummary, onDone: () => void) {
                             ? `Back up${copied ? " · copied" : ""}`
                             : `Up${copied ? " · copied" : " · no change"}`
                         : status.label;
-                toast(message, { tone: status.tone, subject: subject() });
+                toast(message, { tone: status.tone, subject: subject(), about: `${item.kind}:${item.name}` });
                 onDone();
                 return;
             }
-            toast("Check still running", { tone: "neutral", subject: subject() });
+            toast("Check still running", { tone: "neutral", subject: subject(), about: `${item.kind}:${item.name}` });
         } catch (error) {
-            toast(`Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject() });
+            toast(`Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject(), about: `${item.kind}:${item.name}` });
         } finally {
             running.current = false;
             setChecking(false);
@@ -154,7 +156,7 @@ function useWatchAgain(item: ItemSummary, detail: ItemDetail | null, onDone: () 
             .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases }))
             .then((ok) => {
                 if (!ok) return;
-                toast("Watched again", { tone: "ok", subject: { label: item.name } });
+                toast("Watched again", { tone: "ok", subject: { label: item.name }, about: `${item.kind}:${item.name}` });
                 onDone();
             });
     return { busy: action.busy, error: action.error, run };
@@ -176,7 +178,7 @@ function GithubBody({ summary, item, rest }: { summary: ItemSummary; item: Githu
     const tab = rest[0] ?? "code";
     const { params } = useLocation();
     const noCopy = summary.versions === 0;
-    const noCopyTitle = "No copy of the code yet";
+    const noCopyTitle = "No copy yet";
     // Code, Commits and Compare keep the snapshot and ref on screen; from a commit, Commits goes back to its list, filter included.
     const state = { snapshot: params.get("snapshot"), ref: params.get("ref") };
     const codeHref = withQuery(base, state);
@@ -207,17 +209,17 @@ function GithubBody({ summary, item, rest }: { summary: ItemSummary; item: Githu
                 {item ? (
                     <GithubTab item={item} tab={tab} rest={rest} />
                 ) : noCopy && tab !== "releases" ? (
-                    <Empty>No copy of the code yet</Empty>
+                    <p className="notice-line">No copy yet</p>
                 ) : (
-                    <TabSkeleton tab={tab} />
+                    <TabSkeleton tab={tab} file={params.has("file")} />
                 )}
             </div>
         </>
     );
 }
 
-/** The shape of the tab while the item is read: pickers and a list, never an empty area. */
-function TabSkeleton({ tab }: { tab: string }) {
+/** The shape of the tab while the item is read: pickers, then a list or, for an open file, code. */
+function TabSkeleton({ tab, file = false }: { tab: string; file?: boolean }) {
     const pickers = tab === "code" || tab === "commits";
     return (
         <div className="tab-stack" aria-busy="true">
@@ -231,16 +233,27 @@ function TabSkeleton({ tab }: { tab: string }) {
                     </span>
                 </div>
             ) : null}
-            <div className="list">
-                <SkeletonList rows={8} />
-            </div>
+            {file ? (
+                <div className="code-card">
+                    <div className="file-bar">
+                        <div className="file-bar-row">
+                            <Skeleton width={140} />
+                        </div>
+                    </div>
+                    <CodeSkeleton />
+                </div>
+            ) : (
+                <div className="list">
+                    <SkeletonList rows={8} />
+                </div>
+            )}
         </div>
     );
 }
 
 function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest: string[] }) {
     const noCopy = item.snapshots.length === 0 && ["code", "commits", "commit", "compare", "snapshots"].includes(tab);
-    if (noCopy) return <Empty>No copy of the code yet</Empty>;
+    if (noCopy) return <p className="notice-line">No copy yet</p>;
     switch (tab) {
         case "code":
             return <CodeTab item={item} />;
@@ -284,11 +297,12 @@ function useItemActions(item: ItemSummary, detail: ItemDetail | null, onChanged:
 
 /**
  * One row on every view: kind, name, status (unless a strip below states it), note · last copy,
- * then the actions, with Check now always in the same place.
+ * then the actions, with Check now always in the same place. The note gives way first, then the
+ * name, which keeps at least a few characters.
  */
 function Header({ item, detail, deep, onChanged }: { item: ItemSummary; detail: ItemDetail | null; deep: boolean; onChanged: () => void }) {
     const status = itemStatus(item);
-    const { check, watch, hasCopy, bundle } = useItemActions(item, detail, onChanged);
+    const { check, watch, hasCopy, bundle, menu } = useItemActions(item, detail, onChanged);
     const strip = hasStatusLine(item);
     return (
         <>
@@ -322,6 +336,8 @@ function Header({ item, detail, deep, onChanged }: { item: ItemSummary; detail: 
                         {KIND_LABEL[item.kind]}
                     </a>
                 </div>
+                {/* Below about 1100 px the actions move into the same menu the phone uses. */}
+                <Menu label="Item actions" items={menu} className="item-menu" />
             </header>
             <ItemFacts item={item} className="phone-facts" />
             {watch.error ? <ErrorState message={watch.error} /> : null}
@@ -387,8 +403,18 @@ function StatusStrips({ item, rewrite }: { item: ItemSummary; rewrite: boolean }
                 <span className="banner-text" title={sentence ?? undefined}>
                     <strong>{itemStatus(item).label}</strong>
                     <span className="muted">
-                        {item.failing_since ? <When at={item.failing_since} prefix=" · since " stamp /> : null}
-                        {item.last_checked_at ? <When at={item.last_checked_at} prefix=" · last try " /> : null}
+                        {item.failing_since ? (
+                            <>
+                                {" · "}
+                                <When at={item.failing_since} prefix="started " />
+                            </>
+                        ) : null}
+                        {item.last_checked_at ? (
+                            <>
+                                {" · "}
+                                <When at={item.last_checked_at} prefix="last try " />
+                            </>
+                        ) : null}
                         {sentence ? ` · ${sentence}` : null}
                         {item.last_success_at ? null : " · never copied"}
                     </span>

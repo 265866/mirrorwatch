@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Alert } from "../api/types";
+import { IconExternal } from "../components/icons";
 import { Page } from "../components/Shell";
 import type { ItemSummary } from "../api/types";
 import { cleanError, ReasonText } from "../components/StateReason";
@@ -7,7 +8,7 @@ import { Empty, ErrorState, Meta, Pill, SkeletonList, useTimeLabels, When } from
 import { alertsSeenAt, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
 import { Link } from "../lib/router";
-import { failureRun, itemHref, KIND_LABEL, parseItemKey, type Tone } from "../lib/status";
+import { failureRun, itemHref, parseItemKey, type Tone } from "../lib/status";
 
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/;
 
@@ -46,7 +47,7 @@ function parseAlert(alert: Alert): Parsed {
         const reason = after(match);
         return { label: "Failing", failures, tone: "warning", reason: reason ? cleanError(reason, alert.item_key?.split(":")[1] ?? "") : "The check failed", lastCopy };
     }
-    match = /^(?:is )?back(?: up)?[.:]?\s*/i.exec(first);
+    match = /^(?:is (?:available|being kept) again|(?:is )?back(?: up)?)[.:]?\s*/i.exec(first);
     if (match) return { label: "Back up", failures: null, tone: "ok", reason: after(match), lastCopy };
     const lower = text.toLowerCase();
     return {
@@ -102,57 +103,66 @@ export function AlertsPage() {
 }
 
 /**
- * One alert: the item and what happened (the one status signal), why and since when, and when it
- * was raised. A failure shows the item's current run. An unread row has a small neutral dot and a semibold name.
+ * One alert as an event: what happened and when, then the item, the run at that moment, why, and
+ * since when. The whole row opens the item; a takedown links its notice. An unread row has a dot
+ * in the left gutter, a semibold name and a faint tint.
  */
 function AlertRow({ alert, unread, items, when, whenTitle }: { alert: Alert; unread: boolean; items: ItemSummary[]; when: string; whenTitle: string }) {
     const item = parseItemKey(alert.item_key);
     const parsed = parseAlert(alert);
     const current = item ? items.find((entry) => entry.kind === item.kind && entry.name === item.name) : undefined;
-    const run = parsed.failures !== null ? Math.max(parsed.failures, current?.consecutive_failures ?? 0) : null;
-    const raised = (
-        <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
-            {when}
-        </time>
-    );
+    const notice = noticeUrl(parsed.reason);
     // The alert's own "last successful copy", else the item's as it stands now.
     const lastCopy = parsed.lastCopy ?? (current ? (current.last_success_at ?? "never") : null);
     const since = lastCopy === "never" ? "never copied" : lastCopy ? <When at={lastCopy} prefix="since last copy " /> : null;
     return (
         <li className={unread ? "alert unread" : "alert"}>
+            {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
             <div className="alert-body">
                 <div className="alert-line">
-                    {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
-                    {item ? (
-                        <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>
-                            {item.name}
-                        </Link>
-                    ) : (
-                        <span className="alert-item">mirrorwatch</span>
-                    )}
                     <Pill tone={parsed.tone}>{parsed.label}</Pill>
-                    {run !== null ? <span className="alert-run">{failureRun(run)}</span> : null}
+                    <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
+                        {when}
+                    </time>
                     {unread ? <span className="visually-hidden">unread</span> : null}
                     {alert.delivered_at ? null : (
                         <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
                             not sent yet
                         </span>
                     )}
-                    <span className="hide-phone alert-when-wide">{raised}</span>
-                </div>
-                <Meta className="alert-reason">
-                    <span className="phone-inline">{raised}</span>
-                    {item ? <span className="faint hide-phone">{KIND_LABEL[item.kind]}</span> : null}
-                    {parsed.reason ? (
-                        <span className="alert-reason-text" title={parsed.reason}>
-                            <span className="clip">
-                                <ReasonText text={parsed.reason} />
-                            </span>
-                        </span>
+                    {notice ? (
+                        <a className="link alert-action" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
+                            Notice
+                            <IconExternal size={11} />
+                        </a>
                     ) : null}
-                    {since ? <span className="faint">{since}</span> : null}
-                </Meta>
+                </div>
+                <div className="alert-line">
+                    {item ? (
+                        <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>
+                            <span className="alert-item-name">{item.name}</span>
+                        </Link>
+                    ) : (
+                        <span className="alert-item">mirrorwatch</span>
+                    )}
+                    <Meta className="alert-reason">
+                        {parsed.failures !== null ? <span>{failureRun(parsed.failures)} then</span> : null}
+                        {parsed.reason ? (
+                            <span className="alert-reason-text" title={parsed.reason}>
+                                <span className="clip">
+                                    <ReasonText text={parsed.reason} notice={false} />
+                                </span>
+                            </span>
+                        ) : null}
+                        {since ? <span className="faint">{since}</span> : null}
+                    </Meta>
+                </div>
             </div>
         </li>
     );
+}
+
+/** A takedown's notice, from "Reason: dmca. Notice: https://…". */
+function noticeUrl(reason: string) {
+    return /Notice:\s*(https?:\/\/\S+?)\.?$/i.exec(reason.trim())?.[1] ?? null;
 }
