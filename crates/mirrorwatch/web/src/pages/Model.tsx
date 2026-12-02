@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
-import { blobUrl, getText } from "../api/client";
+import { blobUrl, getText, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
 import { FileView, TextDiff } from "../components/LazyDiff";
-import { IconChevronRight, IconDiff, IconFile } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, Meta, SkeletonList, Tabs, When } from "../components/ui";
-import { itemHref } from "../lib/status";
-import { baseName, formatBytes, plural } from "../lib/format";
+import { About } from "../components/ItemFacts";
+import { IconChevronRight, IconDiff, IconDownload, IconFile } from "../components/icons";
+import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList } from "../components/ui";
+import { baseName, formatBytes, formatFull, formatStamp, plural } from "../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../lib/router";
+import { useNow } from "../lib/useApi";
 import type { ModelDetail } from "./Item";
 
 const VIEWABLE_MAX = 1_000_000;
@@ -37,45 +38,70 @@ function setOpenFile(next: OpenFile | null) {
     navigate(hrefWithParams({ rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null }), { replace: true });
 }
 
-/** A model's revisions, newest first; each opens to its files. */
+/** A model's revisions, newest first; each opens to its files. Esc closes an open file. */
 export function ModelBody({ item }: { item: ModelDetail }) {
     const openFile = useOpenFile();
-    if (item.revisions.length === 0) return <Empty>No revision kept yet</Empty>;
+    useEffect(() => {
+        if (!openFile) return;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && isShortcut(event) && !document.querySelector("dialog[open]")) setOpenFile(null);
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [openFile]);
     return (
-        <>
-            <Tabs label="Model" tabs={[{ href: itemHref("huggingface", item.name), label: "Revisions", count: item.revisions.length, current: true }]} />
-            <section className="revisions tab-body" aria-label="Revisions">
-            {item.revisions.map((revision, index) => (
-                <Revision
-                    key={revision.revision}
-                    revision={revision}
-                    previous={item.revisions[index + 1] ?? null}
-                    current={index === 0}
-                    openFile={openFile?.rev === revision.revision ? openFile : null}
-                />
-            ))}
-        </section>
-        </>
+        <div className="tab-stack">
+            <About item={item} />
+            {item.revisions.length === 0 ? (
+                <Empty>No revision kept yet</Empty>
+            ) : (
+                <section className="revisions" aria-label="Revisions">
+                    {item.revisions.map((revision, index) => (
+                        <Revision
+                            key={revision.revision}
+                            name={item.name}
+                            revision={revision}
+                            previous={item.revisions[index + 1] ?? null}
+                            current={index === 0}
+                            openFile={openFile?.rev === revision.revision ? openFile : null}
+                        />
+                    ))}
+                </section>
+            )}
+        </div>
     );
 }
 
 function Revision({
+    name,
     revision,
     previous,
     current,
     openFile,
 }: {
+    name: string;
     revision: ModelRevision;
     previous: ModelRevision | null;
     current: boolean;
     openFile: OpenFile | null;
 }) {
+    const now = useNow();
     const [expanded, setExpanded] = useState(current || openFile !== null);
     const open = expanded || openFile !== null;
     const total = revision.files.reduce((sum, file) => sum + file.size, 0);
-    const changed = previous
-        ? revision.files.filter((file) => previous.files.find((old) => old.path === file.path)?.sha256 !== file.sha256)
-        : [];
+    const oldOf = (file: ModelFile) => previous?.files.find((old) => old.path === file.path) ?? null;
+    const changed = previous ? revision.files.filter((file) => oldOf(file)?.sha256 !== file.sha256) : [];
+    const canDiff = (file: ModelFile) => {
+        const old = oldOf(file);
+        return old !== null && old.sha256 !== file.sha256 && viewable(file) && viewable(old);
+    };
+    const openChange = (file: ModelFile) => {
+        setExpanded(true);
+        setOpenFile({ rev: revision.revision, path: file.path, diff: canDiff(file) });
+    };
+    // Every row has the same two slots, so Diff, View and the download line up down the list.
+    const anyDiff = revision.files.some(canDiff);
+    const anyView = revision.files.some(viewable);
     return (
         <article className={open ? "card revision open" : "card revision"}>
             <div className="revision-head">
@@ -95,19 +121,42 @@ function Revision({
                 {current ? <Badge>current</Badge> : null}
                 {revision.completed_at ? null : <Badge>incomplete</Badge>}
                 <Meta className="revision-meta">
-                    <span>{plural(revision.files.length, "file")}</span>
-                    <span>{formatBytes(total)} files total</span>
-                    {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
+                    <span>
+                        {plural(revision.files.length, "file")} · {formatBytes(total)}
+                    </span>
+                    {previous ? (
+                        changed.length === 0 ? (
+                            <span>no file changed</span>
+                        ) : (
+                            <span className="revision-changes">
+                                {changed.map((file, index) => (
+                                    <span key={file.path}>
+                                        {index > 0 ? ", " : null}
+                                        <button type="button" className="link-inline" onClick={() => openChange(file)} title={canDiff(file) ? "Diff with the previous revision" : "View the file"}>
+                                            {baseName(file.path)}
+                                        </button>
+                                    </span>
+                                ))}{" "}
+                                changed
+                            </span>
+                        )
+                    ) : (
+                        <span>first kept</span>
+                    )}
                 </Meta>
-                <span className="revision-when">
-                    <When at={revision.first_seen_at} prefix="first seen " />
-                </span>
+                <time className="revision-when" dateTime={revision.first_seen_at} title={`First seen ${formatFull(revision.first_seen_at)}`}>
+                    {formatStamp(revision.first_seen_at, now)}
+                </time>
+                <a className="btn sm revision-archive" href={revisionArchiveUrl(name, revision.revision)} download title={`Every kept file of ${revision.revision.slice(0, 7)}, at its path`}>
+                    <IconDownload size={14} />
+                    <span className="hide-phone">.tar</span>
+                </a>
             </div>
             {open ? (
                 <div className="download-list">
                     {revision.files.map((file) => {
-                        const old = previous?.files.find((candidate) => candidate.path === file.path) ?? null;
-                        const diffable = old !== null && old.sha256 !== file.sha256 && viewable(file) && viewable(old);
+                        const old = oldOf(file);
+                        const diffable = canDiff(file);
                         const isOpen = openFile?.path === file.path;
                         const showing = isOpen ? (openFile?.diff && diffable ? "diff" : "text") : null;
                         return (
@@ -118,31 +167,37 @@ function Revision({
                                 href={blobUrl(file.sha256, baseName(file.path))}
                                 actions={
                                     <>
-                                        {diffable ? (
-                                            <button
-                                                type="button"
-                                                className={showing === "diff" ? "btn sm ghost active" : "btn sm ghost"}
-                                                aria-label="Diff with the previous revision"
-                                                aria-pressed={showing === "diff"}
-                                                title="Diff with the previous revision"
-                                                onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
-                                            >
-                                                <IconDiff size={14} />
-                                                Diff
-                                            </button>
+                                        {anyDiff ? (
+                                            <span className="slot">
+                                                {diffable ? (
+                                                    <button
+                                                        type="button"
+                                                        className={showing === "diff" ? "btn sm ghost active" : "btn sm ghost"}
+                                                        aria-pressed={showing === "diff"}
+                                                        title="Diff with the previous revision"
+                                                        onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
+                                                    >
+                                                        <IconDiff size={14} />
+                                                        Diff
+                                                    </button>
+                                                ) : null}
+                                            </span>
                                         ) : null}
-                                        {viewable(file) ? (
-                                            <button
-                                                type="button"
-                                                className={showing === "text" ? "btn sm ghost active" : "btn sm ghost"}
-                                                aria-label="View the file"
-                                                aria-pressed={showing === "text"}
-                                                title="View the file"
-                                                onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}
-                                            >
-                                                <IconFile size={14} />
-                                                View
-                                            </button>
+                                        {anyView ? (
+                                            <span className="slot">
+                                                {viewable(file) ? (
+                                                    <button
+                                                        type="button"
+                                                        className={showing === "text" ? "btn sm ghost active" : "btn sm ghost"}
+                                                        aria-pressed={showing === "text"}
+                                                        title="View the file"
+                                                        onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}
+                                                    >
+                                                        <IconFile size={14} />
+                                                        View
+                                                    </button>
+                                                ) : null}
+                                            </span>
                                         ) : null}
                                     </>
                                 }

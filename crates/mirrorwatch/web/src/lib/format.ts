@@ -105,3 +105,16 @@ export function formatStamp(iso: string, now: number, withSeconds = false) {
     const text = (date.getFullYear() === new Date(now).getFullYear() ? stamp : stampYear).format(date);
     return withSeconds ? `${text}:${seconds.format(date).padStart(2, "0")}` : text;
 }
+
+const clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** A day, as a list's group heading: "Feb 14", with the year when it isn't this one. */
+export function formatDay(iso: string, now: number) {
+    const date = new Date(iso);
+    return (date.getFullYear() === new Date(now).getFullYear() ? monthDay : monthDayYear).format(date);
+}
+
+/** The time of day, under a day heading: "17:42". */
+export function formatClock(iso: string) {
+    return clock.format(new Date(iso));
+}

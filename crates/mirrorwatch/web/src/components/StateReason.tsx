@@ -4,11 +4,25 @@ import { LinkedText } from "./ui";
 
 const TAKEDOWN = /^Reason:\s*([^.]+?)\.?\s*(?:Notice:\s*(\S+?))?\.?\s*$/i;
 
+/**
+ * A check's error without what the row already says: "GitHub answered 502 Bad Gateway for
+ * bigcorp/sdk" on bigcorp/sdk's own row reads "502 Bad Gateway".
+ */
+export function cleanError(error: string, name: string) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const text = error
+        .replace(/^(?:GitHub|Hugging Face) answered\s+/i, "")
+        .replace(new RegExp(`\\s+(?:for|of|on)\\s+${escaped}\\b`, "gi"), "")
+        .replace(new RegExp(`^${escaped}:?\\s+`, "i"), "")
+        .trim();
+    return text || error;
+}
+
 /** The words for an item's state, the same on the Overview, the item banner and Alerts. */
-export function stateSentence(item: Pick<ItemSummary, "availability" | "availability_detail" | "consecutive_failures" | "last_error">) {
+export function stateSentence(item: Pick<ItemSummary, "name" | "availability" | "availability_detail" | "consecutive_failures" | "last_error">) {
     if (item.availability === "taken_down") return item.availability_detail ?? "Taken down upstream";
     if (item.availability === "gone") return item.availability_detail ?? "Deleted upstream";
-    if (item.consecutive_failures > 0) return item.last_error ?? "The last check failed";
+    if (item.consecutive_failures > 0) return item.last_error ? cleanError(item.last_error, item.name) : "The last check failed";
     return null;
 }
 

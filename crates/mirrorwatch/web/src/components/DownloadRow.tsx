@@ -3,7 +3,6 @@ import type { StoredFile } from "../api/types";
 import { formatBytes, formatSaving } from "../lib/format";
 import { Link } from "../lib/router";
 import { IconDownload, IconFile, IconFileArchive } from "./icons";
-import { CopyButton } from "./ui";
 
 const ARCHIVE = /\.(zip|tar|gz|tgz|xz|bz2|zst|7z|rar|deb|rpm|dmg|msi|exe|appimage|safetensors|bin|gguf|pt|onnx)$/i;
 
@@ -64,7 +63,10 @@ export function FileRow({
     );
 }
 
-/** A stored release or model file: the row downloads it, and shows its size and short sha256. */
+/**
+ * A stored release or model file. The whole row is one download; its sha256 is in the tooltip.
+ * `actions` sit in fixed slots before the size, so their icons line up from row to row.
+ */
 export function DownloadRow({
     name,
     file,
@@ -86,23 +88,13 @@ export function DownloadRow({
             name={name}
             href={href}
             download={download}
-            title={`Download ${download} · ${saving ?? "stored as is"}`}
-            details={
-                <span className="sha">
-                    <span className="hash" title={`sha256 ${file.sha256}`}>
-                        {file.sha256.slice(0, 8)}
-                    </span>
-                    <CopyButton value={file.sha256} label={`Copy sha256 of ${download}`} />
+            title={`Download ${download}\nsha256 ${file.sha256}\n${saving ?? "stored as is"}`}
+            details={actions}
+            size={
+                <span className="download-size">
+                    {formatBytes(file.size)}
+                    <IconDownload size={14} className="icon download-go" />
                 </span>
-            }
-            size={formatBytes(file.size)}
-            actions={
-                <>
-                    {actions}
-                    <span className="download-go" aria-hidden="true">
-                        <IconDownload size={15} />
-                    </span>
-                </>
             }
         >
             {children}

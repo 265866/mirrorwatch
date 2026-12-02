@@ -236,7 +236,29 @@ export function isShortcut(event: KeyboardEvent) {
 }
 
 /** Tabs that `[` and `]` step through. */
-export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
+/** True once `ref`'s element has scrolled up to the top of the window, where it sticks. */
+function useStuck(ref: { current: HTMLElement | null }) {
+    const [stuck, setStuck] = useState(false);
+    useEffect(() => {
+        const check = () => {
+            const element = ref.current;
+            setStuck(element !== null && window.scrollY > 0 && element.getBoundingClientRect().top <= 0.5);
+        };
+        check();
+        window.addEventListener("scroll", check, { passive: true });
+        window.addEventListener("resize", check);
+        return () => {
+            window.removeEventListener("scroll", check);
+            window.removeEventListener("resize", check);
+        };
+    }, [ref]);
+    return stuck;
+}
+
+/** Tabs as links. `lead` shows before them once they stick to the top, such as the item's name. */
+export function Tabs({ tabs, label, lead }: { tabs: TabSpec[]; label: string; lead?: ReactNode }) {
+    const nav = useRef<HTMLElement>(null);
+    const stuck = useStuck(nav);
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
             if (!isShortcut(event) || (event.key !== "[" && event.key !== "]")) return;
@@ -249,7 +271,12 @@ export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
         return () => window.removeEventListener("keydown", onKey);
     }, [tabs]);
     return (
-        <nav className="tabs" aria-label={label}>
+        <nav ref={nav} className={stuck && lead ? "tabs stuck" : "tabs"} aria-label={label}>
+            {lead ? (
+                <div className="tabs-lead" aria-hidden={!stuck}>
+                    {lead}
+                </div>
+            ) : null}
             <div className="tabs-inner">
                 {tabs.map((tab) =>
                     tab.disabled && !tab.current ? (
@@ -404,51 +431,5 @@ export function Menu({ label, items, className }: { label: string; items: MenuIt
                 </div>
             ) : null}
         </div>
-    );
-}
-
-/** A modal confirm on the native dialog, which traps focus and closes on Escape. */
-export function ConfirmDialog({
-    open,
-    title,
-    body,
-    confirmLabel,
-    busy,
-    error,
-    onConfirm,
-    onClose,
-}: {
-    open: boolean;
-    title: string;
-    body: ReactNode;
-    confirmLabel: string;
-    busy?: boolean;
-    error?: string | null;
-    onConfirm: () => void;
-    onClose: () => void;
-}) {
-    const ref = useRef<HTMLDialogElement>(null);
-    useEffect(() => {
-        const dialog = ref.current;
-        if (!dialog) return;
-        if (open && !dialog.open) dialog.showModal();
-        if (!open && dialog.open) dialog.close();
-    }, [open]);
-    const titleId = useId();
-    return (
-        <dialog ref={ref} className="dialog" aria-labelledby={titleId} onClose={onClose}>
-            <h2 id={titleId}>{title}</h2>
-            <p>{body}</p>
-            {error ? <p className="form-error">{error}</p> : null}
-            <div className="dialog-actions">
-                <button type="button" className="btn" onClick={onClose} autoFocus>
-                    Cancel
-                </button>
-                <button type="button" className="btn danger" onClick={onConfirm} disabled={busy}>
-                    {busy ? <Spinner /> : null}
-                    {confirmLabel}
-                </button>
-            </div>
-        </dialog>
     );
 }

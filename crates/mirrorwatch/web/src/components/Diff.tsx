@@ -1,4 +1,4 @@
-import { parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata } from "@pierre/diffs";
+import { hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "../lib/format";
@@ -13,6 +13,9 @@ export interface LineRange {
 }
 
 const THEMES = { dark: "pierre-dark", light: "pierre-light" } as const;
+
+// Shown only for the moment before a file's full text arrives and gives the exact count.
+i18n.set({ messages: { unknownUnmodifiedLines: "Unmodified lines below" } });
 
 function useCodeOptions() {
     const theme = useTheme();
@@ -143,18 +146,43 @@ export interface DiffLinks {
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|flake\.lock|mix\.lock|pubspec\.lock|Podfile\.lock)$/;
-/** Up to this many files, every diff opens; past it, the noisy ones start closed. */
+/** Up to this many files, lockfiles and binaries open too. */
 const FEW_FILES = 3;
 const BIG_FILE_LINES = 150;
-
-/** Starts closed in a diff of more than a few files: deletions, lockfiles, binaries and big changes. */
-/** What a deletion of up to this many lines keeps open: often the change the owner came to see. */
+/** A deletion up to this size stays open: in a force-push or takedown it is the change the owner came to see. */
 const OPEN_DELETION_LINES = 400;
 
+/** Deletions open (they come first); any other file over about 150 changed lines starts closed, as do lockfiles and binaries in a bigger diff. */
 function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }, fileCount: number) {
     if (file.type === "deleted") return lines.removed > OPEN_DELETION_LINES;
-    if (fileCount <= FEW_FILES) return false;
-    return LOCKFILE.test(file.name) || isBinary(file) || lines.added + lines.removed > BIG_FILE_LINES;
+    if (lines.added + lines.removed > BIG_FILE_LINES) return true;
+    return fileCount > FEW_FILES && (LOCKFILE.test(file.name) || isBinary(file));
+}
+
+/** `#diff-file-3`, or a line in it: `#diff-file-3-R121` on the new side, `-L40-L45` on the old. */
+const FILE_ANCHOR = /^#diff-file-(\d+)(?:-([LR])(\d+)(?:-[LR]?(\d+))?)?$/;
+
+interface DiffAnchor {
+    index: number;
+    lines: SelectedLineRange | null;
+}
+
+function parseAnchor(hash: string): DiffAnchor | null {
+    const match = FILE_ANCHOR.exec(hash);
+    if (!match?.[1]) return null;
+    const index = Number(match[1]);
+    if (!match[2] || !match[3]) return { index, lines: null };
+    const start = Number(match[3]);
+    const end = match[4] ? Number(match[4]) : start;
+    return { index, lines: { start: Math.min(start, end), end: Math.max(start, end), side: match[2] === "L" ? "deletions" : "additions" } };
+}
+
+function anchorHash(index: number, lines: SelectedLineRange | null) {
+    if (!lines) return `#${fileId(index)}`;
+    const side = lines.side === "deletions" ? "L" : "R";
+    const start = Math.min(lines.start, lines.end);
+    const end = Math.max(lines.start, lines.end);
+    return `#${fileId(index)}-${side}${start}${end !== start ? `-${side}${end}` : ""}`;
 }
 
 /** A path cut in its folder part, so the file name and its extension always show. */
@@ -162,13 +190,15 @@ export function PathName({ path }: { path: string }) {
     const cut = path.lastIndexOf("/");
     return (
         <span className="path-name" title={path}>
-            {cut >= 0 ? <span className="path-dir">{path.slice(0, cut + 1)}</span> : null}
+            {cut >= 0 ? (
+                <span className="path-dir">
+                    <bdi>{path.slice(0, cut + 1)}</bdi>
+                </span>
+            ) : null}
             <span className="path-base">{path.slice(cut + 1)}</span>
         </span>
     );
 }
-
-const FILE_ANCHOR = /^#diff-file-(\d+)$/;
 
 /** Every file of a unified diff with a list that jumps to each, Collapse all and Expand all. */
 export function PatchView({ patch, truncated, links }: { patch: string; truncated: boolean; links?: DiffLinks }) {
@@ -185,20 +215,42 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
     const counts = useMemo(() => files.map(countLines), [files]);
     const totals = counts.reduce((sum, lines) => ({ added: sum.added + lines.added, removed: sum.removed + lines.removed }), { added: 0, removed: 0 });
     const [open, setOpen] = useState<Set<number>>(() => new Set(files.flatMap((file, index) => (startsClosed(file, counts[index] ?? { added: 0, removed: 0 }, files.length) ? [] : [index]))));
+    const [anchor, setAnchor] = useState<DiffAnchor | null>(() => parseAnchor(window.location.hash));
 
-    // A jump link, or a URL that arrives with `#diff-file-7`, opens that file and scrolls to it once it renders.
+    // A jump link, or a URL that arrives with `#diff-file-7` or `#diff-file-7-R12`, opens that file
+    // and scrolls to it, or to the line, once it renders.
     useEffect(() => {
         const reveal = () => {
-            const match = FILE_ANCHOR.exec(window.location.hash);
-            if (!match) return;
-            const index = Number(match[1]);
-            setOpen((previous) => (previous.has(index) ? previous : new Set(previous).add(index)));
-            window.requestAnimationFrame(() => window.setTimeout(() => document.getElementById(fileId(index))?.scrollIntoView({ block: "start" }), 30));
+            const next = parseAnchor(window.location.hash);
+            setAnchor(next);
+            if (!next) return;
+            setOpen((previous) => (previous.has(next.index) ? previous : new Set(previous).add(next.index)));
+            let tries = 0;
+            const timer = window.setInterval(() => {
+                tries += 1;
+                const section = document.getElementById(fileId(next.index));
+                const row = next.lines ? section?.querySelector("diffs-container")?.shadowRoot?.querySelector(`[data-line="${next.lines.start}"]`) : null;
+                if (row instanceof HTMLElement) {
+                    window.scrollTo(0, Math.max(0, row.getBoundingClientRect().top + window.scrollY - 160));
+                    window.clearInterval(timer);
+                } else if (!next.lines && section) {
+                    section.scrollIntoView({ block: "start" });
+                    window.clearInterval(timer);
+                } else if (tries > 60) {
+                    section?.scrollIntoView({ block: "start" });
+                    window.clearInterval(timer);
+                }
+            }, 50);
         };
         reveal();
         window.addEventListener("hashchange", reveal);
         return () => window.removeEventListener("hashchange", reveal);
     }, [files]);
+    const selectLines = (index: number, lines: SelectedLineRange | null) => {
+        const next = lines ? { index, lines } : null;
+        setAnchor(next);
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + (next ? anchorHash(index, lines) : ""));
+    };
 
     if (files.length === 0) return <p className="empty card">No changes</p>;
     const plain = patch.length > HIGHLIGHT_MAX;
@@ -223,10 +275,10 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                                 {isBinary(file) ? (
                                     <span className="faint">binary</span>
                                 ) : (
-                                    <>
-                                        <span className="added num">+{counts[index]?.added ?? 0}</span>
-                                        <span className="removed num">−{counts[index]?.removed ?? 0}</span>
-                                    </>
+                                    <span className="diff-file-counts">
+                                        {counts[index]?.added ? <span className="added num">+{counts[index]?.added}</span> : null}
+                                        {counts[index]?.removed ? <span className="removed num">−{counts[index]?.removed}</span> : null}
+                                    </span>
                                 )}
                             </a>
                         </li>
@@ -239,18 +291,21 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
             <div className="diff-summary">
                 <div className="diff-summary-head">
                     <span className="strong">{files.length === 1 ? "1 file" : `${formatCount(files.length)} files`}</span>
-                    <span className="added num">+{formatCount(totals.added)}</span>
-                    <span className="removed num">−{formatCount(totals.removed)}</span>
+                    {totals.added ? <span className="added num">+{formatCount(totals.added)}</span> : null}
+                    {totals.removed ? <span className="removed num">−{formatCount(totals.removed)}</span> : null}
                     {truncated ? <span className="tone-warning">cut at 2 MiB</span> : null}
                     {plain ? <span className="faint">plain text: over 128 KiB</span> : null}
                     {files.length > 1 && !plain ? (
                         <span className="diff-summary-actions">
-                            <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set(files.map((_, index) => index)))} disabled={open.size === files.length}>
-                                Expand all
-                            </button>
-                            <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set())} disabled={open.size === 0}>
-                                Collapse all
-                            </button>
+                            {open.size === files.length ? (
+                                <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set())}>
+                                    Collapse all
+                                </button>
+                            ) : (
+                                <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set(files.map((_, index) => index)))}>
+                                    Expand all
+                                </button>
+                            )}
                         </span>
                     ) : null}
                 </div>
@@ -271,6 +326,8 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                             open={open.has(index)}
                             onToggle={() => toggle(index)}
                             links={links}
+                            selected={anchor?.index === index ? anchor.lines : null}
+                            onSelect={(lines) => selectLines(index, lines)}
                         />
                     ))
                 )}
@@ -284,6 +341,29 @@ function isBinary(file: FileDiffMetadata) {
     return file.hunks.length === 0 && file.type !== "rename-pure";
 }
 
+/**
+ * A partial diff from a patch knows its hunks but not the file around them, so the last separator
+ * can't say how many lines follow. Reading both sides up front makes every count exact and
+ * expanding instant.
+ */
+function useHydrated(file: FileDiffMetadata, load: DiffLinks["load"] | undefined, enabled: boolean) {
+    const [hydrated, setHydrated] = useState<FileDiffMetadata | null>(null);
+    useEffect(() => {
+        if (!enabled || !load || !file.isPartial || (file.type !== "change" && file.type !== "rename-changed")) return;
+        let live = true;
+        load(file).then(
+            (files) => {
+                if (live) setHydrated(hydratePartialDiff("clone", file, files));
+            },
+            () => undefined,
+        );
+        return () => {
+            live = false;
+        };
+    }, [file, load, enabled]);
+    return hydrated;
+}
+
 function DiffFile({
     id,
     file,
@@ -291,6 +371,8 @@ function DiffFile({
     open,
     onToggle,
     links,
+    selected,
+    onSelect,
 }: {
     id: string;
     file: FileDiffMetadata;
@@ -298,9 +380,28 @@ function DiffFile({
     open: boolean;
     onToggle: () => void;
     links?: DiffLinks;
+    selected: SelectedLineRange | null;
+    onSelect: (lines: SelectedLineRange | null) => void;
 }) {
     const options = useCodeOptions();
     const binary = isBinary(file);
+    const hydrated = useHydrated(file, links?.load, open && !binary);
+    const selectRef = useRef(onSelect);
+    selectRef.current = onSelect;
+    const diffOptions = useMemo(
+        () => ({
+            ...options,
+            diffStyle: "unified" as const,
+            disableFileHeader: true,
+            loadDiffFiles: links?.load,
+            expansionLineCount: 20,
+            enableLineSelection: true,
+            controlledSelection: true,
+            lineHoverHighlight: "number" as const,
+            onLineSelected: (range: SelectedLineRange | null) => selectRef.current(range),
+        }),
+        [options, links?.load],
+    );
     const deleted = file.type === "deleted";
     const whole = deleted || file.type === "new";
     return (
@@ -330,7 +431,7 @@ function DiffFile({
                     <BinaryPreview file={file} links={links} />
                 ) : (
                     <div className="code-host">
-                        <FileDiff fileDiff={file} options={{ ...options, diffStyle: "unified", disableFileHeader: true, loadDiffFiles: links?.load, expansionLineCount: 20 }} />
+                        <FileDiff fileDiff={hydrated ?? file} selectedLines={selected} options={diffOptions} />
                     </div>
                 )
             ) : null}

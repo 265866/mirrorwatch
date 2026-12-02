@@ -38,6 +38,40 @@ function remember(path: string, data: unknown) {
     }
 }
 
+// Reads in flight per path, so a page can start the reads its views will need before they mount.
+const inflight = new Map<string, Promise<unknown>>();
+
+function shared<T>(path: string): Promise<T> {
+    let pending = inflight.get(path);
+    if (!pending) {
+        pending = get<T>(path).finally(() => inflight.delete(path));
+        inflight.set(path, pending);
+    }
+    return pending as Promise<T>;
+}
+
+// Answers a prefetch brought in, which the first `useApi` of that path takes instead of reading again.
+const prefetched = new Map<string, number>();
+const PREFETCH_FRESH_MS = 3000;
+
+/** Starts reading `path` now; a `useApi` of the same path picks up the answer. */
+export function prefetch(path: string) {
+    if (cache.has(path) || inflight.has(path)) return;
+    void shared(path).then(
+        (data) => {
+            remember(path, data);
+            prefetched.set(path, Date.now());
+        },
+        () => undefined,
+    );
+}
+
+function takePrefetched(path: string) {
+    const at = prefetched.get(path);
+    prefetched.delete(path);
+    return at !== undefined && Date.now() - at < PREFETCH_FRESH_MS ? at : null;
+}
+
 /**
  * Reads `path` and keeps the last good answer when a later read fails. A null path reads nothing.
  * With `pollMs`, it reads again on that interval while the tab is visible.
@@ -54,10 +88,17 @@ export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
             setLoading(false);
             return;
         }
+        const fresh = tick === 0 ? takePrefetched(path) : null;
+        if (fresh !== null) {
+            setState({ path, data: cache.get(path) as T, error: null, errorStatus: null, updatedAt: fresh });
+            setLoading(false);
+            return;
+        }
         const controller = new AbortController();
         setLoading(true);
-        get<T>(path, controller.signal).then(
+        shared<T>(path).then(
             (data) => {
+                if (controller.signal.aborted) return;
                 remember(path, data);
                 setState({ path, data, error: null, errorStatus: null, updatedAt: Date.now() });
                 setLoading(false);

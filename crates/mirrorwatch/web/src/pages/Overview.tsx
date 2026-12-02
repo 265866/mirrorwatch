@@ -12,9 +12,19 @@ import { useNow } from "../lib/useApi";
 
 const GB = 1_000_000_000;
 
+/** What a headline count filters the list to. */
+type StatusFilter = "taken_down" | "gone" | "failing";
+
+function needsAttention(item: ItemSummary, filter: StatusFilter) {
+    if (!item.watched || !itemStatus(item).attention) return false;
+    if (filter === "failing") return item.availability !== "taken_down" && item.availability !== "gone";
+    return item.availability === filter;
+}
+
 export function OverviewPage() {
     const overview = useOverview();
     const data = overview.data;
+    const [statusFilter, setStatusFilter] = useState<StatusFilter | null>(null);
     return (
         <Page
             title="Overview"
@@ -23,12 +33,12 @@ export function OverviewPage() {
             onRefresh={() => void refreshOverview()}
             width="medium"
             actions={data ? <RunNowButton compact running={overview.passRequested || (data.last_pass !== null && data.last_pass.finished_at === null)} /> : null}
-            head={data ? <Headline data={data} running={overview.passRequested} /> : <HeadlineLoading error={overview.error} />}
+            head={data ? <Headline data={data} running={overview.passRequested} filter={statusFilter} onFilter={setStatusFilter} /> : <HeadlineLoading error={overview.error} />}
         >
             {data ? (
                 <>
                     {overview.error ? <ErrorState message={`Showing the last read: ${overview.error}`} onRetry={() => void refreshOverview()} /> : null}
-                    <ItemsList items={data.items} />
+                    <ItemsList items={data.items} statusFilter={statusFilter} onClearStatus={() => setStatusFilter(null)} />
                 </>
             ) : overview.error ? null : (
                 <div className="list">
@@ -62,22 +72,66 @@ function HeadlineLoading({ error }: { error: string | null }) {
     );
 }
 
-function verdict(items: ItemSummary[], diskLow: boolean): { tone: Tone; text: string } {
+const FILTER_LABEL: Record<StatusFilter, { label: string; tone: Tone }> = {
+    taken_down: { label: "taken down", tone: "danger" },
+    gone: { label: "gone", tone: "gone" },
+    failing: { label: "failing", tone: "warning" },
+};
+
+/**
+ * The headline: each count that needs attention in its status color, as a button that filters the
+ * list to it; or "All 7 up" when nothing does.
+ */
+function HeadlineCounts({ items, diskLow, filter, onFilter }: { items: ItemSummary[]; diskLow: boolean; filter: StatusFilter | null; onFilter: (filter: StatusFilter | null) => void }) {
     const watched = items.filter((item) => item.watched);
-    const attention = watched.filter((item) => itemStatus(item).attention);
-    const takenDown = attention.filter((item) => item.availability === "taken_down").length;
-    const gone = attention.filter((item) => item.availability === "gone").length;
-    const failing = attention.length - takenDown - gone;
-    const parts: string[] = [];
-    if (takenDown) parts.push(`${takenDown} taken down`);
-    if (gone) parts.push(`${gone} gone`);
-    if (failing) parts.push(`${failing} failing`);
-    if (diskLow) parts.push("disk low");
-    if (parts.length > 0) return { tone: takenDown || gone || diskLow ? "danger" : "warning", text: parts.join(" · ") };
-    if (watched.length === 0) return { tone: "neutral", text: "Nothing watched" };
-    const unchecked = watched.filter((item) => item.availability === "unknown").length;
-    if (unchecked > 0) return { tone: "neutral", text: `${watched.length - unchecked} up · ${unchecked} not checked yet` };
-    return { tone: "ok", text: watched.length === 1 ? "The 1 item is up" : `All ${watched.length} items up` };
+    const counts = (Object.keys(FILTER_LABEL) as StatusFilter[]).map((key) => ({ key, count: watched.filter((item) => needsAttention(item, key)).length })).filter((entry) => entry.count > 0);
+    const parts: ReactNode[] = counts.map(({ key, count }) => {
+        const { label, tone } = FILTER_LABEL[key];
+        const pressed = filter === key;
+        return (
+            <button
+                key={key}
+                type="button"
+                className={`headline-count tone-${tone}`}
+                aria-pressed={pressed}
+                title={pressed ? "Show every item" : `Show only the ${count} ${label}`}
+                onClick={() => onFilter(pressed ? null : key)}
+            >
+                <span className={`status-dot ${tone}`} aria-hidden="true" />
+                {count} {label}
+            </button>
+        );
+    });
+    if (diskLow) {
+        parts.push(
+            <span key="disk" className="headline-count static tone-danger">
+                <span className="status-dot danger" aria-hidden="true" />
+                disk low
+            </span>,
+        );
+    }
+    if (parts.length === 0) {
+        const unchecked = watched.filter((item) => item.availability === "unknown").length;
+        const text = watched.length === 0 ? "Nothing watched" : unchecked > 0 ? `${watched.length - unchecked} up · ${unchecked} not checked yet` : `All ${watched.length} up`;
+        return (
+            <h1 tabIndex={-1} className="headline-title">
+                <span className="headline-count static">
+                    <span className={`status-dot ${watched.length === 0 || unchecked > 0 ? "neutral" : "ok"}`} aria-hidden="true" />
+                    {text}
+                </span>
+            </h1>
+        );
+    }
+    return (
+        <h1 tabIndex={-1} className="headline-title">
+            {parts.map((part, index) => (
+                <span key={index} className="headline-part">
+                    {index > 0 ? <span className="headline-sep" aria-hidden="true">·</span> : null}
+                    {part}
+                </span>
+            ))}
+        </h1>
+    );
 }
 
 function RunNowButton({ running, compact }: { running: boolean; compact?: boolean }) {
@@ -88,27 +142,25 @@ function RunNowButton({ running, compact }: { running: boolean; compact?: boolea
             onClick={() => void runPassNow()}
             disabled={running}
             aria-busy={running || undefined}
-            aria-label={running ? "Pass running" : "Run a pass now"}
-            title={running ? "Pass running" : "Run a pass now"}
+            aria-label={running ? "Running…" : "Run pass"}
+            title={running ? "A pass is running" : "Check every item now"}
         >
             {running ? <Spinner /> : <IconPlay size={compact ? 14 : 12} />}
-            {running ? "Running…" : "Run now"}
+            {running ? "Running…" : "Run pass"}
         </button>
     );
 }
 
-function Headline({ data, running }: { data: OverviewData; running: boolean }) {
+function Headline({ data, running, filter, onFilter }: { data: OverviewData; running: boolean; filter: StatusFilter | null; onFilter: (filter: StatusFilter | null) => void }) {
     const now = useNow();
     const diskLow = data.disk.free_bytes < data.disk.min_free_gb * GB;
-    const { tone, text } = verdict(data.items, diskLow);
     const pass = data.last_pass;
     const passRunning = running || (pass !== null && pass.finished_at === null);
     const watched = data.items.filter((item) => item.watched).length;
     return (
         <div className="headline">
-            <StatusIcon tone={tone} size={24} />
             <div className="headline-text">
-                <h1 tabIndex={-1}>{text}</h1>
+                <HeadlineCounts items={data.items} diskLow={diskLow} filter={filter} onFilter={onFilter} />
                 <Meta className="headline-sub">
                     <span>{plural(watched, "item")}</span>
                     {passRunning ? (
@@ -131,37 +183,39 @@ function Headline({ data, running }: { data: OverviewData; running: boolean }) {
     );
 }
 
-/** "Disk 494 GB free of 965 GB · archive 27 MB", a bar of the used space, and a tick at min free. */
+/** One line: a bar of the used space with a thin mark at the alert level, then free, the alert level and the archive. */
 function DiskStrip({ disk }: { disk: Disk }) {
     const total = Math.max(disk.total_bytes, 1);
     const used = disk.total_bytes - disk.free_bytes;
     const minFree = disk.min_free_gb * GB;
+    // Amber once free space is within twice the alert level, red below it.
     const state = disk.free_bytes < minFree ? "low" : disk.free_bytes < minFree * 2 ? "near" : "ok";
     const percent = Math.round((used / total) * 100);
     const markerLeft = Math.max(0, Math.min(100, ((disk.total_bytes - minFree) / total) * 100));
     return (
         <div className={`disk-strip ${state}`}>
             <span className="disk-strip-label">Disk</span>
-            <span className="disk-bar" role="img" aria-label={`${formatBytes(used)} used of ${formatBytes(disk.total_bytes)}; alert below ${disk.min_free_gb} GB free`}>
+            <span
+                className="disk-bar"
+                role="img"
+                aria-label={`${percent}% used; alerts below ${disk.min_free_gb} GB free`}
+                title={`${percent}% used · the mark is the alert level, ${disk.min_free_gb} GB free`}
+            >
                 <span className="used" style={{ width: `${(used / total) * 100}%` }} />
                 <span className="marker" style={{ left: `${markerLeft}%` }} />
             </span>
             <Meta>
-                <span>{percent}% used</span>
                 <span className={state === "low" ? "tone-danger" : state === "near" ? "tone-warning" : undefined}>
                     {formatBytes(disk.free_bytes)} free of {formatBytes(disk.total_bytes)}
                 </span>
-                <span className="disk-threshold">
-                    <i className="notch" aria-hidden="true" />
-                    alert at {disk.min_free_gb} GB
-                </span>
+                <span>alert below {disk.min_free_gb} GB</span>
                 <span title={`Kept copies on this disk; downloads stop short of the last ${disk.reserve_gb} GB`}>archive {formatBytes(disk.data_bytes)}</span>
             </Meta>
         </div>
     );
 }
 
-function ItemsList({ items }: { items: ItemSummary[] }) {
+function ItemsList({ items, statusFilter, onClearStatus }: { items: ItemSummary[]; statusFilter: StatusFilter | null; onClearStatus: () => void }) {
     const [showUnwatched, setShowUnwatched] = useState(false);
     const [filter, setFilter] = useState("");
     if (items.length === 0) {
@@ -178,7 +232,8 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
         );
     }
     const needle = filter.trim().toLowerCase();
-    const matches = (item: ItemSummary) => !needle || item.name.toLowerCase().includes(needle) || (item.note ?? "").toLowerCase().includes(needle);
+    const matches = (item: ItemSummary) =>
+        (!statusFilter || needsAttention(item, statusFilter)) && (!needle || item.name.toLowerCase().includes(needle) || (item.note ?? "").toLowerCase().includes(needle));
     const sorted = [...items].filter(matches).sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
     const watched = sorted.filter((item) => item.watched);
     const unwatched = sorted.filter((item) => !item.watched);
@@ -220,7 +275,12 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
             {watched.map((item) => (
                 <ItemRow key={item.key} item={item} />
             ))}
-            {sorted.length === 0 ? <p className="empty">No item matches “{filter}”</p> : null}
+            {sorted.length === 0 ? <p className="empty">{needle ? `No item matches “${filter}”` : "No item"}</p> : null}
+            {statusFilter ? (
+                <button type="button" className="list-group-toggle" onClick={onClearStatus}>
+                    Showing {FILTER_LABEL[statusFilter].label} only · show all {items.filter((item) => item.watched).length}
+                </button>
+            ) : null}
             {unwatched.length > 0 ? (
                 <>
                     <button type="button" className="list-group-toggle" aria-expanded={showUnwatched || needle !== ""} onClick={() => setShowUnwatched(!showUnwatched)}>
@@ -263,10 +323,10 @@ function ItemRow({ item }: { item: ItemSummary }) {
     const href = itemHref(item.kind, item.name);
     const bytes = itemBytes(item);
     const reason = reasonText(item);
-    const plainReason = item.availability_detail ?? item.last_error ?? undefined;
+    const plainReason = stateSentence(item) ?? undefined;
     const copied = item.last_success_at ? formatWhen(item.last_success_at, now) : null;
     return (
-        <div className="list-row item-row">
+        <div className={item.watched ? "list-row item-row" : "list-row item-row unwatched"}>
             <span className="cell-item">
                 <KindIcon kind={item.kind} />
                 <span className="cell-item-text">
@@ -277,7 +337,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
                 </span>
             </span>
             <span className="cell-status">
-                <Pill tone={item.watched ? status.tone : "neutral"}>{status.label}</Pill>
+                <Pill tone={status.tone}>{status.label}</Pill>
             </span>
             <span className="cell-reason">
                 {reason ? (

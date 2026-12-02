@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api/client";
 import type { Settings, Watchlist } from "../api/types";
-import { IconCheck } from "../components/icons";
+import { IconCheck, IconCircleAlert } from "../components/icons";
 import { Page, ThemeSwitch } from "../components/Shell";
 import { ErrorState, Skeleton, Spinner } from "../components/ui";
 import { refreshOverview } from "../lib/overviewStore";
@@ -82,7 +82,8 @@ export function SettingsPage() {
                     </div>
                 )}
             </section>
-            <section className="settings-group" aria-labelledby="display-settings">
+            {/* On a wide screen the theme switch is in the sidebar; a phone has no sidebar. */}
+            <section className="settings-group phone-block" aria-labelledby="display-settings">
                 <h2 className="section-title" id="display-settings">
                     This browser
                 </h2>
@@ -156,7 +157,8 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
                             <label className="setting-label" htmlFor={id}>
                                 {field.label}
                             </label>
-                            <span className={error ? "setting-help tone-danger" : "setting-help"} id={`${id}-help`}>
+                            <span className={error ? "setting-help setting-error" : "setting-help"} id={`${id}-help`}>
+                                {error ? <IconCircleAlert size={13} /> : null}
                                 {error ?? field.help}
                             </span>
                         </div>

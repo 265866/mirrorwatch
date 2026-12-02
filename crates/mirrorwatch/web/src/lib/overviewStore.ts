@@ -7,14 +7,14 @@ import { toast } from "./toast";
 
 /**
  * One poll of `GET /api/overview` that the shell's nav badge and the Overview page share, plus the
- * pass that Run now started, which outlives the page that started it.
+ * pass that Run pass started, which outlives the page that started it.
  */
 interface State {
     data: Overview | null;
     error: string | null;
     loading: boolean;
     updatedAt: number | null;
-    /** Set from the click on Run now until that pass finishes. */
+    /** Set from the click on Run pass until that pass finishes. */
     passRequested: boolean;
 }
 

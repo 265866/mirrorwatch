@@ -81,13 +81,16 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
     );
     return (
         <li className="change">
-            {browse ? (
-                <Link className="change-ref" href={browse} title={deleted ? "Browse its last copy" : `Browse ${refName(change.ref)} at this snapshot`}>
-                    {label}
-                </Link>
-            ) : (
-                <span className="change-ref">{label}</span>
-            )}
+            <span className="change-main">
+                {browse ? (
+                    <Link className="change-ref" href={browse} title={deleted ? "Browse its last copy" : `Browse ${refName(change.ref)} at this snapshot`}>
+                        {label}
+                    </Link>
+                ) : (
+                    <span className="change-ref">{label}</span>
+                )}
+                {quiet ? null : <ChangeBadge change={change} />}
+            </span>
             <span className="change-oids hash">
                 {verb === "new" ? (
                     <span>{shortOid(change.oid ?? "")}</span>
@@ -101,7 +104,6 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                     </>
                 )}
             </span>
-            {quiet ? null : <ChangeBadge change={change} />}
             {change.previous_oid && change.oid ? (
                 <Link className="change-action" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
                     Compare →

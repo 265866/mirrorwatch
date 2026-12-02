@@ -75,9 +75,13 @@ function Toaster() {
                     <span className="toast-message">
                         {toast.subject ? (
                             <>
-                                <Link className="toast-link" href={toast.subject.href}>
-                                    {toast.subject.label}
-                                </Link>{" "}
+                                {toast.subject.href ? (
+                                    <Link className="toast-link" href={toast.subject.href}>
+                                        {toast.subject.label}
+                                    </Link>
+                                ) : (
+                                    <strong className="toast-subject">{toast.subject.label}</strong>
+                                )}{" "}
                             </>
                         ) : null}
                         {toast.message}
@@ -123,7 +127,7 @@ function useFocusOnNavigate() {
         let tries = 0;
         const timer = window.setInterval(() => {
             tries += 1;
-            const heading = document.querySelector<HTMLElement>(".page-head h1, #main h1, .item-header h1");
+            const heading = [...document.querySelectorAll<HTMLElement>(".strip h1, .page-head h1, #main h1")].find((element) => element.getClientRects().length > 0);
             if (heading || tries > 20) {
                 window.clearInterval(timer);
                 (heading ?? document.querySelector<HTMLElement>("#main"))?.focus({ preventScroll: true });
@@ -272,16 +276,18 @@ interface PageProps {
     updatedAt?: number | null;
     refreshing?: boolean;
     onRefresh?: () => void;
-    /** Buttons in the top bar, before Refresh, such as Run now on a phone. */
+    /** Buttons in the top bar, before Refresh, such as Run pass on a phone. */
     actions?: ReactNode;
     /** A headline block above the body. */
     head?: ReactNode;
     /** Caps the page's width: "narrow" for forms, "medium" for a single list. */
     width?: "narrow" | "medium";
+    /** On a phone, shown in the top bar in place of the breadcrumbs, such as an item's name and status. */
+    bar?: ReactNode;
     children: ReactNode;
 }
 
-export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, actions, head, width, children }: PageProps) {
+export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, actions, head, width, bar, children }: PageProps) {
     useEffect(() => {
         document.title = title === "Overview" ? "mirrorwatch" : `${title} · mirrorwatch`;
     }, [title]);
@@ -291,7 +297,8 @@ export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, act
                 <Link href="/" className="strip-mark phone-only" aria-label="Overview">
                     <IconMark size={14} />
                 </Link>
-                <nav className="crumbs" aria-label="Breadcrumb">
+                {bar ? <div className="strip-bar phone-only">{bar}</div> : null}
+                <nav className={bar ? "crumbs hide-phone" : "crumbs"} aria-label="Breadcrumb">
                     {crumbs.map((crumb) => (
                         <span key={crumb.href} className="crumb">
                             <Link href={crumb.href}>{crumb.label}</Link>

@@ -1,16 +1,17 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, get, itemPath, repoApi } from "../api/client";
-import type { ItemDetail, Kind } from "../api/types";
+import type { ItemDetail, ItemSummary, Kind } from "../api/types";
 import { IconDownload, IconExternal, IconPlus, IconRotate } from "../components/icons";
+import { ItemFacts } from "../components/ItemFacts";
 import { ReasonText, stateSentence } from "../components/StateReason";
 import { Page } from "../components/Shell";
-import { Badge, Empty, ErrorState, KindIcon, Menu, Meta, type MenuItem, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, Tabs, When } from "../components/ui";
-import { formatBytes, plural } from "../lib/format";
-import { refreshOverview } from "../lib/overviewStore";
+import { Badge, Empty, ErrorState, KindIcon, Menu, type MenuItem, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, Tabs, When } from "../components/ui";
+import { plural } from "../lib/format";
+import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { Link, useLocation, withQuery } from "../lib/router";
-import { itemBytes, itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
+import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
 import { toast } from "../lib/toast";
-import { useAction, useApi } from "../lib/useApi";
+import { prefetch, useAction, useApi } from "../lib/useApi";
 import { CodeTab } from "./github/Code";
 import { CommitsTab } from "./github/Commits";
 import { CommitPage, CompareTab } from "./github/Compare";
@@ -32,46 +33,78 @@ function deepView(kind: Kind, rest: string[], params: URLSearchParams): string |
     return null;
 }
 
-/** `/items/{kind}/{owner}/{name}` and, for a repository, a tab after it. Code is the default tab. */
+/**
+ * `/items/{kind}/{owner}/{name}` and, for a repository, a tab after it. Code is the default tab.
+ * The header paints at once from the overview's copy of the item while the item itself and,
+ * for a repository, its refs are read side by side.
+ */
 export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest: string[] }) {
     const read = useApi<ItemDetail>(itemPath(kind, name));
+    const overview = useOverview();
     const { params } = useLocation();
-    const item = read.data;
+    const detail = read.data;
+    const known = overview.data?.items.find((entry) => entry.kind === kind && entry.name === name) ?? null;
+    const summary: ItemSummary | null = detail ?? known;
+    // Once the overview says the repository has a copy, its refs are read alongside the item.
+    const hasCopy = kind === "github" && (known?.versions ?? 0) > 0;
+    useEffect(() => {
+        if (hasCopy) prefetch(repoApi(name).refs());
+    }, [hasCopy, name]);
     const deep = deepView(kind, rest, params);
     const crumbs = deep ? [{ href: "/", label: "Overview" }, { href: itemHref(kind, name), label: name }] : [{ href: "/", label: "Overview" }];
-    const page = (body: ReactNode) => (
-        <Page title={deep ?? name} crumbs={crumbs} updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
+    const page = (body: ReactNode, bar?: ReactNode) => (
+        <Page title={deep ?? name} crumbs={crumbs} updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload} bar={bar}>
             {body}
         </Page>
     );
 
-    if (!item) {
+    if (!summary) {
         if (read.errorStatus === 404) return page(<NotWatched kind={kind} name={name} />);
         if (read.error) return page(<ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />);
-        return page(<ItemSkeleton />);
+        return page(<ItemSkeleton kind={kind} name={name} />);
     }
+    const onChanged = () => {
+        read.reload();
+        void refreshOverview();
+    };
     return page(
-        <div className={deep ? "item deep" : "item"}>
-            <Header item={item} onChanged={read.reload} />
-            {read.error ? <ErrorState message={`Showing the last read: ${read.error}`} status={read.errorStatus} onRetry={read.reload} /> : null}
-            {item.kind === "github" ? <GithubBody item={item} rest={rest} /> : <ModelBody item={item} />}
+        <div className="item">
+            <Header item={summary} detail={detail} deep={deep !== null} onChanged={onChanged} />
+            {read.error && detail ? <ErrorState message={`Showing the last read: ${read.error}`} status={read.errorStatus} onRetry={read.reload} /> : null}
+            {read.error && !detail ? (
+                <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />
+            ) : kind === "github" ? (
+                <GithubBody summary={summary} item={detail?.kind === "github" ? detail : null} rest={rest} />
+            ) : detail?.kind === "huggingface" ? (
+                <ModelBody item={detail} />
+            ) : (
+                <div className="list">
+                    <SkeletonList rows={4} />
+                </div>
+            )}
         </div>,
+        <PhoneBar item={summary} deep={deep !== null} onChanged={onChanged} />,
     );
+}
+
+/** Whether the page is still showing this item, so a toast doesn't link to where you already are. */
+function onItemPage(item: ItemSummary) {
+    return window.location.pathname.startsWith(itemHref(item.kind, item.name));
 }
 
 /**
  * Checks one item now through `POST …/check`, then reads the item every second until its
  * `last_checked_at` moves, and says what changed.
  */
-function useItemCheck(item: ItemDetail, onDone: () => void) {
+function useItemCheck(item: ItemSummary, onDone: () => void) {
     const [checking, setChecking] = useState(false);
     const running = useRef(false);
-    const subject = { label: item.name, href: itemHref(item.kind, item.name) };
     const run = async () => {
         if (running.current) return;
         running.current = true;
         setChecking(true);
         const before = item.last_checked_at;
+        const subject = () => (onItemPage(item) ? { label: item.name } : { label: item.name, href: itemHref(item.kind, item.name) });
         try {
             await api.checkItem(item.kind, item.name);
             const deadline = Date.now() + 5 * 60_000;
@@ -83,20 +116,19 @@ function useItemCheck(item: ItemDetail, onDone: () => void) {
                 const copied = after.last_success_at !== item.last_success_at;
                 const message =
                     after.consecutive_failures > 0
-                        ? `still failing (×${after.consecutive_failures})`
+                        ? `still failing · ${plural(after.consecutive_failures, "check")} in a row`
                         : after.availability === "available"
                           ? item.consecutive_failures > 0 || item.availability !== "available"
                               ? `back up${copied ? " · copied" : ""}`
                               : `up${copied ? " · copied" : " · no change"}`
-                          : status.label.toLowerCase();
-                toast(message, { tone: status.tone, subject });
+                          : status.word.toLowerCase();
+                toast(message, { tone: status.tone, subject: subject() });
                 onDone();
-                void refreshOverview();
                 return;
             }
-            toast("check still running", { tone: "neutral", subject });
+            toast("check still running", { tone: "neutral", subject: subject() });
         } catch (error) {
-            toast(`couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject });
+            toast(`couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject() });
         } finally {
             running.current = false;
             setChecking(false);
@@ -105,57 +137,84 @@ function useItemCheck(item: ItemDetail, onDone: () => void) {
     return { checking, run: () => void run() };
 }
 
-/** Puts an item back on the watchlist with its note, keeping releases for a repository. */
-function useWatchAgain(item: ItemDetail, onDone: () => void) {
+/** Puts an item back on the watchlist with its note, and its releases setting when known. */
+function useWatchAgain(item: ItemSummary, detail: ItemDetail | null, onDone: () => void) {
     const action = useAction();
+    const releases = detail?.kind === "github" ? detail.releases_kept : item.kind === "github";
     const run = () =>
         void action
-            .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases: item.kind === "github" }))
+            .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases }))
             .then((ok) => {
                 if (!ok) return;
-                toast("watched again", { tone: "ok", subject: { label: item.name, href: itemHref(item.kind, item.name) } });
+                toast("watched again", { tone: "ok", subject: { label: item.name } });
                 onDone();
-                void refreshOverview();
             });
     return { busy: action.busy, error: action.error, run };
 }
 
-function GithubBody({ item, rest }: { item: GithubDetail; rest: string[] }) {
-    const base = itemHref("github", item.name);
+/** Sticks with the tabs once the header scrolls away, so the item stays named. */
+function TabsLead({ item }: { item: ItemSummary }) {
+    const status = itemStatus(item);
+    return (
+        <span className="tabs-lead-inner">
+            <span className="tabs-lead-name">{item.name}</span>
+            <Pill tone={status.tone}>{status.word}</Pill>
+        </span>
+    );
+}
+
+function GithubBody({ summary, item, rest }: { summary: ItemSummary; item: GithubDetail | null; rest: string[] }) {
+    const base = itemHref("github", summary.name);
     const tab = rest[0] ?? "code";
     const { params } = useLocation();
-    const noCopy = item.snapshots.length === 0;
+    const noCopy = summary.versions === 0;
     const noCopyTitle = "No copy of the code yet";
     // From a commit, Commits goes back to the list it came from, filter included.
     const commitsHref = tab === "commit" ? withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path: params.get("path") }) : `${base}/commits`;
+    const releases = item?.releases.length;
     return (
         <>
             <Tabs
                 label="Repository"
+                lead={<TabsLead item={summary} />}
                 tabs={[
                     { href: base, label: "Code", current: tab === "code", disabled: noCopy ? noCopyTitle : undefined },
                     { href: commitsHref, label: "Commits", current: tab === "commits" || tab === "commit", disabled: noCopy ? noCopyTitle : undefined },
-                    {
-                        href: `${base}/snapshots`,
-                        label: "Snapshots",
-                        count: item.snapshots.length,
-                        current: tab === "snapshots",
-                        disabled: noCopy ? noCopyTitle : undefined,
-                    },
+                    { href: `${base}/snapshots`, label: "Snapshots", count: summary.versions, current: tab === "snapshots", disabled: noCopy ? noCopyTitle : undefined },
                     { href: `${base}/compare`, label: "Compare", current: tab === "compare", disabled: noCopy ? noCopyTitle : undefined },
                     {
                         href: `${base}/releases`,
                         label: "Releases",
-                        count: item.releases.length,
+                        count: releases,
                         current: tab === "releases",
-                        disabled: item.releases.length === 0 ? (item.releases_kept ? "No releases yet" : "Releases aren't kept") : undefined,
+                        disabled: item && item.releases.length === 0 ? (item.releases_kept ? "No releases yet" : "Releases are off") : undefined,
                     },
                 ]}
             />
-            <div className="tab-body">
-                <GithubTab item={item} tab={tab} rest={rest} />
-            </div>
+            <div className="tab-body">{item ? <GithubTab item={item} tab={tab} rest={rest} /> : <TabSkeleton tab={tab} />}</div>
         </>
+    );
+}
+
+/** The shape of the tab while the item is read: pickers and a list, never an empty area. */
+function TabSkeleton({ tab }: { tab: string }) {
+    const pickers = tab === "code" || tab === "commits";
+    return (
+        <div className="tab-stack" aria-busy="true">
+            {pickers ? (
+                <div className="toolbar">
+                    <span className="picker-button skeleton-picker">
+                        <Skeleton width={120} />
+                    </span>
+                    <span className="picker-button skeleton-picker">
+                        <Skeleton width={90} />
+                    </span>
+                </div>
+            ) : null}
+            <div className="list">
+                <SkeletonList rows={8} />
+            </div>
+        </div>
     );
 }
 
@@ -190,124 +249,110 @@ function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest:
     }
 }
 
-/** The facts line: counts, size on disk, last copy. The same on every view, so the tabs never move. */
-function facts(item: ItemDetail): ReactNode[] {
-    const list: ReactNode[] = [];
-    if (item.kind === "github") {
-        list.push(plural(item.snapshots.length, "snapshot"));
-        list.push(item.releases_kept ? plural(item.files, "release file") : "releases not kept");
-        const bytes = itemBytes(item);
-        if (bytes > 0) {
-            list.push(
-                <span key="size" title={`git ${formatBytes(item.git_bytes)} · release files ${formatBytes(item.stored_bytes)}`}>
-                    {formatBytes(bytes)} on disk
-                </span>,
-            );
-        }
-    } else {
-        const newest = item.revisions[0];
-        list.push(plural(item.revisions.length, "revision"));
-        if (newest) {
-            const total = newest.files.reduce((sum, file) => sum + file.size, 0);
-            list.push(plural(newest.files.length, "file"));
-            list.push(
-                <span key="size" title="The newest revision's files, and what every kept revision takes on disk, compressed and shared">
-                    {formatBytes(total)} ({formatBytes(item.stored_bytes)} stored)
-                </span>,
-            );
-        }
-    }
-    list.push(item.last_success_at ? <When key="copy" at={item.last_success_at} prefix="last copy " /> : "never copied");
-    return list;
-}
-
-function Header({ item, onChanged }: { item: ItemDetail; onChanged: () => void }) {
-    const status = itemStatus(item);
-    const github = item.kind === "github";
-    const hasCopy = item.versions > 0;
-    const failing = item.consecutive_failures > 0;
-    const bundle = github ? repoApi(item.name).bundle() : null;
+function useItemActions(item: ItemSummary, detail: ItemDetail | null, onChanged: () => void) {
     const check = useItemCheck(item, onChanged);
-    const watch = useWatchAgain(item, onChanged);
+    const watch = useWatchAgain(item, detail, onChanged);
+    const failing = item.consecutive_failures > 0;
+    const hasCopy = item.versions > 0;
+    const bundle = item.kind === "github" ? repoApi(item.name).bundle() : null;
     const menu: MenuItem[] = [];
     if (!item.watched) menu.push({ label: watch.busy ? "Watching…" : "Watch again", icon: <IconPlus size={14} />, disabled: watch.busy, onSelect: watch.run });
+    // A failing item's banner has Check now; the header doesn't repeat it.
     if (!failing) menu.push({ label: check.checking ? "Checking…" : "Check now", icon: <IconRotate size={14} />, disabled: check.checking, onSelect: check.run });
-    if (bundle) {
-        menu.push({
-            label: "Download bundle",
-            icon: <IconDownload size={14} />,
-            href: bundle,
-            download: true,
-            disabled: !hasCopy,
-            title: hasCopy ? undefined : "No copy yet",
-        });
-    }
+    if (bundle) menu.push({ label: "Download bundle", icon: <IconDownload size={14} />, href: bundle, download: true, disabled: !hasCopy, title: hasCopy ? undefined : "No copy yet" });
     menu.push({ label: `Open on ${KIND_LABEL[item.kind]}`, icon: <IconExternal size={14} />, href: upstreamUrl(item.kind, item.name), external: true });
+    return { check, watch, failing, hasCopy, bundle, menu };
+}
+
+/** One row on every view: kind, name, status, the facts (truncating), then the actions. */
+function Header({ item, detail, deep, onChanged }: { item: ItemSummary; detail: ItemDetail | null; deep: boolean; onChanged: () => void }) {
+    const status = itemStatus(item);
+    const { check, watch, failing, hasCopy, bundle } = useItemActions(item, detail, onChanged);
     return (
         <>
             <header className="item-header">
-                <div className="item-title">
-                    <KindIcon kind={item.kind} size={18} />
-                    <h1 tabIndex={-1}>{item.name}</h1>
-                    <Pill tone={item.watched ? status.tone : "neutral"}>{status.label}</Pill>
-                    {!item.watched ? <Badge>not watched</Badge> : null}
-                </div>
-                <Meta className="item-meta">
-                    {item.note ? <span className="item-meta-note">{item.note}</span> : null}
-                    {facts(item).map((fact, index) => (
-                        <span key={index}>{fact}</span>
-                    ))}
-                </Meta>
+                <KindIcon kind={item.kind} size={16} />
+                <h1 tabIndex={-1} className="item-heading">
+                    {deep ? <Link href={itemHref(item.kind, item.name)}>{item.name}</Link> : item.name}
+                </h1>
+                <Pill tone={status.tone}>{status.word}</Pill>
+                {!item.watched ? <Badge>not watched</Badge> : null}
+                <ItemFacts item={item} className="item-meta" />
                 <div className="item-actions">
-                    <div className="desktop-only item-actions-row">
-                        {!item.watched ? (
-                            <button type="button" className="btn sm primary" onClick={watch.run} disabled={watch.busy} title="Put it back on the watchlist">
-                                {watch.busy ? <Spinner size={13} /> : <IconPlus size={14} />}
-                                Watch again
+                    {!item.watched ? (
+                        <button type="button" className="btn sm primary" onClick={watch.run} disabled={watch.busy} title="Put it back on the watchlist">
+                            {watch.busy ? <Spinner size={13} /> : <IconPlus size={14} />}
+                            Watch again
+                        </button>
+                    ) : null}
+                    {failing ? null : (
+                        <button type="button" className="btn sm" onClick={check.run} disabled={check.checking} aria-busy={check.checking || undefined} title="Check this item now">
+                            {check.checking ? <Spinner size={13} /> : <IconRotate size={14} />}
+                            {check.checking ? "Checking…" : "Check now"}
+                        </button>
+                    )}
+                    {bundle ? (
+                        hasCopy ? (
+                            <a className="btn sm" href={bundle} download title="Git bundle of every snapshot">
+                                <IconDownload size={14} />
+                                Bundle
+                            </a>
+                        ) : (
+                            <button type="button" className="btn sm" disabled title="No copy yet">
+                                <IconDownload size={14} />
+                                Bundle
                             </button>
-                        ) : null}
-                        {failing ? null : (
-                            <button type="button" className="btn sm" onClick={check.run} disabled={check.checking} aria-busy={check.checking || undefined} title="Check this item now">
-                                {check.checking ? <Spinner size={13} /> : <IconRotate size={14} />}
-                                {check.checking ? "Checking…" : "Check now"}
-                            </button>
-                        )}
-                        {bundle ? (
-                            hasCopy ? (
-                                <a className="btn sm" href={bundle} download title="Git bundle of every snapshot">
-                                    <IconDownload size={14} />
-                                    Bundle
-                                </a>
-                            ) : (
-                                <button type="button" className="btn sm" disabled title="No copy yet">
-                                    <IconDownload size={14} />
-                                    Bundle
-                                </button>
-                            )
-                        ) : null}
-                        <a className="btn sm" href={upstreamUrl(item.kind, item.name)} target="_blank" rel="noreferrer noopener">
-                            <IconExternal size={14} />
-                            {KIND_LABEL[item.kind]}
-                        </a>
-                    </div>
-                    <Menu className="phone-only" label="Item actions" items={menu} />
+                        )
+                    ) : null}
+                    <a className="btn sm" href={upstreamUrl(item.kind, item.name)} target="_blank" rel="noreferrer noopener">
+                        <IconExternal size={14} />
+                        {KIND_LABEL[item.kind]}
+                    </a>
                 </div>
             </header>
             {watch.error ? <ErrorState message={watch.error} /> : null}
-            <StatusStrip item={item} checking={check.checking} onRetry={check.run} />
+            <StatusStrip item={item} checking={check.checking} onCheck={check.run} />
         </>
     );
 }
 
-/** One line under the header on every view: the takedown with its notice, or the failure with Retry now. */
-function StatusStrip({ item, checking, onRetry }: { item: ItemDetail; checking: boolean; onRetry: () => void }) {
+/** The phone's top bar on an item page: name, status and ⋯ in place of the breadcrumbs. */
+function PhoneBar({ item, deep, onChanged }: { item: ItemSummary; deep: boolean; onChanged: () => void }) {
+    const status = itemStatus(item);
+    const { menu } = useItemActions(item, null, onChanged);
+    // The owner gives way first, so the repository name stays readable next to the status.
+    const slash = item.name.indexOf("/");
+    const barName = (
+        <>
+            <span className="bar-owner">{item.name.slice(0, slash + 1)}</span>
+            <span className="bar-repo">{item.name.slice(slash + 1)}</span>
+        </>
+    );
+    return (
+        <>
+            <h1 tabIndex={-1} className="bar-name" title={item.name}>
+                {deep ? <Link href={itemHref(item.kind, item.name)}>{barName}</Link> : barName}
+            </h1>
+            {/* The status line right under the bar already names a takedown or a failure. */}
+            {hasStatusLine(item) ? null : <Pill tone={status.tone}>{status.word}</Pill>}
+            <Menu label="Item actions" items={menu} />
+        </>
+    );
+}
+
+function hasStatusLine(item: ItemSummary) {
+    return item.availability === "taken_down" || item.availability === "gone" || item.consecutive_failures > 0;
+}
+
+/** One line under the header on every view: the takedown with its notice, or the failure with Check now. */
+function StatusStrip({ item, checking, onCheck }: { item: ItemSummary; checking: boolean; onCheck: () => void }) {
     const since = item.availability_changed_at;
     const sentence = stateSentence(item);
     if (item.availability === "taken_down" || item.availability === "gone") {
         const takenDown = item.availability === "taken_down";
         return (
             <div className={takenDown ? "banner danger" : "banner gone"} role="status">
-                <StatusIcon tone={takenDown ? "danger" : "gone"} size={16} />
+                <StatusIcon tone={takenDown ? "danger" : "gone"} size={15} />
                 <span className="banner-text" title={sentence ?? undefined}>
                     <strong>{takenDown ? "Taken down" : "Gone"}</strong>
                     {" · "}
@@ -324,21 +369,19 @@ function StatusStrip({ item, checking, onRetry }: { item: ItemDetail; checking: 
     if (item.consecutive_failures > 0) {
         return (
             <div className="banner warning" role="status">
-                <StatusIcon tone="warning" size={16} />
+                <StatusIcon tone="warning" size={15} />
                 <span className="banner-text" title={sentence ?? undefined}>
-                    <strong>Failing ×{item.consecutive_failures}</strong>
-                    {" · "}
-                    <span className="muted">{sentence}</span>
+                    <strong>{sentence}</strong>
+                    <span className="muted">
+                        {" · "}
+                        {item.last_success_at ? <When at={item.last_success_at} prefix="failing since last copy " /> : "never copied"}
+                        {` · ${plural(item.consecutive_failures, "check")}`}
+                    </span>
                 </span>
                 <span className="banner-end">
-                    {item.last_checked_at ? (
-                        <span className="muted hide-phone">
-                            <When at={item.last_checked_at} prefix="checked " />
-                        </span>
-                    ) : null}
-                    <button type="button" className="btn sm" onClick={onRetry} disabled={checking} aria-busy={checking || undefined}>
+                    <button type="button" className="btn sm" onClick={onCheck} disabled={checking} aria-busy={checking || undefined} aria-label={checking ? "Checking…" : "Check now"}>
                         {checking ? <Spinner size={13} /> : <IconRotate size={14} />}
-                        {checking ? "Checking…" : "Retry now"}
+                        <span className="hide-phone">{checking ? "Checking…" : "Check now"}</span>
                     </button>
                 </span>
             </div>
@@ -347,31 +390,31 @@ function StatusStrip({ item, checking, onRetry }: { item: ItemDetail; checking: 
     return null;
 }
 
-function ItemSkeleton() {
+/** Before anything is known about the item: the header row, the tabs and a list, in their places. */
+function ItemSkeleton({ kind, name }: { kind: Kind; name: string }) {
     return (
-        <div aria-busy="true" className="delayed">
+        <div className="item" aria-busy="true">
             <div className="item-header">
-                <div className="item-title">
-                    <Skeleton width={18} height={18} />
-                    <Skeleton width={220} height={20} />
-                </div>
-                <div className="item-meta">
-                    <Skeleton width={360} height={12} />
-                </div>
+                <KindIcon kind={kind} size={16} />
+                <h1 className="item-heading">{name}</h1>
+                <Skeleton width={56} height={18} />
+                <span className="item-meta">
+                    <Skeleton width={260} />
+                </span>
             </div>
-            <div className="tabs">
-                <div className="tabs-inner">
-                    {[44, 64, 76, 64, 66].map((width, index) => (
-                        <span className="tab" key={index}>
-                            <Skeleton width={width} height={12} />
-                        </span>
-                    ))}
+            {kind === "github" ? (
+                <div className="tabs">
+                    <div className="tabs-inner">
+                        {[44, 64, 76, 64, 66].map((width, index) => (
+                            <span className="tab" key={index}>
+                                <Skeleton width={width} height={12} />
+                            </span>
+                        ))}
+                    </div>
                 </div>
-            </div>
+            ) : null}
             <div className="tab-body">
-                <div className="list">
-                    <SkeletonList rows={8} />
-                </div>
+                <TabSkeleton tab="code" />
             </div>
         </div>
     );

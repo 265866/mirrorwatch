@@ -10,8 +10,8 @@ export interface ToastAction {
 
 export interface Toast {
     id: number;
-    /** An item the message is about, shown first as a link. */
-    subject?: { label: string; href: string };
+    /** An item the message is about, shown first; a link unless the page already shows it. */
+    subject?: { label: string; href?: string };
     message: string;
     tone: Tone | null;
     action?: ToastAction;
@@ -33,13 +33,13 @@ export function dismissToast(id: number) {
 
 /**
  * Confirms an action in one line at the bottom of the window. At most two show; each goes after
- * 4 s, or 3 s on a phone, where it sits over the list.
+ * 4 s, or 3 s on a phone, where it sits over the list. One with Undo stays 6 s.
  */
 export function toast(message: string, options: { tone?: Tone; subject?: Toast["subject"]; action?: ToastAction } = {}) {
     const id = nextId++;
     toasts = [...toasts.slice(-1), { id, message, tone: options.tone ?? null, subject: options.subject, action: options.action }];
     emit();
-    window.setTimeout(() => dismissToast(id), PHONE.matches ? 3000 : options.action?.run ? 6000 : 4000);
+    window.setTimeout(() => dismissToast(id), options.action?.run ? 6000 : PHONE.matches ? 3000 : 4000);
 }
 
 export function useToasts() {

@@ -192,12 +192,6 @@ export const IconSettings = icon(
         <circle cx="12" cy="12" r="3" />
     </>,
 );
-export const IconGitCommit = icon(
-    <>
-        <circle cx="12" cy="12" r="3" />
-        <path d="M3 12h6M15 12h6" />
-    </>,
-);
 export const IconSearch = icon(
     <>
         <circle cx="11" cy="11" r="8" />

@@ -45,20 +45,25 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                 )}
                 <div className="commit-head-actions">
                     {path ? (
-                        <Link className="btn sm" href={withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}>
+                        <Link className="btn sm" href={withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Commits that changed ${path}`}>
                             <IconHistory size={14} />
-                            History of <span className="mono">{path}</span>
+                            File history
                         </Link>
                     ) : null}
                     {commit?.parents.map((parentOid, index) => (
                         <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Parent commit ${parentOid}`}>
                             <IconArrowLeft size={14} />
-                            {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"} <span className="hash hide-phone">{shortOid(parentOid)}</span>
+                            <span>
+                                {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"}
+                                <span className="hash hide-phone"> {shortOid(parentOid)}</span>
+                            </span>
                         </Link>
                     ))}
                     <Link className="btn sm" href={withQuery(base, { oid })}>
                         <IconFolder size={14} />
-                        Browse<span className="hide-phone"> files</span>
+                        <span>
+                            Browse<span className="hide-phone"> files</span>
+                        </span>
                     </Link>
                     <a className="btn sm" href={repoApi(item.name).archive(oid)} download>
                         <IconDownload size={14} />

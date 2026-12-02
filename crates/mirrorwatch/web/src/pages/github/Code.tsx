@@ -9,6 +9,7 @@ import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib
 import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
+import { About } from "../../components/ItemFacts";
 import type { GithubDetail } from "../Item";
 import { Pickers, useSelection } from "./selection";
 
@@ -96,6 +97,7 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         [selection.pinned, selection.oid, selection.ref, here],
     );
 
+    const repoName = item.name.split("/")[1] ?? item.name;
     const historyHref = withQuery(`${itemHref("github", item.name)}/commits`, {
         snapshot: params.get("snapshot"),
         ref: params.get("ref"),
@@ -105,14 +107,17 @@ export function CodeTab({ item }: { item: GithubDetail }) {
 
     return (
         <div ref={anchor} className={file ? "tab-stack file-open" : "tab-stack"}>
+            {!file && !path ? <About item={item} /> : null}
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
-                <Breadcrumbs repo={item.name.split("/")[1] ?? item.name} path={file ?? path} dirHref={dirHref} />
+                {file ? null : <Breadcrumbs repo={repoName} path={path} dirHref={dirHref} />}
                 <div className="toolbar-end">
-                    <Link className="btn sm" href={historyHref} title={`Commits that changed ${file ?? (path || "the repository")}`} aria-label="History">
-                        <IconHistory size={14} />
-                        <span className="hide-phone">History</span>
-                    </Link>
+                    {file ? null : (
+                        <Link className="btn sm" href={historyHref} title={`Commits that changed ${path || "the repository"}`} aria-label="History">
+                            <IconHistory size={14} />
+                            <span className="hide-phone">History</span>
+                        </Link>
+                    )}
                     {selection.oid ? (
                         <a className="btn sm" href={repo.archive(selection.oid)} download title={`.tar.gz of ${shortOid(selection.oid)}`} aria-label="Download .tar.gz">
                             <IconDownload size={14} />
@@ -130,14 +135,14 @@ export function CodeTab({ item }: { item: GithubDetail }) {
             {selection.error ? <ErrorState message={selection.error} status={selection.errorStatus} onRetry={selection.retry} /> : null}
             <div className="code-card">
                 {selection.oid ? (
-                    <>
-                        <LastCommit name={item.name} oid={selection.oid} path={file ?? path} />
-                        {file ? (
-                            <Blob name={item.name} oid={selection.oid} path={file} onMissing={onMissing} historyHref={historyHref} />
-                        ) : (
+                    file ? (
+                        <Blob name={item.name} repoName={repoName} oid={selection.oid} path={file} onMissing={onMissing} historyHref={historyHref} dirHref={dirHref} />
+                    ) : (
+                        <>
+                            <LastCommit name={item.name} oid={selection.oid} path={path} />
                             <Tree name={item.name} oid={selection.oid} path={path} hrefWith={hrefWith} onMissing={onMissing} />
-                        )}
-                    </>
+                        </>
+                    )
                 ) : selection.error ? null : (
                     <>
                         <div className="last-commit">
@@ -238,7 +243,64 @@ function Tree({
     );
 }
 
-function Blob({ name, oid, path, onMissing, historyHref }: { name: string; oid: string; path: string; onMissing: (path: string) => void; historyHref: string }) {
+/** The file's folders as links, then its name; the repository's own name only on a wide screen. */
+function FilePath({ repo, path, dirHref }: { repo: string; path: string; dirHref: (dir: string) => string }) {
+    const parts = path.split("/");
+    const name = parts.pop() ?? path;
+    return (
+        <span className="file-path mono" title={path}>
+            <span className="file-path-dirs">
+                <Link className="file-path-root" href={dirHref("")}>
+                    {repo}
+                </Link>
+                <span className="file-path-sep file-path-root">/</span>
+                {parts.map((part, index) => {
+                    const dir = parts.slice(0, index + 1).join("/");
+                    return (
+                        <span key={dir} className="file-path-part">
+                            <Link href={dirHref(dir)}>{part}</Link>
+                            <span className="file-path-sep">/</span>
+                        </span>
+                    );
+                })}
+            </span>
+            <span className="file-path-name">{name}</span>
+        </span>
+    );
+}
+
+/** The commit that last changed the file, inline in the file bar: who, what, which and when. */
+function FileCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
+    const log = useApi<Log>(repoApi(name).log(oid, 0, path));
+    const commit = log.data?.commits[0];
+    if (!commit) return <span className="file-commit">{log.error ? null : <Skeleton width={220} />}</span>;
+    return (
+        <Link className="file-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} title={`${commit.subject} · ${commit.author}`}>
+            <span className="file-commit-author">{commit.author}</span>
+            <span className="file-commit-subject">{commit.subject}</span>
+            <span className="hash">{shortOid(commit.oid)}</span>
+            <When at={commit.authored_at} />
+        </Link>
+    );
+}
+
+function Blob({
+    name,
+    repoName,
+    oid,
+    path,
+    onMissing,
+    historyHref,
+    dirHref,
+}: {
+    name: string;
+    repoName: string;
+    oid: string;
+    path: string;
+    onMissing: (path: string) => void;
+    historyHref: string;
+    dirHref: (dir: string) => string;
+}) {
     const blob = useApi<BlobView>(repoApi(name).blob(oid, path));
     const [lines, setLines] = useLineHash();
     useEffect(() => {
@@ -251,17 +313,17 @@ function Blob({ name, oid, path, onMissing, historyHref }: { name: string; oid: 
         <div className="blob">
             <div className="file-bar">
                 <IconFile size={15} />
-                <span className="file-bar-name mono" title={path}>
-                    {path.includes("/") ? <span className="file-bar-dir phone-inline">{path.slice(0, path.lastIndexOf("/") + 1)}</span> : null}
-                    {fileName}
-                </span>
+                <FilePath repo={repoName} path={path} dirHref={dirHref} />
+                <CopyButton value={path} label="Copy path" />
                 <span className="file-bar-meta">
                     {view ? formatBytes(view.size) : null}
                     {lineCount !== null ? ` · ${formatCount(lineCount)} ${lineCount === 1 ? "line" : "lines"}` : null}
                 </span>
+                <FileCommit name={name} oid={oid} path={path} />
                 <span className="file-bar-end">
-                    <Link className="btn icon sm phone-only" href={historyHref} aria-label="History" title={`Commits that changed ${path}`}>
+                    <Link className="btn sm" href={historyHref} aria-label="History" title={`Commits that changed ${path}`}>
                         <IconHistory size={14} />
+                        <span className="hide-phone">History</span>
                     </Link>
                     <a className="btn icon sm phone-only" href={repoApi(name).archive(oid)} download aria-label="Download .tar.gz" title={`.tar.gz of ${shortOid(oid)}`}>
                         <IconFileArchive size={14} />

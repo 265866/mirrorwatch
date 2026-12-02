@@ -6,7 +6,10 @@ export type Tone = "ok" | "warning" | "danger" | "gone" | "neutral";
 export const FAILURE_ALERT_THRESHOLD = 3;
 
 export interface ItemStatus {
+    /** With the failure count, for lists: "Failing ×7". */
     label: string;
+    /** Without it, where a banner beside it gives the count: "Failing". */
+    word: string;
     tone: Tone;
     /** Sorts the overview: what needs attention first. */
     rank: number;
@@ -20,19 +23,20 @@ export function itemStatus(item: ItemSummary): ItemStatus {
 }
 
 function baseStatus(item: ItemSummary): ItemStatus {
-    if (item.availability === "taken_down") return { label: "Taken down", tone: "danger", rank: 0, attention: true };
-    if (item.availability === "gone") return { label: "Gone", tone: "gone", rank: 1, attention: true };
+    if (item.availability === "taken_down") return { label: "Taken down", word: "Taken down", tone: "danger", rank: 0, attention: true };
+    if (item.availability === "gone") return { label: "Gone", word: "Gone", tone: "gone", rank: 1, attention: true };
     if (item.consecutive_failures > 0) {
         const attention = item.consecutive_failures >= FAILURE_ALERT_THRESHOLD;
         return {
             label: item.consecutive_failures === 1 ? "Failed once" : `Failing ×${item.consecutive_failures}`,
+            word: item.consecutive_failures === 1 ? "Failed once" : "Failing",
             tone: "warning",
             rank: attention ? 2 : 3,
             attention,
         };
     }
-    if (item.availability === "unknown") return { label: "Not checked", tone: "neutral", rank: 4, attention: false };
-    return { label: "Up", tone: "ok", rank: 5, attention: false };
+    if (item.availability === "unknown") return { label: "Not checked", word: "Not checked", tone: "neutral", rank: 4, attention: false };
+    return { label: "Up", word: "Up", tone: "ok", rank: 5, attention: false };
 }
 
 export function itemHref(kind: Kind, name: string) {

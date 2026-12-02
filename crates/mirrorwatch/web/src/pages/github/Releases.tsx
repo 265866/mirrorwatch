@@ -1,19 +1,22 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { blobUrl } from "../../api/client";
+import { blobUrl, releaseArchiveUrl } from "../../api/client";
 import type { Release } from "../../api/types";
 import { DownloadRow } from "../../components/DownloadRow";
 import { Markdown } from "../../components/Markdown";
+import { IconDownload } from "../../components/icons";
 import { Badge, Empty } from "../../components/ui";
 import { formatFull, formatWhen } from "../../lib/format";
+import { Link } from "../../lib/router";
+import { itemHref } from "../../lib/status";
 import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
 export function ReleasesTab({ item }: { item: GithubDetail }) {
-    if (item.releases.length === 0) return <Empty>{item.releases_kept ? "No releases" : "Releases aren't kept for this repository"}</Empty>;
+    if (item.releases.length === 0) return <Empty>{item.releases_kept ? "No releases" : "Releases are off for this repository"}</Empty>;
     return (
         <div className="releases">
             {item.releases.map((release, index) => (
-                <ReleaseCard key={release.id} release={release} latest={index === 0 && !release.prerelease && !release.draft} />
+                <ReleaseCard key={release.id} name={item.name} release={release} latest={index === 0 && !release.prerelease && !release.draft} />
             ))}
         </div>
     );
@@ -26,13 +29,18 @@ function extraName(release: Release) {
     return name;
 }
 
-function ReleaseCard({ release, latest }: { release: Release; latest: boolean }) {
+function ReleaseCard({ name: repo, release, latest }: { name: string; release: Release; latest: boolean }) {
     const now = useNow();
     const name = extraName(release);
+    const codeHref = `${itemHref("github", repo)}?ref=${encodeURIComponent(`refs/tags/${release.tag_name}`)}`;
     return (
         <article className="card release">
             <header className="release-head">
-                <h3 className="release-tag mono">{release.tag_name}</h3>
+                <h3 className="release-tag mono">
+                    <Link href={codeHref} title={`The code at ${release.tag_name}`}>
+                        {release.tag_name}
+                    </Link>
+                </h3>
                 {name ? <span className="release-name">{name}</span> : null}
                 {latest ? <Badge>latest</Badge> : null}
                 {release.prerelease ? <Badge>pre-release</Badge> : null}
@@ -41,6 +49,14 @@ function ReleaseCard({ release, latest }: { release: Release; latest: boolean })
                     <time className="release-date" dateTime={release.published_at} title={formatFull(release.published_at)}>
                         {formatWhen(release.published_at, now)}
                     </time>
+                ) : null}
+                {release.assets.length > 0 ? (
+                    <a className="btn sm release-archive" href={releaseArchiveUrl(repo, release.id)} download title={`Every file of ${release.tag_name} in one .tar`}>
+                        <IconDownload size={14} />
+                        <span>
+                            Download all<span className="hide-phone"> (.tar)</span>
+                        </span>
+                    </a>
                 ) : null}
             </header>
             {release.body?.trim() ? <Notes text={release.body.trim()} /> : null}

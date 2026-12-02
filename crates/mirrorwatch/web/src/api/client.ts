@@ -86,6 +86,21 @@ export function repoApi(name: string) {
     };
 }
 
+/** A .tar of a release's kept files. */
+export function releaseArchiveUrl(name: string, release: number) {
+    return `${itemPath("github", name)}/releases/${release}/archive`;
+}
+
+/** A .tar of a model revision's kept files, at their paths. */
+export function revisionArchiveUrl(name: string, revision: string) {
+    return `${itemPath("huggingface", name)}/revisions/${encodeURIComponent(revision)}/archive`;
+}
+
+/** Where `owner/name` exists, to pick the kind when adding. */
+export function lookupUrl(name: string) {
+    return `/api/lookup?${query({ name })}`;
+}
+
 export function blobUrl(sha256: string, name: string, inline = false) {
     const params: Record<string, string> = { name };
     if (inline) params.inline = "1";
