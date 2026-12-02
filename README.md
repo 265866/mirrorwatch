@@ -6,53 +6,99 @@
 Keeps local copies of watched GitHub repositories and Hugging Face models, and alerts on Discord
 when one is taken down.
 
-> **To write:** the opening, in a paragraph or two that start from the sentence above. A stranger
-> reads it to decide whether this is for them, so say, with every claim checked against the code
-> and every value, such as an interval, a port or a path, copied from it rather than from memory:
->
-> - if it's mainly one owner's configuration that a program acts on, say so, since its honest Quick
->   start is then how a change is made here;
-> - who it's for, and what it does for them, in their words rather than the code's;
-> - how it differs from what they'd use instead, named, or by kind when you can't vouch for the
->   comparison;
-> - its limits: what it doesn't do, and what it never sends, stores or logs;
-> - if it spends money, such as on paid API calls, say what on, and whether the Quick start can
->   spend it by accident;
-> - what it contacts, and what it does, with no key, credentials or login.
+mirrorwatch is for one person or a small group who want their own copy of GitHub repositories
+and Hugging Face models that might be taken down, such as projects that draw DMCA notices. You
+list what to watch in a TOML file. Every pass, by default once an hour, mirrorwatch checks each
+item, keeps whatever changed, and posts to a Discord channel when an item is taken down,
+disappears, comes back, or keeps failing.
 
-> **To write:** the features, as a list: a bullet for each thing a person can do with it, most
-> important first. One suggestion, not a rule: a bold lead, a sentence, and a link to the page or
-> section that says more. Write the list this project needs.
+A plain `git clone --mirror` that you update on a schedule loses history when an owner
+force-pushes it away, which is how owners comply with a notice that names some files. mirrorwatch
+never deletes: each ref that changed upstream is kept under its own snapshot. It only keeps what you
+list, and only from the moment you list it, so it can't recover something taken down before that.
+It keeps code and release files, not issues, pull requests or wikis. For a Hugging Face model it
+keeps the `main` branch's revision at each pass, not other branches or revisions between passes,
+and no datasets or Spaces. It checks items one at a time, so a large download delays the items
+after it. It serves nothing and publishes nothing. Without tokens it still works, within
+GitHub's 60 API requests an hour, and without the gated models Hugging Face holds back.
 
-> **To write:** the sample: what it produces, such as a request and its response, a message it
-> sends or a file it writes, in a fenced code block, from a real run on invented data.
+- **Keeps every version of a repository's code.** Each pass that sees a branch or tag move keeps
+  the new ref under `refs/snapshots/<time>/`, including Git LFS files. See
+  [Design](docs/design.md#architecture).
+- **Keeps release files and model revisions.** Each file is stored once by its SHA-256, checked
+  against the digest GitHub or Hugging Face lists when it lists one (GitHub doesn't for files
+  uploaded before mid-2025), and compressed with zstd when that saves space.
+- **Alerts on Discord.** A takedown alert names the reason and links the DMCA notice GitHub
+  publishes. Each change alerts once, not every pass.
+- **Spends little of the sites' limits.** An unchanged repository costs one counted API request
+  and a `git ls-remote`. Its releases cost a conditional request, which GitHub doesn't count when
+  it comes with a token.
+- **Records everything in SQLite.** `mirrorwatch.db` holds each item's status and last check,
+  and every ref change, release, model revision, stored file, alert and pass, ready for a
+  dashboard to read.
+
+A takedown alert, as Discord shows it, for a made-up repository:
+
+```text
+**github:example-org/emulator** was taken down. Reason: dmca. Notice: https://github.com/github/dmca/blob/master/2026/12/2026-12-01-example.md
+Last successful copy: 2026-12-01T17:00:04Z
+```
 
 ## Quick start
 
-> **To write:** the shortest path from nothing to something the reader can see work, as numbered
-> steps with commands to copy, starting with what the reader needs, every tool the commands call
-> included, such as curl or jq. Say how to remove it, after the last step or in its own section.
-> Depth, such as every option or platform, goes on a page under `docs/`, with an entry under
-> Documentation. When what the reader needs, or where its files live and how to remove it, runs past
-> a few lines, give it a section of its own between Quick start and Documentation, such as
-> `## Requirements`, and add it to `readme_sections` in `Cargo.toml`.
-> For this service, cover:
->
-> - how it's reached, and how a reader consumes what it produces: its port, its authentication
->   and the credentials each install path has, and any proxy in front;
-> - the configuration that matters: the environment variables, where its data persists, and how
->   much that grows per day;
-> - the long-running install, such as a deploy kit or a systemd unit, if it isn't the Quick start,
->   and what that host needs, such as memory and disk;
-> - the outside services it calls: their keys and quotas, and the load it puts on them;
-> - what a restart or a reboot does, what it misses while it's down, and how it relates to other
->   copies of it, such as a secondary;
-> - how a new user gets a database or other state the program won't create itself, with any
->   container image named in full, such as `docker.io/library/postgres`, which stock Podman needs;
-> - the last step: a health check, or a request and its response.
->
-> Show the command that runs the image, and link [Container image](docs/install.md) for its tags
-> and digest and [Verify a release](docs/verifying-releases.md) for checking it.
+You need Linux with Podman 5, systemd user services, and git, plus disk space for what you watch:
+code is small, while a large model can take hundreds of GB. mirrorwatch publishes no port; you
+read what it does in Discord, its log and its database.
+
+1. Get the deploy kit:
+
+   ```sh
+   git clone https://github.com/265866/mirrorwatch.git
+   ```
+
+2. Let your user's services run without a login session, then install:
+
+   ```sh
+   loginctl enable-linger "$USER"
+   mirrorwatch/crates/mirrorwatch/deploy/install.sh
+   ```
+
+   This pulls `ghcr.io/265866/mirrorwatch:latest`, creates `~/services/mirrorwatch`, and starts
+   the `mirrorwatch` user service, which checks daily for a new image.
+
+3. Put your credentials in `~/services/mirrorwatch/secrets/mirrorwatch.env`, then run
+   `systemctl --user restart mirrorwatch`. Each is optional:
+   - `GITHUB_TOKEN`: a [fine-grained token](https://github.com/settings/personal-access-tokens)
+     with no permissions added. It raises the API limit from 60 to 5,000 requests an hour.
+   - `HF_TOKEN`: a Hugging Face read token, for gated models whose terms you accepted.
+   - `DISCORD_WEBHOOK_URL`: the channel's webhook. Without it, alerts only reach the log.
+
+4. List what to watch in `~/services/mirrorwatch/config/mirrorwatch.toml`. The next pass reads
+   it; no restart is needed:
+
+   ```toml
+   [[github]]
+   repo = "owner/name"
+   note = "why it's on the list"
+
+   [[huggingface]]
+   model = "owner/name"
+   ```
+
+5. Check it's running:
+
+   ```sh
+   systemctl --user status mirrorwatch
+   tail ~/services/mirrorwatch/logs/container.log
+   ```
+
+   A pass logs `finished a pass items=<n> failures=0`.
+
+A restart loses nothing: an interrupted download starts over at the next pass, and items are only
+checked while it runs. The kit's [README](crates/mirrorwatch/deploy/README.md) covers what runs,
+where the data lives, how to read it back, and how to remove the service. To run the image
+without the kit, see [Container image](docs/install.md), and check the image first as
+[Verify a release](docs/verifying-releases.md) shows.
 
 ## Documentation
 

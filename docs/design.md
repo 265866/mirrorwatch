@@ -5,13 +5,117 @@ describes.
 
 ## Goals
 
-What mirrorwatch is for, who uses it, and the requirements it must meet.
+mirrorwatch keeps a private copy of GitHub repositories and Hugging Face models that someone chose
+to watch, because they might be taken down, and says when one is. It must:
+
+- never lose a version it once kept, even when the owner rewrites history upstream;
+- tell a takedown (GitHub's HTTP 451, a model Hugging Face disabled) from a deletion (404), and
+  link the notice when the site gives one;
+- alert once per change, not once per pass;
+- run unattended in a read-only container, recover from a restart without help, and stay within
+  the sites' free rate limits for a watchlist of a few hundred items;
+- record what it knows where a later dashboard can read it.
+
+It doesn't discover what to watch, serve what it kept, or keep issues, pull requests, wikis,
+datasets or Spaces. For a model it keeps the `main` branch's revision at each pass; another
+branch, or a revision that came and went between passes, isn't kept.
 
 ## Architecture
 
-The crates, the data that moves between them, and which crate owns each responsibility.
+`crates/mirrorwatch` is the binary: `run` (the default) starts the service, `health` is the
+container's healthcheck, `--version` prints the version. Everything else is in
+`crates/mirrorwatch_core`:
+
+| Module | Owns |
+| --- | --- |
+| `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. |
+| `secrets` | `GITHUB_TOKEN`, `HF_TOKEN` and `DISCORD_WEBHOOK_URL`, which no log or `Debug` prints. |
+| `service` | The loop: a pass every `interval_minutes`, the config read again before each, a heartbeat every 30 s. |
+| `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
+| `archiver` | One pass: each item in turn, availability, what changed, failure counting, alerts. |
+| `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
+| `git_mirror` | The bare repository per GitHub repository, and `git` itself. |
+| `download`, `blob_store` | Streaming a file to disk while hashing it, and storing it by digest. |
+| `database` | `mirrorwatch.db`: the schema and every query. |
+| `availability` | The availability states and which change alerts. |
+| `discord_webhook` | Posting an alert. |
+
+A pass for a GitHub repository:
+
+1. `GET /repos/{owner}/{repo}`. A 451, a 403 that names a block, or a repository GitHub marks
+   `disabled` records the item as taken down, with GitHub's reason and notice link; a 404 as
+   gone. Either way the pass moves on: there is nothing to fetch.
+2. `git ls-remote` of its branches and tags. When they match the refs the database recorded,
+   nothing is fetched.
+3. Otherwise `git fetch` into `refs/incoming/`, a diff against the recorded refs, and one
+   `git update-ref --stdin` that keeps each new or moved ref under `refs/snapshots/<UTC time>/`
+   and removes `refs/incoming/`. A deleted ref is recorded in the database as a change to nothing;
+   its commits stay in the earlier snapshot.
+4. `git lfs fetch --all` for the changed refs, when one of their `.gitattributes` uses LFS. The
+   database records the snapshot first, and marks the LFS fetch owed until it succeeds; an owed
+   fetch is retried every pass for all refs, without a new snapshot, and fails the check until it
+   works.
+5. The releases, with the first page's `ETag`, so an unchanged list costs a 304 that GitHub doesn't
+   count when the request comes with a token. Once a day the list is read in full, since the
+   `ETag` only covers the first page. Each new file is downloaded, checked against GitHub's
+   digest, and stored. A file that fails doesn't stop the others; the scan then isn't recorded
+   as complete, so the next pass tries again.
+
+A pass for a Hugging Face model reads `/api/models/{id}?blobs=true`. A model marked `disabled`,
+or a 403 whose `X-Error-Message` says disabled, is taken down; a 401 or 404 is gone. The Hub also
+answers 401 to a rejected token, so a 401 with `HF_TOKEN` set is asked again without it, and a
+model that answers then makes the check fail with "the Hub rejected `HF_TOKEN`" instead. When the revision differs from the last complete one, each file the
+database doesn't have for it is downloaded from `/resolve/<revision>/<path>` and checked: a large
+file against its SHA-256, a small one against its git blob id. A file already stored under that
+SHA-256 isn't downloaded again. The revision is marked complete only when every file is kept.
+
+A check that finds the item up and keeps what changed is a success, and sets `last_success_at`,
+which alerts quote as the last successful copy. A check that finds it down ends a run of failures
+without counting as a copy. Any error fails the check, and the third failure in a row alerts.
+A download needs twice its size plus `reserve_gb` free, since compressing it makes a second copy,
+and a git fetch needs `reserve_gb` free.
+
+Alerts go into the `alerts` table first and are sent after each item, oldest first. One that
+Discord refuses waits for the next try.
 
 ## Decisions
 
-One entry per decision a newcomer would question: what was chosen, what else was considered, and
-why.
+- **Snapshots of changed refs, not of every ref.** Copying every ref on every change would add
+  thousands of refs a day for a repository with many tags. Only the refs that moved are kept, and
+  the database's `git_ref_changes` holds the history of each ref, from which the state at any
+  snapshot follows. Snapshot names are `YYYYMMDDTHHMMSSZ`, with `-001` and up when two land in
+  one second, so they sort in time order.
+- **Fetch into `refs/incoming/`, then keep the diff.** Fetching straight into a snapshot
+  namespace would need the changed refs before the fetch, and `ls-remote` can race a push. The
+  diff is taken against what the fetch actually brought. A crash between the fetch and the update
+  leaves `refs/incoming/`, which the next sync clears, and the database, written after git,
+  never names a ref git lacks.
+- **The `git` CLI, not a Rust git library.** gitoxide's HTTP transport is blocking and its own
+  docs don't call it production-ready, and neither it nor libgit2 fetches Git LFS. The image
+  installs Debian's `git` and `git-lfs` through trellis's `packages` answer. Every git command
+  runs without the system or user git settings, never prompts, and gets the token through
+  `GIT_CONFIG_*` environment variables as an `http.<github>/.extraheader`, so it isn't in the
+  process arguments and goes only to the git host. `gc.pruneExpire=never` and the reflog settings
+  keep git's own maintenance from deleting anything.
+- **A content-addressed store, compressed per file.** Release files and model weights repeat
+  across releases and revisions. Storing each by SHA-256 keeps one copy; a live run kept jq's 229
+  release files as 212. Each file is compressed with zstd, with long-distance matching, only when
+  an 8 MiB sample shrinks below 97% and the whole file below 95%, so archives and installers that
+  are already compressed stay as they are. The data disk is ext4, with no compression of its own.
+- **SQLite.** One file, no server, readable while the service runs (WAL mode), and enough for a
+  dashboard to come.
+- **Plain HTTP calls, not the sites' crates.** `octocrab` drops the `block` object of a 451, which
+  holds the notice link, and returns no `ETag` for releases. `hf-hub` 1.0.0 drops the LFS digest of
+  tree entries. Each needed call is a few lines with `reqwest`.
+- **A heartbeat file, not a port, and no configuration in the healthcheck.** The service has no
+  reason to listen on the network yet, so `mirrorwatch health` reads the time the service last
+  wrote to `/tmp/mirrorwatch.heartbeat`, or the file `MIRRORWATCH_HEARTBEAT` names. It reads no
+  configuration: a broken `mirrorwatch.toml` is something the running service rides out on its last
+  good settings, and a healthcheck that failed on it would have the container killed and then
+  refused at start.
+- **Alerts on changes only.** An item that stays down, or keeps failing, alerts once. Failures
+  alert at the third in a row, so one network error doesn't page anyone. An availability change
+  and its alert are written in one transaction, so a crash can't record one without the other.
+- **One item at a time.** Requests go out one at a time, as GitHub asks. A large model download
+  delays the items after it until it finishes, and a stopped download starts over at the next
+  pass.

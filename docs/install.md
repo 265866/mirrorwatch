@@ -19,13 +19,25 @@ pulling the tag again brings Debian's fixes. The release's notes name each rebui
 
 ## Run the image
 
+The image runs as user 65532 and writes to `/data`, and to `/tmp`, where it keeps the heartbeat
+`mirrorwatch health` reads; with `--read-only`, give it a `tmpfs` there. It reads its settings
+from `/config/mirrorwatch.toml`, or the file `MIRRORWATCH_CONFIG` names, and its credentials from
+the environment. Create a `data` directory that user can write, and `config/mirrorwatch.toml` from
+[the example](../crates/mirrorwatch/deploy/mirrorwatch.toml.example). Mount the directory rather
+than the file, so an edit saved by any editor reaches the running container:
+
 ```sh
-docker run -d --name mirrorwatch --restart unless-stopped \
+docker run -d --name mirrorwatch --restart unless-stopped --read-only --tmpfs /tmp \
+  -v "$PWD/config:/config:ro" \
+  -v "$PWD/data:/data" \
+  -e GITHUB_TOKEN -e HF_TOKEN -e DISCORD_WEBHOOK_URL \
+  --health-cmd '/usr/local/bin/mirrorwatch health' --health-interval 60s \
   ghcr.io/265866/mirrorwatch:<minor>
 ```
 
 Replace `<minor>` with the latest release's minor version, such as `1.4`, so updates within it
-arrive when you pull.
+arrive when you pull. On a host with systemd and Podman, the
+[deploy kit](../crates/mirrorwatch/deploy/README.md) does this for you.
 
 Podman takes the same arguments. Check the image first as [Verify a release](verifying-releases.md)
 shows.
