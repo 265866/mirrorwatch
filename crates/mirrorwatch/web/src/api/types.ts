@@ -22,6 +22,8 @@ export interface ItemSummary {
     /** The last check that found the item up and kept what changed. */
     last_success_at: string | null;
     consecutive_failures: number;
+    /** When the current run of failed checks began; null unless the last check failed. */
+    failing_since: string | null;
     last_error: string | null;
     /** Git snapshots for a repository, revisions for a model. */
     versions: number;

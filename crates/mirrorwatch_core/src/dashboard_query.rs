@@ -40,6 +40,7 @@ pub struct ItemSummary {
     last_checked_at: Option<String>,
     last_success_at: Option<String>,
     consecutive_failures: i64,
+    failing_since: Option<String>,
     last_error: Option<String>,
     versions: i64,
     files: i64,
@@ -180,6 +181,7 @@ pub struct PassView {
 const SUMMARY: &str = "
 SELECT i.key, i.kind, i.name, i.note, i.watched, i.availability, i.availability_detail,
        i.availability_changed_at, i.last_checked_at, i.last_success_at, i.consecutive_failures,
+       i.failing_since,
        i.last_error,
        CASE i.kind
            WHEN 'github' THEN (SELECT COUNT(DISTINCT snapshot) FROM git_ref_changes
@@ -219,6 +221,7 @@ fn summary(row: &SqliteRow) -> Result<ItemSummary> {
         last_checked_at: row.try_get("last_checked_at")?,
         last_success_at: row.try_get("last_success_at")?,
         consecutive_failures: row.try_get("consecutive_failures")?,
+        failing_since: row.try_get("failing_since")?,
         last_error: row.try_get("last_error")?,
         versions: row.try_get("versions")?,
         files: row.try_get("files")?,

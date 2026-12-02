@@ -125,6 +125,10 @@ WHERE git_ref_changes.item_key = history.item_key
 CREATE INDEX git_ref_changes_forced ON git_ref_changes (item_key, snapshot) WHERE forced = 1;
 ALTER TABLE items ADD COLUMN git_bytes INTEGER NOT NULL DEFAULT 0;
 ",
+    r"
+ALTER TABLE items ADD COLUMN failing_since TEXT;
+UPDATE items SET failing_since = last_checked_at WHERE consecutive_failures > 0;
+",
 ];
 
 /// The connection pool to `mirrorwatch.db`.
@@ -386,7 +390,8 @@ impl Database {
     /// Fails on a database error.
     pub async fn clear_failures(&self, key: &str) -> Result<()> {
         sqlx::query(
-            "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL
+            "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL,
+                 failing_since = NULL
              WHERE key = ?",
         )
         .bind(key)
@@ -422,7 +427,7 @@ impl Database {
             .await?;
         sqlx::query(
             "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL,
-                 last_success_at = ?2, last_checked_at = ?2
+                 failing_since = NULL, last_success_at = ?2, last_checked_at = ?2
              WHERE key = ?1",
         )
         .bind(key)
@@ -436,7 +441,9 @@ impl Database {
         Ok(())
     }
 
-    /// Records a failed check, and returns how many have failed in a row.
+    /// Records a failed check, and returns how many have failed in a row. The first failure of
+    /// a run sets `failing_since`, and the ones after keep it; any check that doesn't fail clears
+    /// it.
     ///
     /// # Errors
     ///
@@ -444,7 +451,9 @@ impl Database {
     pub async fn record_failure(&self, key: &str, error: &str, now: Timestamp) -> Result<u32> {
         let failures: i64 = sqlx::query_scalar(
             "UPDATE items SET consecutive_failures = consecutive_failures + 1, last_error = ?2,
-                 last_checked_at = ?3
+                 last_checked_at = ?3,
+                 failing_since = CASE WHEN consecutive_failures = 0 OR failing_since IS NULL
+                     THEN ?3 ELSE failing_since END
              WHERE key = ?1 RETURNING consecutive_failures",
         )
         .bind(key)

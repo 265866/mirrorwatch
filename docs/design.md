@@ -85,6 +85,9 @@ SHA-256 isn't downloaded again. The revision is marked complete only when every 
 A check that finds the item up and keeps what changed is a success, and sets `last_success_at`,
 which alerts quote as the last successful copy. A check that finds it down ends a run of failures
 without counting as a copy. Any error fails the check, and the third failure in a row alerts.
+The item records when the run of failures began, its first failed check, and clears it at the next
+check that doesn't fail. An item already failing when that column was added starts at its last
+check: the run began then or earlier, and no earlier failed check was recorded.
 A download needs twice its size plus `reserve_gb` free, since compressing it makes a second copy,
 and a git fetch needs `reserve_gb` free.
 

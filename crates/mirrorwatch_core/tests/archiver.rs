@@ -2262,6 +2262,7 @@ fn a_move_kept_before_forced_was_stored_is_marked_by_the_next_pass() {
             "DROP INDEX git_ref_changes_forced;
              ALTER TABLE git_ref_changes DROP COLUMN forced;
              ALTER TABLE items DROP COLUMN git_bytes;
+             ALTER TABLE items DROP COLUMN failing_since;
              PRAGMA user_version = 2;",
         )
         .execute(&pool)
@@ -3088,6 +3089,115 @@ fn a_model_path_that_could_escape_is_left_out_of_the_tar() {
         assert!(
             !harness.dir.path().join("escape.json").exists(),
             "nothing landed outside the directory"
+        );
+    });
+}
+
+#[test]
+fn failing_since_marks_the_start_of_a_run_of_failures() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let key = "github:example-org/tool";
+        let item = async || {
+            let overview = get_json(address, "/api/overview").await;
+            overview_item(&overview, key).clone()
+        };
+
+        let first = item().await;
+        assert!(
+            first["failing_since"].is_string(),
+            "the first failure starts the run: {first}"
+        );
+        assert_eq!(
+            first["failing_since"], first["last_checked_at"],
+            "at the failed check's time"
+        );
+
+        let start = "2000-01-01T00:00:00Z";
+        sqlx::query("UPDATE items SET failing_since = ?")
+            .bind(start)
+            .execute(&raw_database(&harness).await)
+            .await
+            .expect("the start is set back");
+        harness.pass(REPO_LIST).await;
+        let second = item().await;
+        assert_eq!(
+            second["consecutive_failures"], 2,
+            "a second failure: {second}"
+        );
+        assert_eq!(
+            second["failing_since"], start,
+            "a failure that continues the run keeps its start"
+        );
+
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        upstream_repo(&harness, "example-org/tool");
+        harness.pass(REPO_LIST).await;
+        let recovered = item().await;
+        assert_eq!(
+            recovered.get("failing_since"),
+            Some(&Value::Null),
+            "a success ends the run: {recovered}"
+        );
+
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        harness.pass(REPO_LIST).await;
+        assert!(
+            item().await["failing_since"].is_string(),
+            "a new run starts"
+        );
+        harness.fake().repos.remove("example-org/tool");
+        harness.pass(REPO_LIST).await;
+        let gone = item().await;
+        assert_eq!(
+            gone["availability"], "gone",
+            "the repository is gone: {gone}"
+        );
+        assert_eq!(
+            gone.get("failing_since"),
+            Some(&Value::Null),
+            "finding it down ends the run too: {gone}"
+        );
+    });
+}
+
+#[test]
+fn a_failing_item_from_before_failing_since_starts_at_its_last_check() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        drop(harness.pass(REPO_LIST).await);
+        let pool = raw_database(&harness).await;
+        sqlx::raw_sql(
+            "ALTER TABLE items DROP COLUMN failing_since;
+             UPDATE items SET last_checked_at = '2026-01-02T03:04:05Z';
+             PRAGMA user_version = 3;",
+        )
+        .execute(&pool)
+        .await
+        .expect("the database goes back to the schema before failing_since");
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+
+        let overview = get_json(address, "/api/overview").await;
+        assert_eq!(
+            overview_item(&overview, "github:example-org/tool")["failing_since"],
+            "2026-01-02T03:04:05Z",
+            "the migration gives a failing item its last check as the start: {overview}"
         );
     });
 }
