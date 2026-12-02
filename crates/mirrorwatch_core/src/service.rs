@@ -62,8 +62,9 @@ pub async fn run(
             allowed_hosts: web.allowed_hosts,
             wake: wake.clone(),
             checks: checks.clone(),
+            secrets: secrets.clone(),
         },
-    );
+    )?;
     let listener = TcpListener::bind(web.listen).await?;
     tracing::info!(
         items = config.entries().len(),

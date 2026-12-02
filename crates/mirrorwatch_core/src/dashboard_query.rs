@@ -134,6 +134,28 @@ pub struct RevisionView {
     files: Vec<ModelFileView>,
 }
 
+/// A kept release file or model file, for an archive of a release or a revision.
+#[derive(Debug, Clone)]
+pub struct KeptFile {
+    /// Its name in a release, or its path in a model.
+    pub path: String,
+    /// Its digest, which finds it in the blob store.
+    pub sha256: Sha256Digest,
+    /// Its size, decompressed.
+    pub size: u64,
+    /// When it was stored, as RFC 3339.
+    pub stored_at: String,
+}
+
+/// A release and its kept files.
+#[derive(Debug, Clone)]
+pub struct KeptRelease {
+    /// The tag it's attached to.
+    pub tag_name: String,
+    /// Its kept files, by name.
+    pub files: Vec<KeptFile>,
+}
+
 /// An alert.
 #[derive(Debug, Clone, Serialize)]
 pub struct AlertView {
@@ -222,6 +244,17 @@ fn rewrite(row: &SqliteRow) -> Result<Option<Rewrite>> {
         at: snapshot_time(&snapshot),
         snapshot,
     }))
+}
+
+fn kept(row: &SqliteRow) -> Result<KeptFile> {
+    let sha256: String = row.try_get("sha256")?;
+    let size: i64 = row.try_get("size")?;
+    Ok(KeptFile {
+        path: row.try_get("path")?,
+        sha256: Sha256Digest::from_hex(&sha256)?,
+        size: u64::try_from(size)?,
+        stored_at: row.try_get("stored_at")?,
+    })
 }
 
 fn stored(row: &SqliteRow) -> Result<StoredFileView> {
@@ -407,6 +440,68 @@ impl DashboardQuery {
             });
         }
         Ok(views)
+    }
+
+    /// The release `release_id` of `key` with its kept files, or `None` when there's no such
+    /// release.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn release_files(&self, key: &str, release_id: i64) -> Result<Option<KeptRelease>> {
+        let tag_name: Option<String> = sqlx::query_scalar(
+            "SELECT tag_name FROM releases WHERE item_key = ? AND release_id = ?",
+        )
+        .bind(key)
+        .bind(release_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(tag_name) = tag_name else {
+            return Ok(None);
+        };
+        let rows = sqlx::query(
+            "SELECT a.name AS path, b.sha256, b.size, b.stored_at
+             FROM release_assets AS a JOIN blobs AS b ON b.sha256 = a.sha256
+             WHERE a.item_key = ? AND a.release_id = ? ORDER BY a.name",
+        )
+        .bind(key)
+        .bind(release_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let files: Result<Vec<KeptFile>> = rows.iter().map(kept).collect();
+        Ok(Some(KeptRelease {
+            tag_name,
+            files: files?,
+        }))
+    }
+
+    /// The kept files of `key`'s revision `revision`, by path, or `None` when there's no such
+    /// revision. A revision not yet kept in full gives the files kept so far.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn revision_files(&self, key: &str, revision: &str) -> Result<Option<Vec<KeptFile>>> {
+        let known: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM model_revisions WHERE item_key = ? AND revision = ?")
+                .bind(key)
+                .bind(revision)
+                .fetch_optional(&self.pool)
+                .await?;
+        if known.is_none() {
+            return Ok(None);
+        }
+        let rows = sqlx::query(
+            "SELECT f.path, b.sha256, b.size, b.stored_at
+             FROM model_files AS f JOIN blobs AS b ON b.sha256 = f.sha256
+             WHERE f.item_key = ? AND f.revision = ? ORDER BY f.path",
+        )
+        .bind(key)
+        .bind(revision)
+        .fetch_all(&self.pool)
+        .await?;
+        let files: Result<Vec<KeptFile>> = rows.iter().map(kept).collect();
+        Ok(Some(files?))
     }
 
     /// The revisions of `key` with their kept files, newest first.

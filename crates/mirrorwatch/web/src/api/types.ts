@@ -242,6 +242,15 @@ export interface Alert {
     delivered_at: string | null;
 }
 
+/** Whether a name exists on a site: "unknown" when the site couldn't be asked (rate limit, network). */
+export type Presence = "found" | "missing" | "unknown";
+
+/** `GET /api/lookup?name=<owner/name>`: where the name exists, to pick the kind when adding. */
+export interface Lookup {
+    github: Presence;
+    huggingface: Presence;
+}
+
 /** Every error answer: `{ "error": "..." }` with a 4xx or 5xx status. */
 export interface ApiError {
     error: string;
@@ -264,6 +273,10 @@ export interface ApiError {
  * GET    /api/items/github/{owner}/{name}/compare?from=&to=         CompareView
  * GET    /api/items/github/{owner}/{name}/resolve?rev=
  * GET    /api/blobs/{sha256}?name=<file name>[&inline=1]           a stored release or model file
+ * GET    /api/items/github/{owner}/{name}/releases/{id}/archive     download a .tar of the release's kept files
+ * GET    /api/items/huggingface/{owner}/{name}/revisions/{revision}/archive
+ *                                                                  download a .tar of the revision's kept files, at their paths
+ * GET    /api/lookup?name=<owner/name>                             Lookup
  * GET    /api/alerts
  * GET    /api/passes
  * POST   /api/passes                                               start a pass now: 202

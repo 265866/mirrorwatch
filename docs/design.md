@@ -44,6 +44,8 @@ container's healthcheck, `--version` prints the version. Everything else is in
 | `dashboard_query` | The dashboard's read-only queries over `mirrorwatch.db`. |
 | `git_reader` | Trees, files, history, diffs and downloads read from a mirror, for the dashboard. |
 | `config_file` | Watchlist and settings edits from the dashboard, written back to `mirrorwatch.toml`. |
+| `tar_archive` | A `.tar` of stored files, streamed as it's written, for a release's or a model revision's download. |
+| `name_lookup` | Whether a name exists on GitHub and on the Hub, for picking the kind of an item being added. |
 
 `crates/mirrorwatch/web` is the dashboard, a React app that Bun builds into the image. Its
 `src/api/types.ts` is the API's contract, and lists every route.
@@ -179,3 +181,17 @@ Discord refuses waits for the next try.
   is held in memory; when git fails partway, the download breaks rather than ending short. Each
   mirror's `info/attributes` turns off `export-ignore` and `export-subst`, so a repository can't
   hide or rewrite files in its own `.tar.gz` download.
+- **A release or a model revision downloads as one `.tar`.** The `tar` crate writes it on a
+  blocking thread, a few 64 KiB chunks ahead of the client, from the blob store, decompressed on
+  the way. Each file must be the size the database recorded: one shorter or longer, or one that
+  can't be read, breaks the download rather than leaving a short or corrupt archive. Release files
+  keep their names and model files their repository paths. A model's paths come from the Hub, so
+  a path that could leave the directory the archive is unpacked in (`..`, a leading `/`, a `\`
+  or a `:`) is left out with a warning, and the rest still download. A revision not yet kept in
+  full downloads as the files kept so far, the same set its page lists, rather than being refused:
+  for a model taken down partway, those files are all there will be.
+- **Name lookups ask the sites, a little.** When an item is added, the dashboard asks GitHub and
+  the Hub at once whether the name exists there, each for at most 5 s, with the service's tokens.
+  A taken-down repository or a disabled model counts as found. A timeout, rate limit or error
+  answer is unknown and is asked again next time; a found or missing answer is remembered for 10
+  minutes, so typing a name doesn't spend the GitHub requests the passes need.

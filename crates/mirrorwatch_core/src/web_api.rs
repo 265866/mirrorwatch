@@ -5,6 +5,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use async_compression::tokio::bufread::ZstdDecoder;
@@ -15,6 +16,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::fs::File;
@@ -29,14 +31,19 @@ use crate::check_requests::CheckRequests;
 use crate::config::Config;
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
-    DashboardQuery, ItemSummary, PassView, ReleaseView, RevisionView, SnapshotView,
+    DashboardQuery, ItemSummary, KeptFile, PassView, ReleaseView, RevisionView, SnapshotView,
 };
 use crate::database::Database;
 use crate::disk_space;
 use crate::git_mirror::GitMirror;
 use crate::git_reader::{self, GitReader, Resolution};
+use crate::github_client::GitHubClient;
+use crate::hugging_face_client::HuggingFaceClient;
+use crate::name_lookup::{Lookup, NameLookup};
 use crate::repo_name::RepoName;
+use crate::secrets::Secrets;
 use crate::sha256_digest::Sha256Digest;
+use crate::tar_archive::TarArchive;
 use crate::timestamp::Timestamp;
 use crate::watched_item::WatchedItem;
 
@@ -68,6 +75,7 @@ pub struct WebState {
         expect(shared_ownership, reason = "the pass loop takes the same requests")
     )]
     checks: Arc<CheckRequests>,
+    lookup: NameLookup,
 }
 
 /// What the server needs to start.
@@ -94,10 +102,33 @@ pub struct WebOptions {
         expect(shared_ownership, reason = "the pass loop takes the same requests")
     )]
     pub checks: Arc<CheckRequests>,
+    /// The tokens a name lookup asks GitHub and the Hub with.
+    pub secrets: Secrets,
 }
 
 /// The routes, ready to serve.
-pub fn router(database: &Database, options: WebOptions) -> Router {
+///
+/// # Errors
+///
+/// Fails when the HTTP client for name lookups can't be built.
+pub fn router(database: &Database, options: WebOptions) -> Result<Router> {
+    let http = Client::builder()
+        .user_agent(concat!("mirrorwatch/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(5))
+        .build()?;
+    let endpoints = &options.config.endpoints;
+    let lookup = NameLookup::new(
+        GitHubClient::new(
+            http.clone(),
+            &endpoints.github_api,
+            options.secrets.github_token.clone(),
+        ),
+        HuggingFaceClient::new(
+            http,
+            &endpoints.huggingface,
+            options.secrets.huggingface_token.clone(),
+        ),
+    );
     let mirror = GitMirror::new(
         &options.config.data_dir,
         &options.config.endpoints.github_git,
@@ -114,9 +145,10 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         allowed_hosts: options.allowed_hosts,
         wake: options.wake,
         checks: options.checks,
+        lookup,
     });
     let item = "/api/items/github/{owner}/{name}";
-    Router::new()
+    Ok(Router::new()
         .route("/api/overview", routing::get(overview))
         .route(
             "/api/items/{kind}/{owner}/{name}",
@@ -136,6 +168,15 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         .route(&format!("{item}/commit"), routing::get(commit))
         .route(&format!("{item}/compare"), routing::get(compare))
         .route(&format!("{item}/resolve"), routing::get(resolve))
+        .route(
+            &format!("{item}/releases/{{id}}/archive"),
+            routing::get(release_archive),
+        )
+        .route(
+            "/api/items/huggingface/{owner}/{name}/revisions/{revision}/archive",
+            routing::get(revision_archive),
+        )
+        .route("/api/lookup", routing::get(lookup_name))
         .route("/api/blobs/{sha256}", routing::get(stored_file))
         .route("/api/alerts", routing::get(alerts))
         .route("/api/passes", routing::get(passes).post(start_pass))
@@ -148,7 +189,7 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         .route("/api/{*rest}", routing::any(no_route))
         .fallback(routing::get(web_ui))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state)
+        .with_state(state))
 }
 
 #[cfg_attr(
@@ -705,6 +746,115 @@ async fn stored_file(
         Body::from_stream(ReaderStream::new(file))
     };
     Ok(download(body, &name, disposition))
+}
+
+/// The `{owner}/{name}/{id}` of a release route.
+#[derive(Debug, Deserialize)]
+struct ReleasePath {
+    owner: String,
+    name: String,
+    id: u64,
+}
+
+async fn release_archive(
+    State(state): Shared,
+    Path(path): Path<ReleasePath>,
+) -> ApiResult<Response> {
+    let item = watched_item("github", &path.owner, &path.name)?;
+    known(&state, &item).await?;
+    let missing = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            &format!("{item} has no release {}", path.id),
+        )
+    };
+    let id = i64::try_from(path.id).map_err(|_| missing())?;
+    let release = state
+        .query
+        .release_files(&item.key(), id)
+        .await?
+        .ok_or_else(missing)?;
+    let archive = tar_of(&state.blobs, &release.files)?;
+    let tag = release.tag_name.replace('/', "-");
+    Ok(download(
+        Body::from_stream(archive.stream()),
+        &format!("{}-{tag}.tar", item.repo().name()),
+        Disposition::Attachment,
+    ))
+}
+
+/// The `{owner}/{name}/{revision}` of a model revision route.
+#[derive(Debug, Deserialize)]
+struct RevisionPath {
+    owner: String,
+    name: String,
+    revision: String,
+}
+
+async fn revision_archive(
+    State(state): Shared,
+    Path(path): Path<RevisionPath>,
+) -> ApiResult<Response> {
+    let item = watched_item("huggingface", &path.owner, &path.name)?;
+    known(&state, &item).await?;
+    let files = state
+        .query
+        .revision_files(&item.key(), &path.revision)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                &format!("{item} has no revision {}", path.revision),
+            )
+        })?;
+    let archive = tar_of(&state.blobs, &files)?;
+    let short = path.revision.get(..7).unwrap_or(&path.revision);
+    Ok(download(
+        Body::from_stream(archive.stream()),
+        &format!("{}-{short}.tar", item.repo().name()),
+        Disposition::Attachment,
+    ))
+}
+
+/// A `.tar` of `files` as they're stored. A file whose path could leave the directory the
+/// archive is unpacked in, which a model's upstream could name, is left out with a warning; the
+/// rest still download. A file the database records but the store lacks fails the request before
+/// anything is sent.
+fn tar_of(blobs: &BlobStore, files: &[KeptFile]) -> ApiResult<TarArchive> {
+    let mut archive = TarArchive::new();
+    for file in files {
+        let Some(stored) = blobs.find(file.sha256) else {
+            return Err(
+                anyhow::anyhow!("{} is recorded but missing from the store", file.path).into(),
+            );
+        };
+        let modified = Timestamp::parse_rfc3339(&file.stored_at)
+            .ok()
+            .and_then(|time| u64::try_from(time.unix()).ok())
+            .unwrap_or(0);
+        if let Err(error) = archive.add(&file.path, stored, file.size, modified) {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "left a file out of an archive"
+            );
+        }
+    }
+    Ok(archive)
+}
+
+#[derive(Debug, Deserialize)]
+struct LookupQuery {
+    name: String,
+}
+
+/// Where a name exists, for picking the kind of an item being added. It changes nothing, so it
+/// needs no CSRF header.
+async fn lookup_name(
+    State(state): Shared,
+    Query(query): Query<LookupQuery>,
+) -> ApiResult<Json<Lookup>> {
+    let name = RepoName::try_new(&query.name).map_err(|error| ApiError::bad_request(&error))?;
+    Ok(Json(state.lookup.lookup(&name).await))
 }
 
 /// How a download is offered.

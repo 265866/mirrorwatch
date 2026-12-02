@@ -20,18 +20,20 @@ use axum::{Router, routing};
 use futures::future::{self, Either};
 use mirrorwatch_core::archiver::Archiver;
 use mirrorwatch_core::availability::Availability;
-use mirrorwatch_core::blob_store::{self, StoredFile};
+use mirrorwatch_core::blob_store::{self, BlobStore, StoredFile};
 use mirrorwatch_core::check_requests::CheckRequests;
 use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
 use mirrorwatch_core::secrets::Secrets;
 use mirrorwatch_core::service;
+use mirrorwatch_core::sha256_digest::Sha256Digest;
 use mirrorwatch_core::web_api::{self, WebOptions};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
+use tar::Archive;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
@@ -75,6 +77,8 @@ struct Fake {
     file_downloads: HashMap<String, u32>,
     discord: Vec<String>,
     rejects_tokens: bool,
+    repo_requests: u32,
+    model_requests: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +152,11 @@ async fn repo(
     UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
     headers: HeaderMap,
 ) -> Response {
-    let found = fake.lock().repos.get(&format!("{owner}/{name}")).cloned();
+    let found = {
+        let mut fake = fake.lock();
+        fake.repo_requests += 1;
+        fake.repos.get(&format!("{owner}/{name}")).cloned()
+    };
     reply(found, &headers)
 }
 
@@ -183,7 +191,8 @@ async fn model(
     headers: HeaderMap,
 ) -> Response {
     let (found, rejects_tokens) = {
-        let fake = fake.lock();
+        let mut fake = fake.lock();
+        fake.model_requests += 1;
         (
             fake.models.get(&format!("{owner}/{name}")).cloned(),
             fake.rejects_tokens,
@@ -289,8 +298,14 @@ impl Harness {
     /// Serves the dashboard over the harness's data, with its configuration in a file the
     /// dashboard can edit.
     async fn dashboard(&self, watchlist: &str, web_dir: Option<PathBuf>) -> Dashboard {
-        self.dashboard_with(watchlist, web_dir, Arc::default(), Arc::default())
-            .await
+        self.dashboard_with(
+            watchlist,
+            web_dir,
+            Arc::default(),
+            Arc::default(),
+            Secrets::default(),
+        )
+        .await
     }
 
     /// The dashboard, notifying `wake` and sending check requests to `checks`, as a pass loop
@@ -308,6 +323,7 @@ impl Harness {
         web_dir: Option<PathBuf>,
         wake: Arc<Notify>,
         checks: Arc<CheckRequests>,
+        secrets: Secrets,
     ) -> Dashboard {
         let config_dir = self.dir.path().join("config");
         fs::create_dir_all(&config_dir).expect("the config directory");
@@ -325,8 +341,9 @@ impl Harness {
             allowed_hosts: Vec::new(),
             wake,
             checks,
+            secrets,
         };
-        let router = web_api::router(&database, options);
+        let router = web_api::router(&database, options).expect("the router builds");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
         let address = listener.local_addr().expect("the bound address");
         tokio::spawn(axum::serve(listener, router).into_future());
@@ -2410,7 +2427,13 @@ fn a_requested_check_runs_between_passes_without_moving_the_next() {
             address,
             config_path,
         } = harness
-            .dashboard_with(TWO_REPOS, None, wake.clone(), checks.clone())
+            .dashboard_with(
+                TWO_REPOS,
+                None,
+                wake.clone(),
+                checks.clone(),
+                Secrets::default(),
+            )
             .await;
         let database = Database::open(&harness.data().join("mirrorwatch.db"))
             .await
@@ -2564,6 +2587,490 @@ fn a_pass_covers_the_checks_requested_for_its_items() {
             checks.take_all().await.into_iter().collect::<Vec<_>>(),
             ["github:example-org/elsewhere"],
             "the pass checked the item it was asked to, so only the other request waits"
+        );
+    });
+}
+
+/// Fills the fake API with names in every state the lookup tells apart.
+fn lookup_names(fake: &mut Fake) {
+    fake.repos
+        .insert("lab/both".to_owned(), available("lab/both"));
+    fake.models
+        .insert("lab/both".to_owned(), Reply::ok(json!({"id": "lab/both"})));
+    fake.repos.insert(
+        "lab/blocked".to_owned(),
+        Reply::status(
+            451,
+            json!({"message": "Repository access blocked",
+                   "block": {"reason": "dmca", "html_url": "https://example.invalid/notice"}}),
+        ),
+    );
+    fake.models.insert(
+        "lab/disabled".to_owned(),
+        Reply::ok(json!({"id": "lab/disabled", "disabled": true})),
+    );
+    fake.models.insert(
+        "lab/refused".to_owned(),
+        Reply {
+            error_message: Some("Access to this resource is disabled.".to_owned()),
+            ..Reply::status(403, json!({"error": "disabled"}))
+        },
+    );
+    fake.repos.insert(
+        "lab/flaky".to_owned(),
+        Reply::status(502, json!({"message": "Bad Gateway"})),
+    );
+    fake.models.insert(
+        "lab/flaky".to_owned(),
+        Reply::status(503, json!({"error": "unavailable"})),
+    );
+}
+
+#[test]
+fn lookup_says_where_a_name_exists() {
+    block_on(async {
+        let harness = Harness::start().await;
+        lookup_names(&mut harness.fake());
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let lookup =
+            async |name: &str| get_json(address, &format!("/api/lookup?name={name}")).await;
+
+        for (name, expected, what) in [
+            ("lab/both", ["found", "found"], "on both sites"),
+            (
+                "lab/blocked",
+                ["found", "missing"],
+                "a repository blocked by a 451",
+            ),
+            (
+                "lab/disabled",
+                ["missing", "found"],
+                "a model the Hub disabled",
+            ),
+            (
+                "lab/refused",
+                ["missing", "found"],
+                "a 403 that says disabled",
+            ),
+            (
+                "lab/nowhere",
+                ["missing", "missing"],
+                "a 404 and the Hub's 401",
+            ),
+            ("lab/flaky", ["unknown", "unknown"], "5xx answers"),
+        ] {
+            let answer = lookup(name).await;
+            assert_eq!(
+                answer,
+                json!({"github": expected[0], "huggingface": expected[1]}),
+                "{what}"
+            );
+        }
+        for bad in ["nope", "a/b/c", "../x", "a%20b/c"] {
+            assert_eq!(
+                status_of(address, &format!("/api/lookup?name={bad}")).await,
+                400,
+                "{bad:?} isn't owner/name"
+            );
+        }
+    });
+}
+
+#[test]
+fn lookup_asks_the_hub_again_without_a_rejected_token() {
+    block_on(async {
+        let harness = Harness::start().await;
+        {
+            let mut fake = harness.fake();
+            lookup_names(&mut fake);
+            fake.rejects_tokens = true;
+        }
+        let secrets = Secrets {
+            huggingface_token: Some("hf_rejected".to_owned()),
+            ..Secrets::default()
+        };
+        let Dashboard { address, .. } = harness
+            .dashboard_with(REPO_LIST, None, Arc::default(), Arc::default(), secrets)
+            .await;
+
+        let found = get_json(address, "/api/lookup?name=lab/both").await;
+        assert_eq!(
+            found["huggingface"], "found",
+            "a model that answers without the token exists: {found}"
+        );
+        let missing = get_json(address, "/api/lookup?name=lab/nowhere").await;
+        assert_eq!(
+            missing["huggingface"], "missing",
+            "401 with and without the token: {missing}"
+        );
+        assert_eq!(
+            harness.fake().model_requests,
+            4,
+            "each name was asked twice, with the token and without"
+        );
+    });
+}
+
+#[test]
+fn lookup_remembers_definite_answers_only() {
+    block_on(async {
+        let harness = Harness::start().await;
+        lookup_names(&mut harness.fake());
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let requests = || {
+            let fake = harness.fake();
+            [fake.repo_requests, fake.model_requests]
+        };
+
+        get_json(address, "/api/lookup?name=lab/both").await;
+        assert_eq!(requests(), [1, 1], "one request to each site");
+        let again = get_json(address, "/api/lookup?name=lab/both").await;
+        assert_eq!(requests(), [1, 1], "the second lookup asks neither site");
+        assert_eq!(
+            again,
+            json!({"github": "found", "huggingface": "found"}),
+            "the remembered answer"
+        );
+
+        get_json(address, "/api/lookup?name=lab/flaky").await;
+        get_json(address, "/api/lookup?name=lab/flaky").await;
+        assert_eq!(requests(), [3, 3], "an unknown answer is asked again");
+    });
+}
+
+/// The entries of a `.tar`, by path, with their bytes.
+fn tar_entries(bytes: &[u8]) -> Vec<TarFile> {
+    use std::io::Read as _;
+
+    let mut archive = Archive::new(bytes);
+    let mut files = Vec::new();
+    for entry in archive.entries().expect("a tar") {
+        let mut entry = entry.expect("an entry");
+        let path = entry
+            .path()
+            .expect("a path")
+            .to_str()
+            .expect("UTF-8")
+            .to_owned();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).expect("the entry's bytes");
+        files.push(TarFile { path, content });
+    }
+    files
+}
+
+/// One file read back from a `.tar`.
+#[derive(Debug, PartialEq, Eq)]
+struct TarFile {
+    path: String,
+    content: Vec<u8>,
+}
+
+/// `GET {path}`, with its `Content-Disposition` and its body, or the error reading the body.
+async fn get_download(address: SocketAddr, path: &str) -> Download {
+    let response = reqwest::get(format!("http://{address}{path}"))
+        .await
+        .expect("the request");
+    assert!(
+        response.status().is_success(),
+        "GET {path} answered {}",
+        response.status()
+    );
+    let disposition = response
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    Download {
+        disposition,
+        body: response.bytes().await.map(|bytes| bytes.to_vec()),
+    }
+}
+
+/// A download's header and body.
+#[derive(Debug)]
+struct Download {
+    disposition: String,
+    body: reqwest::Result<Vec<u8>>,
+}
+
+#[test]
+fn a_release_downloads_as_a_tar_of_its_kept_files() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let text = b"release notes, repeated so zstd shrinks them. ".repeat(400);
+        let binary: Vec<u8> = (0..625_u32)
+            .flat_map(|index| Sha256::digest(index.to_le_bytes()))
+            .collect();
+        let address = harness.address;
+        let asset = |id: u32, name: &str, content: &[u8]| {
+            json!({
+                "id": id, "name": name, "size": content.len(), "state": "uploaded",
+                "digest": format!("sha256:{}", sha256_hex(content)),
+                "browser_download_url": format!("http://{address}/assets/{name}")
+            })
+        };
+        let page = json!([{
+            "id": 7, "tag_name": "v1.0.0", "name": "Version 1", "body": null, "draft": false,
+            "prerelease": false, "published_at": "2026-11-30T12:00:00Z",
+            "assets": [asset(70, "notes.txt", &text), asset(71, "tool-linux.bin", &binary)]
+        }]);
+        {
+            let mut fake = harness.fake();
+            fake.repos
+                .insert("example-org/tool".to_owned(), available("example-org/tool"));
+            fake.releases
+                .insert("example-org/tool".to_owned(), Reply::ok(page));
+            fake.assets.insert("notes.txt".to_owned(), text.clone());
+            fake.assets
+                .insert("tool-linux.bin".to_owned(), binary.clone());
+        }
+        upstream_repo(&harness, "example-org/tool");
+        let watchlist = "[[github]]\nrepo = \"example-org/tool\"\n";
+        harness.pass(watchlist).await;
+        let Dashboard { address, .. } = harness.dashboard(watchlist, None).await;
+        let repo = "/api/items/github/example-org/tool";
+        let detail = get_json(address, repo).await;
+        let compressed: Vec<&Value> = detail["releases"][0]["assets"]
+            .as_array()
+            .expect("the assets")
+            .iter()
+            .map(|asset| &asset["compressed"])
+            .collect();
+        assert_eq!(
+            compressed,
+            [&json!(true), &json!(false)],
+            "the notes are stored compressed and the binary isn't: {detail}"
+        );
+
+        let download = get_download(address, &format!("{repo}/releases/7/archive")).await;
+        assert!(
+            download
+                .disposition
+                .contains("filename=\"tool-v1.0.0.tar\""),
+            "named after the repository and the tag: {}",
+            download.disposition
+        );
+        let body = download.body.expect("the whole archive");
+        assert_eq!(
+            tar_entries(&body),
+            [
+                TarFile {
+                    path: "notes.txt".to_owned(),
+                    content: text,
+                },
+                TarFile {
+                    path: "tool-linux.bin".to_owned(),
+                    content: binary.clone(),
+                },
+            ],
+            "each kept file under its name, decompressed"
+        );
+
+        let stored = BlobStore::new(&harness.data(), 3)
+            .find(Sha256Digest::from_hex(&sha256_hex(&binary)).expect("a digest"))
+            .expect("the binary is stored");
+        let half = binary.get(..binary.len() / 2).expect("half the binary");
+        fs::write(&stored.path, half).expect("the stored file is cut short");
+        let broken = get_download(address, &format!("{repo}/releases/7/archive")).await;
+        assert!(
+            broken.body.is_err(),
+            "a stored file shorter than recorded breaks the download rather than ending it short"
+        );
+    });
+}
+
+/// Keeps one revision of `example-lab/tiny` with a weights file and a config, and returns the
+/// harness, the revision, and the two files' bytes.
+async fn kept_model() -> KeptModel {
+    let harness = Harness::start().await;
+    let weights = vec![7_u8; 4096];
+    let config = b"{\"layers\": 2}".to_vec();
+    let revision = "1111111111111111111111111111111111111111";
+    {
+        let mut fake = harness.fake();
+        fake.models.insert(
+            "example-lab/tiny".to_owned(),
+            Reply::ok(model_listing(revision, &weights, &config)),
+        );
+        fake.files.insert(
+            format!("example-lab/tiny/{revision}/weights/model.safetensors"),
+            weights.clone(),
+        );
+        fake.files.insert(
+            format!("example-lab/tiny/{revision}/config.json"),
+            config.clone(),
+        );
+    }
+    harness.pass(MODEL_LIST).await;
+    KeptModel {
+        harness,
+        revision,
+        weights,
+        config,
+    }
+}
+
+/// What [`kept_model`] kept.
+struct KeptModel {
+    harness: Harness,
+    revision: &'static str,
+    weights: Vec<u8>,
+    config: Vec<u8>,
+}
+
+#[test]
+fn a_model_revision_downloads_as_a_tar_at_its_paths() {
+    block_on(async {
+        let KeptModel {
+            harness,
+            revision,
+            weights,
+            config,
+        } = kept_model().await;
+        let Dashboard { address, .. } = harness.dashboard(MODEL_LIST, None).await;
+
+        let download = get_download(
+            address,
+            &format!("/api/items/huggingface/example-lab/tiny/revisions/{revision}/archive"),
+        )
+        .await;
+        assert!(
+            download
+                .disposition
+                .contains("filename=\"tiny-1111111.tar\""),
+            "named after the model and the short revision: {}",
+            download.disposition
+        );
+        assert_eq!(
+            tar_entries(&download.body.expect("the whole archive")),
+            [
+                TarFile {
+                    path: "config.json".to_owned(),
+                    content: config,
+                },
+                TarFile {
+                    path: "weights/model.safetensors".to_owned(),
+                    content: weights,
+                },
+            ],
+            "each file at its path in the repository"
+        );
+    });
+}
+
+#[test]
+fn unknown_releases_and_revisions_are_not_found() {
+    block_on(async {
+        let KeptModel { harness, .. } = kept_model().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        upstream_repo(&harness, "example-org/tool");
+        let watchlist = format!("{REPO_LIST}{MODEL_LIST}");
+        harness.pass(&watchlist).await;
+        let Dashboard { address, .. } = harness.dashboard(&watchlist, None).await;
+        let revision = "1111111111111111111111111111111111111111";
+
+        for (path, status, what) in [
+            (
+                "/api/items/github/example-org/tool/releases/999/archive".to_owned(),
+                404,
+                "no such release",
+            ),
+            (
+                "/api/items/github/example-org/other/releases/7/archive".to_owned(),
+                404,
+                "a repository never watched",
+            ),
+            (
+                "/api/items/github/example-org/tool/releases/v1/archive".to_owned(),
+                400,
+                "a release id that isn't a number",
+            ),
+            (
+                "/api/items/huggingface/example-lab/tiny/revisions/2222222/archive".to_owned(),
+                404,
+                "no such revision",
+            ),
+            (
+                format!("/api/items/huggingface/example-lab/other/revisions/{revision}/archive"),
+                404,
+                "a model never watched",
+            ),
+        ] {
+            assert_eq!(status_of(address, &path).await, status, "{what}");
+        }
+        assert_eq!(
+            status_of(
+                address,
+                &format!("/api/items/huggingface/example-lab/tiny/revisions/{revision}/archive")
+            )
+            .await,
+            200,
+            "the kept revision"
+        );
+    });
+}
+
+#[test]
+fn a_model_path_that_could_escape_is_left_out_of_the_tar() {
+    block_on(async {
+        let KeptModel {
+            harness,
+            revision,
+            config,
+            ..
+        } = kept_model().await;
+        let pool = raw_database(&harness).await;
+        for path in [
+            "../escape.json",
+            "/etc/escape.json",
+            "a/../../escape.json",
+            "C:\\escape",
+        ] {
+            sqlx::query(
+                "INSERT INTO model_files (item_key, revision, path, size, sha256)
+                 SELECT item_key, revision, ?, size, sha256 FROM model_files
+                 WHERE path = 'config.json'",
+            )
+            .bind(path)
+            .execute(&pool)
+            .await
+            .expect("an unsafe path is recorded");
+        }
+        let Dashboard { address, .. } = harness.dashboard(MODEL_LIST, None).await;
+
+        let download = get_download(
+            address,
+            &format!("/api/items/huggingface/example-lab/tiny/revisions/{revision}/archive"),
+        )
+        .await;
+        let body = download.body.expect("the whole archive");
+        let paths: Vec<String> = tar_entries(&body)
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert_eq!(
+            paths,
+            ["config.json", "weights/model.safetensors"],
+            "only the safe paths"
+        );
+        let unpacked = harness.dir.path().join("unpacked");
+        fs::create_dir_all(&unpacked).expect("a directory to unpack into");
+        Archive::new(body.as_slice())
+            .unpack(&unpacked)
+            .expect("the archive unpacks");
+        assert_eq!(
+            fs::read(unpacked.join("config.json")).expect("the config"),
+            config,
+            "the safe file unpacked"
+        );
+        assert!(
+            !harness.dir.path().join("escape.json").exists(),
+            "nothing landed outside the directory"
         );
     });
 }

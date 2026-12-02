@@ -136,6 +136,33 @@ impl HuggingFaceClient {
         }
     }
 
+    /// Whether `model` exists on the Hub, up or disabled, from one request without its file
+    /// list. A 401 to a request with a token is asked again without one, as
+    /// [`Self::model_status`] does; a model that answers then exists, whatever the token.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a network error or an answer other than 200, 401, 404, 451, or a 403 that says
+    /// the model is disabled.
+    pub async fn model_exists(&self, model: &RepoName) -> Result<bool> {
+        let url = format!(
+            "{}/api/models/{}/{}",
+            self.endpoint,
+            model.owner(),
+            model.name()
+        );
+        let mut response = self.get(&url).send().await?;
+        if response.status() == StatusCode::UNAUTHORIZED && self.token.is_some() {
+            response = self.http.get(&url).send().await?;
+        }
+        match response.status() {
+            StatusCode::OK | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS => Ok(true),
+            StatusCode::FORBIDDEN if says_disabled(response.headers()) => Ok(true),
+            StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => Ok(false),
+            status => bail!("the Hub answered {status} for {model}"),
+        }
+    }
+
     /// The download URL of `path` at `revision`, each path segment escaped.
     fn file_url(&self, model: &RepoName, revision: &str, path: &str) -> String {
         let mut url = format!(

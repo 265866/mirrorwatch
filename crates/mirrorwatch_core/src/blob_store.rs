@@ -2,7 +2,7 @@
 //! compressed with zstd when that saves enough.
 
 use std::fs::{self, File};
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 
@@ -164,8 +164,6 @@ pub struct StoredFile {
 /// Compresses `source` into a new file under `temporary` and returns it, or returns `None`
 /// when compression wouldn't save enough to be worth it.
 fn compress_if_worthwhile(source: &Path, temporary: &Path, level: i32) -> Result<Option<PathBuf>> {
-    use std::io::Read as _;
-
     let mut sample = Vec::with_capacity(SAMPLE_BYTES);
     File::open(source)?
         .take(u64::try_from(SAMPLE_BYTES)?)
@@ -223,12 +221,21 @@ fn compress_file(source: &Path, destination: &Path, level: i32) -> Result<u64> {
 ///
 /// Fails when the file can't be read or isn't valid zstd.
 pub fn read_stored(stored: &StoredFile, sink: &mut impl Write) -> Result<u64> {
+    Ok(io::copy(&mut open_stored(stored)?, sink)?)
+}
+
+/// A reader of a stored file's content, decompressed on the way when it's stored compressed.
+///
+/// # Errors
+///
+/// Fails when the file can't be opened, or its zstd decoder can't be set up.
+pub fn open_stored(stored: &StoredFile) -> Result<Box<dyn Read + Send>> {
     let file = File::open(&stored.path)?;
     if stored.compressed {
         let mut decoder = Decoder::new(file)?;
         decoder.window_log_max(WINDOW_LOG)?;
-        Ok(io::copy(&mut decoder, sink)?)
+        Ok(Box::new(decoder))
     } else {
-        Ok(io::copy(&mut BufReader::new(file), sink)?)
+        Ok(Box::new(BufReader::new(file)))
     }
 }
