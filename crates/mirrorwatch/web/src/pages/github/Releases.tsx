@@ -11,6 +11,10 @@ import { itemHref } from "../../lib/status";
 import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
+/** Release files shown as text in the browser rather than downloaded: checksums, notes, signatures. */
+const TEXT_ASSET = /(\.(txt|md|json|ya?ml|toml|asc|sig|sha(1|256|512)|sum|csv)$)|SUMS/i;
+const TEXT_OPEN_MAX = 2_000_000;
+
 export function ReleasesTab({ item }: { item: GithubDetail }) {
     if (item.releases.length === 0) return <Empty>{item.releases_kept ? "No releases" : "Releases are off for this repository"}</Empty>;
     return (
@@ -65,7 +69,13 @@ function ReleaseCard({ name: repo, release, latest }: { name: string; release: R
             ) : (
                 <div className="download-list">
                     {release.assets.map((asset) => (
-                        <DownloadRow key={asset.id} name={asset.name} file={asset} href={blobUrl(asset.sha256, asset.name)} />
+                        <DownloadRow
+                            key={asset.id}
+                            name={asset.name}
+                            file={asset}
+                            href={blobUrl(asset.sha256, asset.name)}
+                            open={TEXT_ASSET.test(asset.name) && asset.size <= TEXT_OPEN_MAX ? { href: blobUrl(asset.sha256, asset.name, true) } : undefined}
+                        />
                     ))}
                 </div>
             )}
@@ -88,7 +98,7 @@ function Notes({ text }: { text: string }) {
                 <Markdown text={text} />
             </div>
             {overflows || open ? (
-                <button type="button" className="link-button" onClick={() => setOpen(!open)} aria-expanded={open}>
+                <button type="button" className="link-inline" onClick={() => setOpen(!open)} aria-expanded={open}>
                     {open ? "less" : "more"}
                 </button>
             ) : null}

@@ -11,7 +11,7 @@ import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { usePageMenu } from "../../lib/pageMenu";
-import { ForcePushStrip, Pickers, useSelection } from "./selection";
+import { Pickers, useSelection } from "./selection";
 
 function parent(path: string) {
     return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -105,19 +105,20 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         path: file ?? (path || null),
     });
 
-    // On a phone, History and .tar.gz live in the ⋯ menu.
+    // On a phone, .tar.gz and the folder's History live in the ⋯ menu; an open file's bar keeps
+    // History as an icon and moves Raw to the menu.
     const archive = selection.oid ? repo.archive(selection.oid) : null;
+    const rawHref = file && selection.oid ? `${repo.raw(selection.oid, file)}&inline=1` : null;
     usePageMenu(
         [
-            { label: "History", icon: <IconHistory size={14} />, href: historyHref },
+            rawHref ? { label: "Raw", icon: <IconExternal size={14} />, href: rawHref, external: true } : { label: "History", icon: <IconHistory size={14} />, href: historyHref },
             { label: ".tar.gz", icon: <IconDownload size={14} />, href: archive ?? undefined, download: true, disabled: !archive },
         ],
-        `${historyHref}|${archive ?? ""}`,
+        `${historyHref}|${archive ?? ""}|${rawHref ?? ""}`,
     );
 
     return (
         <div ref={anchor} className={file ? "tab-stack file-open" : "tab-stack"}>
-            <ForcePushStrip item={item} selection={selection} />
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
                 {file ? null : <Breadcrumbs repo={repoName} path={path} dirHref={dirHref} />}
@@ -331,11 +332,11 @@ function Blob({
                 </span>
                 <FileCommit name={name} oid={oid} path={path} />
                 <span className="file-bar-end">
-                    <Link className="btn sm hide-phone" href={historyHref} title={`Commits that changed ${path}`}>
+                    <Link className="btn sm" href={historyHref} title={`Commits that changed ${path}`} aria-label="History">
                         <IconHistory size={14} />
-                        History
+                        <span className="hide-phone">History</span>
                     </Link>
-                    <a className="btn sm" href={`${repoApi(name).raw(oid, path)}&inline=1`} target="_blank" rel="noreferrer noopener" title={`${fileName} as plain text in a new tab`}>
+                    <a className="btn sm hide-phone" href={`${repoApi(name).raw(oid, path)}&inline=1`} target="_blank" rel="noreferrer noopener" title={`${fileName} as plain text in a new tab`}>
                         <IconExternal size={14} />
                         Raw
                     </a>
@@ -353,8 +354,7 @@ function Blob({
                 <p className="empty">Binary file · {formatBytes(view.size)}</p>
             ) : (
                 <>
-                    {view.truncated ? <p className="notice-line tone-warning">Showing the first 1 MiB</p> : null}
-                    <FileView name={view.path} contents={view.text} selected={lines} onSelect={setLines} />
+                    <FileView name={view.path} contents={view.text} selected={lines} onSelect={setLines} size={view.size} partial={view.truncated} downloadHref={repoApi(name).raw(oid, path)} />
                 </>
             )}
         </div>

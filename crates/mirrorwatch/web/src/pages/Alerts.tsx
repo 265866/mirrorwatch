@@ -3,7 +3,7 @@ import type { Alert } from "../api/types";
 import { Page } from "../components/Shell";
 import type { ItemSummary } from "../api/types";
 import { cleanError, ReasonText } from "../components/StateReason";
-import { Empty, ErrorState, Meta, Pill, SkeletonList, When } from "../components/ui";
+import { Empty, ErrorState, Meta, Pill, SkeletonList, useTimeLabels, When } from "../components/ui";
 import { alertsSeenAt, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
 import { Link } from "../lib/router";
@@ -69,6 +69,7 @@ export function AlertsPage() {
         if (list) markAlertsSeen();
     }, [list]);
     const unread = list?.filter((alert) => Date.parse(alert.created_at) > readUntil).length ?? 0;
+    const time = useTimeLabels((list ?? []).map((alert) => alert.created_at));
     return (
         <Page title="Alerts" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
             <div className="page-title-row">
@@ -76,7 +77,7 @@ export function AlertsPage() {
                     Alerts {list ? <span className="count">{list.length}</span> : null}
                 </h1>
                 {unread > 0 ? (
-                    <button type="button" className="link-button" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => Date.parse(alert.created_at))))}>
+                    <button type="button" className="btn sm" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => Date.parse(alert.created_at))))}>
                         Mark all read
                     </button>
                 ) : null}
@@ -92,7 +93,7 @@ export function AlertsPage() {
             ) : (
                 <ul className="list alert-list" aria-label="Alerts">
                     {list.map((alert) => (
-                        <AlertRow key={alert.id} alert={alert} unread={Date.parse(alert.created_at) > readUntil} items={items} />
+                        <AlertRow key={alert.id} alert={alert} unread={Date.parse(alert.created_at) > readUntil} items={items} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
                     ))}
                 </ul>
             )}
@@ -102,25 +103,26 @@ export function AlertsPage() {
 
 /**
  * One alert: the item and what happened (the one status signal), why and since when, and when it
- * was raised. A failure shows the item's current run. An unread row has a bar in its status color.
+ * was raised. A failure shows the item's current run. An unread row has a small neutral dot and a semibold name.
  */
-function AlertRow({ alert, unread, items }: { alert: Alert; unread: boolean; items: ItemSummary[] }) {
+function AlertRow({ alert, unread, items, when, whenTitle }: { alert: Alert; unread: boolean; items: ItemSummary[]; when: string; whenTitle: string }) {
     const item = parseItemKey(alert.item_key);
     const parsed = parseAlert(alert);
     const current = item ? items.find((entry) => entry.kind === item.kind && entry.name === item.name) : undefined;
     const run = parsed.failures !== null ? Math.max(parsed.failures, current?.consecutive_failures ?? 0) : null;
     const raised = (
-        <span className="alert-when">
-            <When at={alert.created_at} />
-        </span>
+        <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
+            {when}
+        </time>
     );
     // The alert's own "last successful copy", else the item's as it stands now.
     const lastCopy = parsed.lastCopy ?? (current ? (current.last_success_at ?? "never") : null);
     const since = lastCopy === "never" ? "never copied" : lastCopy ? <When at={lastCopy} prefix="since last copy " /> : null;
     return (
-        <li className={unread ? `alert unread ${parsed.tone}` : "alert"}>
+        <li className={unread ? "alert unread" : "alert"}>
             <div className="alert-body">
                 <div className="alert-line">
+                    {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
                     {item ? (
                         <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>
                             {item.name}

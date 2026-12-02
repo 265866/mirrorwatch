@@ -2,11 +2,10 @@ import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
 import { Picker, type PickerOption } from "../../components/Picker";
 import { IconBranch } from "../../components/icons";
-import { Badge, When } from "../../components/ui";
-import { compareRefs, formatWhen, plural, refKind, refName, shortOid } from "../../lib/format";
-import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
-import { itemHref } from "../../lib/status";
-import { useApi, useNow } from "../../lib/useApi";
+import { Badge, useTimeLabels } from "../../components/ui";
+import { compareRefs, plural, refKind, refName, shortOid } from "../../lib/format";
+import { hrefWithParams, navigate, useLocation } from "../../lib/router";
+import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
 /** The ref to open when the URL names none: the default branch, else main or master, else any branch. */
@@ -91,10 +90,10 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     );
 }
 
-/** Each snapshot's label, in the one date format. Snapshots taken in the same minute differ by their badges. */
-export function useSnapshotTime() {
-    const now = useNow();
-    return (snapshot: Snapshot) => formatWhen(snapshot.taken_at, now);
+/** Each snapshot's label, told apart from the others: see `useTimeLabels`. */
+export function useSnapshotTime(snapshots: Snapshot[]) {
+    const time = useTimeLabels(snapshots.map((snapshot) => snapshot.taken_at));
+    return { label: (snapshot: Snapshot) => time.label(snapshot.taken_at), tooltip: (snapshot: Snapshot) => time.tooltip(snapshot.taken_at) };
 }
 
 export function SnapshotPicker({
@@ -108,7 +107,7 @@ export function SnapshotPicker({
     onChange: (snapshot: string) => void;
     label?: string;
 }) {
-    const time = useSnapshotTime();
+    const time = useSnapshotTime(item.snapshots).label;
     const oldest = item.snapshots.length - 1;
     const options: PickerOption<string>[] = item.snapshots.map((snapshot, index) => ({
         value: snapshot.name,
@@ -203,29 +202,3 @@ export function Pickers({ item, selection, resetOnChange = [] }: { item: GithubD
     );
 }
 
-/**
- * On Code and Commits: when the ref on screen is the one the newest snapshot saw rewritten, a slim
- * strip says so and links the compare, as the Overview's chip does.
- */
-export function ForcePushStrip({ item, selection }: { item: GithubDetail; selection: Selection }) {
-    const rewrite = item.rewritten;
-    const newest = selection.snapshot === item.snapshots[0]?.name;
-    if (!rewrite || selection.pinned || !newest || selection.ref?.ref !== rewrite.ref) return null;
-    const verb = refKind(rewrite.ref) === "tag" ? "moved" : "force-pushed";
-    return (
-        <div className="banner event" role="status">
-            <IconBranch size={14} />
-            <span className="banner-text">
-                <strong>
-                    {refName(rewrite.ref)} was {verb}
-                </strong>{" "}
-                <When at={rewrite.at} />
-            </span>
-            <span className="banner-end">
-                <Link className="link" href={withQuery(`${itemHref("github", item.name)}/compare`, { ref: rewrite.ref, from: rewrite.from, to: rewrite.to })}>
-                    Compare →
-                </Link>
-            </span>
-        </div>
-    );
-}

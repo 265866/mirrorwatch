@@ -57,10 +57,7 @@ export function SettingsPage() {
             <h1 className="page-title" tabIndex={-1}>
                 Settings
             </h1>
-            <section className="settings-group" aria-labelledby="service-settings">
-                <h2 className="section-title" id="service-settings">
-                    Service
-                </h2>
+            <section className="settings-group" aria-label="Service">
                 {read.error && !read.data ? (
                     <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />
                 ) : read.data ? (
@@ -164,7 +161,7 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
                         </div>
                         <span className="setting-control">
                             <span className="setting-state" aria-live="polite">
-                                {saving === field.key ? <Spinner size={12} /> : saved === field.key ? (
+                                {saving === field.key ? <Spinner size={12} /> : saved === field.key && !error ? (
                                     <span className="saved">
                                         <IconCheck size={14} />
                                         Saved
@@ -181,11 +178,20 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
                                     max={field.max}
                                     step={1}
                                     value={values[field.key]}
-                                    onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
+                                    onChange={(event) => {
+                                        // An edit clears "Saved" at once; while the value is invalid only the error shows.
+                                        if (saved === field.key) setSaved(null);
+                                        if (failed?.key === field.key) setFailed(null);
+                                        setValues({ ...values, [field.key]: event.target.value });
+                                    }}
                                     onBlur={() => void commit(field)}
                                     onKeyDown={(event) => {
                                         if (event.key === "Enter") void commit(field);
-                                        if (event.key === "Escape") setValues({ ...values, [field.key]: String(settings[field.key]) });
+                                        if (event.key === "Escape") {
+                                            event.preventDefault();
+                                            setFailed(null);
+                                            setValues({ ...values, [field.key]: String(settings[field.key]) });
+                                        }
                                     }}
                                     aria-invalid={error ? true : undefined}
                                     aria-describedby={`${id}-help`}

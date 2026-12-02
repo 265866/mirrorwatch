@@ -28,8 +28,8 @@
 
     --fs-meta: 12px;
     --fs-body: 13px;
-    --fs-row: 14px;
-    --fs-section: 16px;
+    --fs-row: 13px;
+    --fs-section: 15px;
     --fs-title: 20px;
     --fs-headline: 24px;
 
@@ -37,6 +37,8 @@
     --radius-card: 8px;
     --sidebar-width: 216px;
     --rail-width: 360px;
+    /* Form pages (Settings) keep their cards to this width inside the full-width page frame. */
+    --form-width: 680px;
     --pad: 24px;
     --tabs-height: 41px;
 
@@ -191,7 +193,7 @@ h3 {
 
 .mono {
     font-family: var(--font-mono);
-    font-size: 0.94em;
+    font-size: var(--fs-meta);
     font-feature-settings: normal;
 }
 
@@ -221,7 +223,7 @@ time {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    column-gap: 15px;
+    column-gap: 14px;
     min-width: 0;
     clip-path: inset(-8px -8px -8px 0);
 }
@@ -242,7 +244,7 @@ time {
 
 .hash {
     font-family: var(--font-mono);
-    font-size: 0.92em;
+    font-size: var(--fs-meta);
     font-feature-settings: normal;
     color: var(--text-2);
 }
@@ -291,7 +293,8 @@ h1:focus {
     top: 8px;
 }
 
-.link {
+.link,
+.link-inline {
     color: var(--text);
     text-decoration: underline;
     text-decoration-color: var(--border-strong);
@@ -299,7 +302,8 @@ h1:focus {
     transition: text-decoration-color var(--dur) var(--ease);
 }
 
-.link:hover {
+.link:hover,
+.link-inline:hover {
     text-decoration-color: currentColor;
 }
 
@@ -355,7 +359,7 @@ h1:focus {
     gap: 10px;
     padding: 2px 6px;
     font-weight: 600;
-    font-size: 15px;
+    font-size: var(--fs-section);
     letter-spacing: -0.01em;
 }
 
@@ -407,7 +411,7 @@ h1:focus {
     border-radius: 9px;
     background: var(--danger-bg);
     color: var(--danger-text);
-    font-size: 11px;
+    font-size: var(--fs-meta);
     font-weight: 600;
     display: inline-grid;
     place-items: center;
@@ -533,7 +537,7 @@ h1:focus {
     border-radius: 9px;
     background: var(--danger-bg);
     color: var(--danger-text);
-    font-size: 11px;
+    font-size: var(--fs-meta);
     font-weight: 600;
 }
 
@@ -548,7 +552,7 @@ h1:focus {
     padding: 0 12px;
     border-radius: var(--radius);
     border: 1px solid var(--border-strong);
-    background: var(--raised);
+    background: transparent;
     color: var(--text);
     font-weight: 500;
     font-size: var(--fs-body);
@@ -778,7 +782,7 @@ h1:focus {
     height: 20px;
     padding: 0 7px;
     border-radius: 5px;
-    font-size: 12px;
+    font-size: var(--fs-meta);
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
@@ -1270,7 +1274,7 @@ a.list-row:focus-visible {
 
 .picker-group {
     padding: 8px 10px 4px;
-    font-size: 11px;
+    font-size: var(--fs-meta);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -1315,7 +1319,7 @@ a.list-row:focus-visible {
     min-width: 0;
     padding-left: 6px;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-body);
 }
 
 .path-crumbs a:hover {
@@ -1432,7 +1436,7 @@ a.last-commit:hover {
 .code-host {
     --diffs-font-family: var(--font-mono);
     --diffs-header-font-family: var(--font-sans);
-    --diffs-font-size: 12.5px;
+    --diffs-font-size: var(--fs-meta);
     --diffs-line-height: 20px;
     --diffs-dark-bg: #111111;
     --diffs-light-bg: #ffffff;
@@ -1440,8 +1444,8 @@ a.last-commit:hover {
     /* @pierre/diffs mixes these into the line background itself; the mix strength is set in unsafeCSS. */
     --diffs-bg-addition-override: var(--diff-add);
     --diffs-bg-deletion-override: var(--diff-del);
-    --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--raised) 70%, var(--diff-add));
-    --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--raised) 70%, var(--diff-del));
+    --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--diff-add) 18%, transparent);
+    --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--diff-del) 18%, transparent);
     --diffs-bg-addition-number-override: var(--diff-add);
     --diffs-bg-deletion-number-override: var(--diff-del);
     --diffs-fg-number-addition-override: var(--ok-text);
@@ -1455,7 +1459,7 @@ a.last-commit:hover {
 
 .plain-code {
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: var(--fs-meta);
     line-height: 20px;
     padding: 12px 16px;
     overflow-x: auto;
@@ -1590,10 +1594,16 @@ a.last-commit:hover {
     color: var(--text-2);
 }
 
+/* The copy icon sits right after the hash and ends where the next separator's gap begins. */
 .commit-head-meta .oid {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
+}
+
+.commit-head-meta .oid .btn.icon {
+    width: 20px;
+    height: 20px;
 }
 
 .commit-head-actions {
@@ -1678,7 +1688,7 @@ a.last-commit:hover {
     border-radius: 4px;
     flex-shrink: 0;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-meta);
     font-weight: 600;
     color: var(--text-2);
     background: var(--neutral-bg);
@@ -1758,7 +1768,7 @@ a.last-commit:hover {
 .diff-file-name {
     color: var(--text);
     font-weight: 600;
-    font-size: 13px;
+    font-size: var(--fs-body);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1784,7 +1794,7 @@ a.last-commit:hover {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
+    font-size: var(--fs-body);
 }
 
 .compare-ref {
@@ -1862,7 +1872,7 @@ a.last-commit:hover {
     color: var(--text);
     font-weight: 500;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: var(--fs-meta);
 }
 
 a.change-ref:hover .ref-name {
@@ -1880,7 +1890,7 @@ a.change-ref:hover .ref-name {
     align-items: center;
     gap: 6px;
     color: var(--text-3);
-    font-size: 12px;
+    font-size: var(--fs-meta);
 }
 
 
@@ -1907,7 +1917,7 @@ a.change-ref:hover .ref-name {
 }
 
 .release-tag {
-    font-size: 15px;
+    font-size: var(--fs-section);
     font-weight: 600;
 }
 
@@ -2135,7 +2145,7 @@ a.change-ref:hover .ref-name {
 
 .not-found-code {
     color: var(--text-3);
-    font-size: 13px;
+    font-size: var(--fs-body);
     letter-spacing: 0.1em;
 }
 
@@ -2243,7 +2253,6 @@ a.change-ref:hover .ref-name {
     :root {
         --pad: 16px;
         --fs-headline: 20px;
-        --fs-title: 18px;
     }
 
     .sidebar {
@@ -2308,7 +2317,7 @@ a.change-ref:hover .ref-name {
         justify-content: center;
         gap: 3px;
         color: var(--text-3);
-        font-size: 11px;
+        font-size: var(--fs-meta);
         font-weight: 500;
     }
 
@@ -2322,8 +2331,8 @@ a.change-ref:hover .ref-name {
         left: calc(50% + 6px);
         margin: 0;
         min-width: 18px;
-        height: 16px;
-        font-size: 10.5px;
+        height: 18px;
+        font-size: var(--fs-meta);
     }
 
     .headline {
@@ -2336,10 +2345,6 @@ a.change-ref:hover .ref-name {
 
     .headline-action {
         margin-left: 38px;
-    }
-
-    .disk-strip .disk-bar {
-        width: 140px;
     }
 
     .tabs-inner {
@@ -2376,7 +2381,8 @@ a.change-ref:hover .ref-name {
     }
 
     .code-card,
-    .diff-file {
+    .diff-file,
+    .commit-head {
         margin: 0 calc(var(--pad) * -1);
         border-left: 0;
         border-right: 0;
@@ -2388,11 +2394,6 @@ a.change-ref:hover .ref-name {
 
     .code-host {
         border-radius: 0;
-    }
-
-    .snapshot {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 4px;
     }
 
     .compare-columns {
@@ -2443,7 +2444,7 @@ kbd {
     border-bottom-width: 2px;
     background: var(--raised);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--fs-meta);
     color: var(--text-2);
 }
 
@@ -2664,6 +2665,13 @@ diffs-container:focus,
     margin: 0;
 }
 
+/* The phone's disk line stays one line: "Disk ▬▬ 50% · 487 GB free". */
+@media (max-width: 767px) {
+    .disk-strip .disk-bar {
+        width: 120px;
+    }
+}
+
 .disk-bar .used {
     background: color-mix(in srgb, var(--text-3) 80%, transparent);
     border-radius: 4px 0 0 4px;
@@ -2723,10 +2731,48 @@ diffs-container:focus,
     transition: background var(--dur) var(--ease);
 }
 
-/* Each row is its own grid, so every column has a fixed width to line up down the list. */
-/* A stored file: name, then fixed action slots, then size and the download icon close together. */
-.download-list .file-row {
-    grid-template-columns: 18px minmax(0, 1fr) auto auto;
+/* A stored file: icon · name and its tag · size · download, in fixed columns that line up down the list. */
+.download-row {
+    grid-template-columns: 18px minmax(0, 1fr) 80px 28px;
+}
+
+.file-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.file-name-cell > .file-name {
+    min-width: 0;
+}
+
+button.file-name {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.file-tag {
+    position: relative;
+    z-index: 1;
+    flex-shrink: 0;
+}
+
+button.file-tag {
+    border: 0;
+    cursor: pointer;
+    transition:
+        background var(--dur) var(--ease),
+        color var(--dur) var(--ease);
+}
+
+button.file-tag:hover {
+    background: var(--active);
+    color: var(--text);
 }
 
 .file-actions {
@@ -2775,27 +2821,12 @@ diffs-container:focus,
     font-variant-numeric: tabular-nums;
 }
 
-.download-go {
-    display: inline-flex;
-    color: var(--text-3);
-    transition: color var(--dur) var(--ease);
-}
-
-.file-row:hover .download-go,
-.file-row:focus-within .download-go {
-    color: var(--text);
-}
-
 .release .download-list {
     margin-top: 12px;
     border-top: 1px solid var(--border);
 }
 
-.revision .download-list .btn.sm {
-    height: 26px;
-}
-
-/* Snapshots: when | what changed | id, a chevron on every row. */
+/* Snapshots: when (badges, copy id on hover) | what changed, a chevron on every row. */
 .timeline {
     display: flex;
     flex-direction: column;
@@ -2806,7 +2837,7 @@ diffs-container:focus,
 
 .snapshot {
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr) auto;
+    grid-template-columns: 264px minmax(0, 1fr);
     align-items: start;
     column-gap: 16px;
     padding: 8px 12px 8px 8px;
@@ -2852,28 +2883,30 @@ diffs-container:focus,
     color: var(--text);
 }
 
-.snapshot-id {
-    display: inline-flex;
+.snapshot-when-cell {
+    display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
+    min-width: 0;
     height: 28px;
 }
 
-.snapshot-id .hash {
-    color: var(--text-3);
+/* A copy control that shows on its row's hover or focus, where a pointer can hover. */
+@media (hover: hover) {
+    .reveal {
+        opacity: 0;
+        transition: opacity var(--dur) var(--ease);
+    }
+
+    li:hover .reveal,
+    li:focus-within .reveal {
+        opacity: 1;
+    }
 }
 
 .change-action {
     margin-left: auto;
-    font-size: var(--fs-meta);
-    color: var(--text-2);
     white-space: nowrap;
-}
-
-.change-action:hover {
-    color: var(--text);
-    text-decoration: underline;
-    text-underline-offset: 3px;
 }
 
 .timeline-more {
@@ -2992,25 +3025,15 @@ diffs-container:focus,
     margin-left: auto;
 }
 
-/* Unread: a bar in the alert's status color and a semibold name. Read rows have neither. */
-.alert.unread {
-    box-shadow: inset 3px 0 0 var(--neutral);
-}
-
-.alert.unread.danger {
-    box-shadow: inset 3px 0 0 var(--danger);
-}
-
-.alert.unread.gone {
-    box-shadow: inset 3px 0 0 var(--gone);
-}
-
-.alert.unread.warning {
-    box-shadow: inset 3px 0 0 var(--warning);
-}
-
-.alert.unread.ok {
-    box-shadow: inset 3px 0 0 var(--ok);
+/* Unread: a small neutral dot in the left gutter, so names stay aligned, and a semibold name. */
+.unread-dot {
+    position: absolute;
+    left: 5px;
+    top: 20px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-3);
 }
 
 .alert.unread .alert-item {
@@ -3101,7 +3124,7 @@ diffs-container:focus,
     align-items: center;
     flex-wrap: wrap;
     gap: 10px 14px;
-    padding: 0 16px 12px 42px;
+    padding: 0 16px 4px 42px;
 }
 
 .add-note {
@@ -3113,7 +3136,14 @@ diffs-container:focus,
     padding: 0 16px 10px 42px;
 }
 
-/* The watchlist is configuration: kind, name, note, releases, actions. */
+/* While the options are open, the error line keeps its height, so an error doesn't push the list down. */
+.add-row:has(.add-options) .add-error {
+    display: block;
+    min-height: 16px;
+    line-height: 16px;
+    box-sizing: content-box;
+}
+
 /* The watchlist is configuration, in the Overview's table: kind, name, note, releases, actions. */
 .entry,
 .entry-head {
@@ -3159,12 +3189,19 @@ diffs-container:focus,
     }
 }
 
-.entry.removed > :not(.entry-actions) {
-    opacity: 0.45;
+/* A removed row stays in place, struck through and dimmed, until Undo or the next visit. */
+.entry.removed .entry-name {
+    color: var(--text-3);
+    text-decoration: line-through;
+}
+
+.entry.removed > .kind-icon {
+    opacity: 0.5;
 }
 
 .entry-removed {
-    color: var(--text-2);
+    color: var(--text-3);
+    font-size: var(--fs-meta);
 }
 
 .saved-inline {
@@ -3179,25 +3216,6 @@ diffs-container:focus,
 .entry-releases {
     display: inline-flex;
     align-items: center;
-}
-
-.kind-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--raised-2);
-    color: var(--text);
-    font: inherit;
-    font-size: var(--fs-body);
-    cursor: pointer;
-}
-
-.kind-chip:hover {
-    background: var(--hover);
 }
 
 .entry-edit {
@@ -3376,10 +3394,6 @@ diffs-container:focus,
     animation: rise 160ms var(--ease);
 }
 
-.hash {
-    font-size: 12px;
-}
-
 @media (max-width: 1199px) {
     .items-list .list-head,
     .items-list .item-row {
@@ -3516,49 +3530,32 @@ diffs-container:focus,
         grid-template-columns: 18px minmax(0, 1fr) auto 64px auto;
     }
 
-    .download-list .file-row {
-        grid-template-columns: minmax(0, 1fr) auto auto;
+    .download-row {
+        grid-template-columns: minmax(0, 1fr) 64px 40px;
         column-gap: 8px;
         padding-left: 12px;
+    }
+
+    .download-row .file-actions .btn {
+        width: 40px;
+        height: 40px;
     }
 
     .download-list .file-icon {
         display: none;
     }
 
-    .revision .download-list .btn.sm {
-        height: 36px;
-    }
-
-    .revision .slot {
-        width: auto;
-        min-width: 40px;
-    }
-
-    .revision .slot .btn {
-        padding: 0 8px;
-    }
-
     .snapshot {
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas:
-            "when id"
-            "body body";
+        grid-template-columns: minmax(0, 1fr);
         row-gap: 4px;
     }
 
+    .snapshot-when-cell,
     .snapshot-when {
-        grid-area: when;
-        height: 40px;
-    }
-
-    .snapshot-id {
-        grid-area: id;
         height: 40px;
     }
 
     .snapshot-body {
-        grid-area: body;
         padding-left: 30px;
     }
 
@@ -3618,10 +3615,11 @@ diffs-container:focus,
     }
 
     .entry {
-        grid-template-columns: 18px minmax(0, 1fr) auto;
+        grid-template-columns: 18px minmax(0, 1fr) auto auto;
         grid-template-areas:
-            "icon item actions"
-            ". note releases";
+            "icon item releases actions"
+            ". note note note";
+        column-gap: 8px;
         row-gap: 0;
         padding-right: 4px;
     }
@@ -3634,14 +3632,18 @@ diffs-container:focus,
         grid-area: item;
     }
 
-    .entry-note-cell {
+    .entry-note-cell,
+    .entry-removed {
         grid-area: note;
     }
 
     .entry-releases {
         grid-area: releases;
         justify-self: end;
-        padding-right: 8px;
+    }
+
+    .entry-note-edit {
+        height: 32px;
     }
 
     .entry-actions {
@@ -3714,10 +3716,6 @@ diffs-container:focus,
 }
 
 /* ---------- Round 4 ---------- */
-
-.meta {
-    column-gap: 14px;
-}
 
 /* A ref event, such as a force-push: amber like the warning it is, but a chip with an icon, never a dot. */
 .badge.event,
@@ -3805,9 +3803,8 @@ diffs-container:focus,
     min-width: 18px;
 }
 
-/* Settings: the page frame is full width; only the cards are narrow. */
 .settings-group {
-    max-width: 760px;
+    max-width: var(--form-width);
 }
 
 .setting-control {
@@ -3849,7 +3846,7 @@ diffs-container:focus,
 
 .markdown code {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: var(--fs-meta);
     padding: 1px 4px;
     border-radius: 4px;
     background: var(--hover);
@@ -3912,7 +3909,7 @@ diffs-container:focus,
 .code-preview {
     margin: 0;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: var(--fs-meta);
     line-height: 20px;
     color: var(--text-2);
     white-space: pre;
@@ -3931,8 +3928,28 @@ diffs-container:focus,
     color: var(--text-3);
 }
 
+/* The phone's Run pass: an icon in the overview's top bar, as light as the other bar buttons. */
 .strip-run {
+    color: var(--text-2);
+}
+
+.strips {
+    display: flex;
+    flex-direction: column;
     gap: 6px;
+}
+
+.diff-file-show {
+    margin-left: 4px;
+    color: var(--text-2);
+    font-size: var(--fs-meta);
+    font-weight: 500;
+}
+
+.diff-file-head:hover .diff-file-show {
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
 }
 
 @media (max-width: 767px) {
@@ -4043,7 +4060,7 @@ diffs-container:focus,
 .item-heading {
     flex: 0 1 auto;
     min-width: 0;
-    font-size: 18px;
+    font-size: var(--fs-title);
     letter-spacing: -0.01em;
     white-space: nowrap;
     overflow: hidden;
@@ -4057,16 +4074,12 @@ diffs-container:focus,
     text-underline-offset: 4px;
 }
 
-/* The facts give way first: they shrink to nothing before the name does, and fade where cut. */
+/* The note gives way first; then the name does. "last copy" is never cut. */
 .item-meta {
     flex: 1 1 0;
-    min-width: 0;
+    min-width: min-content;
     margin-left: 4px;
-    flex-wrap: nowrap;
-    overflow: hidden;
-    color: var(--text-2);
     font-variant-numeric: tabular-nums;
-    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
 
 .item-actions {
@@ -4169,7 +4182,7 @@ diffs-container:focus,
     .bar-name a {
         display: flex;
         min-width: 0;
-        font-size: 16px;
+        font-size: var(--fs-section);
         white-space: nowrap;
     }
 
@@ -4192,9 +4205,18 @@ diffs-container:focus,
         flex-shrink: 0;
     }
 
+    /* On a phone the strip wraps rather than cutting off why and since when. */
     .banner {
         min-height: 36px;
-        padding: 2px 2px 2px 12px;
+        padding: 6px 2px 6px 12px;
+    }
+
+    .banner .banner-text {
+        white-space: normal;
+    }
+
+    .banner .banner-text > strong {
+        white-space: nowrap;
     }
 
     .banner .notice-name {
@@ -4312,25 +4334,6 @@ diffs-container:focus,
     display: none;
 }
 
-.download-size {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    min-width: 76px;
-}
-
-.download-go {
-    color: var(--text-3);
-    transition: color var(--dur) var(--ease);
-}
-
-.slot {
-    display: inline-flex;
-    justify-content: flex-end;
-    width: 72px;
-}
-
 .release-tag a:hover {
     text-decoration: underline;
     text-decoration-color: var(--border-strong);
@@ -4350,18 +4353,10 @@ diffs-container:focus,
     background: none;
     border: 0;
     padding: 0;
-    color: var(--text);
     font: inherit;
     cursor: pointer;
-    text-decoration: underline;
-    text-decoration-color: var(--border-strong);
-    text-underline-offset: 3px;
     position: relative;
     z-index: 1;
-}
-
-.link-inline:hover {
-    text-decoration-color: currentColor;
 }
 
 .revision-head > .revision-archive {
@@ -4397,6 +4392,7 @@ diffs-container:focus,
     border: 0;
     border-radius: var(--radius-card);
     background: none;
+    color: var(--text);
     font: inherit;
     letter-spacing: inherit;
     cursor: pointer;
@@ -4416,10 +4412,6 @@ diffs-container:focus,
     cursor: default;
     background: none;
     box-shadow: none;
-}
-
-.headline-count.static:not([class*="tone-"]) {
-    color: var(--text);
 }
 
 .status-dot {
@@ -4483,10 +4475,38 @@ diffs-container:focus,
     min-width: 0;
 }
 
-.entry-note-cell .entry-note {
+/* The note is its own edit control: a text cursor and a light tint say it can be typed into. */
+.entry-note-edit {
     display: block;
+    width: 100%;
+    height: 28px;
+    margin-left: -8px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: text;
+    transition: background var(--dur) var(--ease);
+}
+
+.entry-note-edit:hover {
+    background: var(--active);
+}
+
+.entry-note-cell .entry-note,
+.entry-note-empty {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--text-2);
     font-size: var(--fs-body);
+}
+
+.entry-note-empty {
+    color: var(--text-3);
 }
 
 .entry-note-cell .entry-edit {
@@ -4587,8 +4607,6 @@ diffs-container:focus,
 /* The item's meta line: note first, giving way before the facts do. */
 .item-facts {
     flex-wrap: nowrap;
-    min-width: 0;
-    overflow: hidden;
     color: var(--text-2);
     font-size: var(--fs-body);
 }
@@ -4613,15 +4631,6 @@ diffs-container:focus,
     .phone-facts {
         display: flex;
         margin-top: -2px;
-        mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
-    }
-
-    .phone-facts > .item-facts-note {
-        min-width: 96px;
-    }
-
-    .phone-facts > .item-facts-size {
-        display: none;
     }
 
     /* Below the root (a file, a commit, a compare) the phone keeps the room for the view itself. */
@@ -4666,6 +4675,7 @@ diffs-container:focus,
 
 .banner.event .banner-end {
     padding-right: 9px;
+    font-size: var(--fs-body);
 }
 
 
@@ -4685,7 +4695,7 @@ diffs-container:focus,
 }
 
 .sidebar-version {
-    font-size: 12px;
+    font-size: var(--fs-meta);
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
 }

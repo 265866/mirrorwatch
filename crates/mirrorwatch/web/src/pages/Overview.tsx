@@ -91,7 +91,7 @@ function HeadlineCounts({ items, diskLow, filter, onFilter }: { items: ItemSumma
             <button
                 key={key}
                 type="button"
-                className={`headline-count tone-${tone}`}
+                className="headline-count"
                 aria-pressed={pressed}
                 title={pressed ? "Show every item" : `Show only the ${count} ${label}`}
                 onClick={() => onFilter(pressed ? null : key)}
@@ -103,7 +103,7 @@ function HeadlineCounts({ items, diskLow, filter, onFilter }: { items: ItemSumma
     });
     if (diskLow) {
         parts.push(
-            <span key="disk" className="headline-count static tone-danger">
+            <span key="disk" className="headline-count static">
                 <span className="status-dot danger" aria-hidden="true" />
                 disk low
             </span>,
@@ -137,15 +137,15 @@ function RunNowButton({ running, compact }: { running: boolean; compact?: boolea
     return (
         <button
             type="button"
-            className={compact ? "btn sm phone-only strip-run" : "btn primary headline-action desktop-only"}
+            className={compact ? "btn icon ghost phone-only strip-run" : "btn primary headline-action desktop-only"}
             onClick={() => void runPassNow()}
             disabled={running}
             aria-busy={running || undefined}
             aria-label={running ? "Running…" : "Run pass"}
             title={running ? "A pass is running" : "Check every item now"}
         >
-            {running ? <Spinner /> : <IconPlay size={compact ? 14 : 12} />}
-            {running ? "Running…" : "Run pass"}
+            {running ? <Spinner /> : <IconPlay size={compact ? 15 : 12} />}
+            {compact ? null : running ? "Running…" : "Run pass"}
         </button>
     );
 }
@@ -204,12 +204,14 @@ function DiskStrip({ disk }: { disk: Disk }) {
                 <span className="marker" style={{ left: `${markerLeft}%` }} title={`Alert at ${disk.min_free_gb} GB free`} />
             </span>
             <Meta>
-                <span>{percent}% used</span>
-                <span className={state === "low" ? "tone-danger" : state === "near" ? "tone-warning" : undefined}>
-                    {formatBytes(disk.free_bytes)} free of {formatBytes(disk.total_bytes)}
+                <span>
+                    {percent}%<span className="hide-phone"> used</span>
                 </span>
-                <span>alert below {disk.min_free_gb} GB</span>
-                <span title={`Kept copies on this disk; downloads stop short of the last ${disk.reserve_gb} GB`}>archive {formatBytes(disk.data_bytes)}</span>
+                <span className={state === "low" ? "tone-danger" : state === "near" ? "tone-warning" : undefined}>
+                    {formatBytes(disk.free_bytes)} free<span className="hide-phone"> of {formatBytes(disk.total_bytes)}</span>
+                </span>
+                <span className="hide-phone">alert below {disk.min_free_gb} GB</span>
+                <span className="hide-phone" title={`Kept copies on this disk; downloads stop short of the last ${disk.reserve_gb} GB`}>archive {formatBytes(disk.data_bytes)}</span>
             </Meta>
         </div>
     );

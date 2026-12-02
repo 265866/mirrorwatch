@@ -3,8 +3,8 @@ import { blobUrl, getText, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
 import { FileView, TextDiff } from "../components/LazyDiff";
-import { IconChevronRight, IconDiff, IconDownload, IconFile, IconX } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList, When } from "../components/ui";
+import { IconChevronRight, IconDownload, IconX } from "../components/icons";
+import { Badge, CopyButton, Empty, ErrorState, isShortcut, Meta, SkeletonList, useTimeLabels } from "../components/ui";
 import { baseName, formatBytes, plural } from "../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";
@@ -61,6 +61,7 @@ export function ModelBody({ item }: { item: ModelDetail }) {
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
     }, [openFile]);
+    const time = useTimeLabels(item.revisions.map((revision) => revision.first_seen_at));
     return (
         <div className="tab-stack">
             {item.revisions.length === 0 ? (
@@ -74,6 +75,8 @@ export function ModelBody({ item }: { item: ModelDetail }) {
                             revision={revision}
                             previous={item.revisions[index + 1] ?? null}
                             current={index === 0}
+                            when={time.label(revision.first_seen_at)}
+                            whenTitle={time.tooltip(revision.first_seen_at)}
                             openFile={openFile?.rev === revision.revision ? openFile : null}
                         />
                     ))}
@@ -88,12 +91,16 @@ function Revision({
     revision,
     previous,
     current,
+    when,
+    whenTitle,
     openFile,
 }: {
     name: string;
     revision: ModelRevision;
     previous: ModelRevision | null;
     current: boolean;
+    when: string;
+    whenTitle: string;
     openFile: OpenFile | null;
 }) {
     const [expanded, setExpanded] = useState(current || openFile !== null);
@@ -109,9 +116,7 @@ function Revision({
         setExpanded(true);
         setOpenFile({ rev: revision.revision, path: file.path, diff: canDiff(file) });
     };
-    // Every row has the same two slots, so Diff, View and the download line up down the list.
-    const anyDiff = revision.files.some(canDiff);
-    const anyView = revision.files.some(viewable);
+    const changedPaths = new Set(changed.map((file) => file.path));
     return (
         <article className={open ? "card revision open" : "card revision"}>
             <div className="revision-head">
@@ -154,9 +159,9 @@ function Revision({
                         <span>first kept</span>
                     )}
                 </Meta>
-                <span className="revision-when" title="First seen">
-                    <When at={revision.first_seen_at} />
-                </span>
+                <time className="revision-when" dateTime={revision.first_seen_at} title={`First seen ${whenTitle}`}>
+                    {when}
+                </time>
                 <a className="btn sm revision-archive" href={revisionArchiveUrl(name, revision.revision)} download title={`Every kept file of ${revision.revision.slice(0, 7)}, at its path`}>
                     <IconDownload size={14} />
                     <span>
@@ -177,41 +182,25 @@ function Revision({
                                 name={file.path}
                                 file={file}
                                 href={blobUrl(file.sha256, baseName(file.path))}
-                                actions={
-                                    <>
-                                        {anyDiff ? (
-                                            <span className="slot">
-                                                {diffable ? (
-                                                    <button
-                                                        type="button"
-                                                        className={showing === "diff" ? "btn sm ghost active" : "btn sm ghost"}
-                                                        aria-pressed={showing === "diff"}
-                                                        title="Diff with the previous revision"
-                                                        onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
-                                                    >
-                                                        <IconDiff size={14} />
-                                                        Diff
-                                                    </button>
-                                                ) : null}
+                                open={viewable(file) ? { onClick: () => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false }), pressed: showing === "text" } : undefined}
+                                tag={
+                                    changedPaths.has(file.path) ? (
+                                        diffable ? (
+                                            <button
+                                                type="button"
+                                                className={showing === "diff" ? "file-tag badge active" : "file-tag badge"}
+                                                aria-pressed={showing === "diff"}
+                                                title="Diff with the previous revision"
+                                                onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
+                                            >
+                                                changed
+                                            </button>
+                                        ) : (
+                                            <span className="file-tag badge" title="Not text, so no diff to show">
+                                                changed
                                             </span>
-                                        ) : null}
-                                        {anyView ? (
-                                            <span className="slot">
-                                                {viewable(file) ? (
-                                                    <button
-                                                        type="button"
-                                                        className={showing === "text" ? "btn sm ghost active" : "btn sm ghost"}
-                                                        aria-pressed={showing === "text"}
-                                                        title="View the file"
-                                                        onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}
-                                                    >
-                                                        <IconFile size={14} />
-                                                        View
-                                                    </button>
-                                                ) : null}
-                                            </span>
-                                        ) : null}
-                                    </>
+                                        )
+                                    ) : null
                                 }
                             >
                                 {showing === "text" ? <InlineFile file={file} /> : null}
@@ -252,7 +241,7 @@ function PanelHead({ file, what }: { file: ModelFile; what: string }) {
                 {what} · {formatBytes(file.size)}
             </span>
             <span className="inline-head-end">
-                <a className="btn sm ghost" href={blobUrl(file.sha256, name)} download={name}>
+                <a className="btn sm" href={blobUrl(file.sha256, name)} download={name}>
                     <IconDownload size={14} />
                     Download
                 </a>
@@ -270,7 +259,7 @@ function InlineFile({ file }: { file: ModelFile }) {
         <div className="inline-viewer">
             <PanelHead file={file} what="view" />
             <div className="inline-body">
-                {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} /> : <SkeletonList rows={4} meta={false} />}
+                {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} size={file.size} downloadHref={blobUrl(file.sha256, baseName(file.path))} /> : <SkeletonList rows={4} meta={false} />}
             </div>
         </div>
     );

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
 import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
 import { Badge, CopyButton, Empty } from "../../components/ui";
-import { compareRefs, formatFull, plural, refKind, refName, shortOid } from "../../lib/format";
+import { compareRefs, plural, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import type { GithubDetail } from "../Item";
@@ -12,13 +12,13 @@ const PAGE = 30;
 
 export function SnapshotsTab({ item }: { item: GithubDetail }) {
     const [shown, setShown] = useState(PAGE);
-    const time = useSnapshotTime();
+    const time = useSnapshotTime(item.snapshots);
     if (item.snapshots.length === 0) return <Empty>No snapshots yet</Empty>;
     const oldest = item.snapshots.at(-1);
     return (
         <ol className="timeline">
             {item.snapshots.slice(0, shown).map((snapshot, index) => (
-                <SnapshotEntry key={snapshot.name} item={item} snapshot={snapshot} time={time(snapshot)} newest={index === 0} initial={snapshot === oldest} />
+                <SnapshotEntry key={snapshot.name} item={item} snapshot={snapshot} time={time.label(snapshot)} tooltip={time.tooltip(snapshot)} newest={index === 0} initial={snapshot === oldest} />
             ))}
             {item.snapshots.length > shown ? (
                 <li className="timeline-more">
@@ -31,8 +31,8 @@ export function SnapshotsTab({ item }: { item: GithubDetail }) {
     );
 }
 
-/** A snapshot: when | what changed | its id, each row with a chevron. The initial copy starts closed. */
-function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; newest: boolean; initial: boolean }) {
+/** A snapshot: when (with its id a copy away) | what changed. The initial copy starts closed. */
+function SnapshotEntry({ item, snapshot, time, tooltip, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; tooltip: string; newest: boolean; initial: boolean }) {
     const [open, setOpen] = useState(!initial);
     const changes = [...snapshot.changes].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
     const branches = changes.filter((change) => refKind(change.ref) === "branch").length;
@@ -40,14 +40,17 @@ function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: Github
     const summary = initial ? `${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}` : plural(changes.length, "change");
     return (
         <li className="snapshot">
-            <button type="button" className="snapshot-when" aria-expanded={open} onClick={() => setOpen(!open)}>
-                <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                <time dateTime={snapshot.taken_at} title={formatFull(snapshot.taken_at)}>
-                    {time}
-                </time>
+            <span className="snapshot-when-cell">
+                <button type="button" className="snapshot-when" aria-expanded={open} onClick={() => setOpen(!open)}>
+                    <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
+                    <time dateTime={snapshot.taken_at} title={tooltip}>
+                        {time}
+                    </time>
+                </button>
                 {newest ? <Badge>newest</Badge> : null}
                 {initial ? <Badge>initial copy</Badge> : null}
-            </button>
+                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} className="btn icon sm ghost reveal" />
+            </span>
             <div className="snapshot-body">
                 {open ? (
                     <ul className="changes">
@@ -61,9 +64,6 @@ function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: Github
                     </button>
                 )}
             </div>
-            <span className="snapshot-id">
-                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} />
-            </span>
         </li>
     );
 }
@@ -109,7 +109,7 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                 )}
             </span>
             {change.previous_oid && change.oid ? (
-                <Link className="change-action" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
+                <Link className="link change-action" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
                     Compare →
                 </Link>
             ) : null}

@@ -25,6 +25,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const stamp = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const stampYear = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const stampSeconds = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const stampYearSeconds = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const full = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     year: "numeric",
@@ -94,4 +96,11 @@ export function formatSaving(size: number, storedSize: number, compressed: boole
 
 export function baseName(path: string) {
     return path.split("/").pop() ?? path;
+}
+
+/** Always the absolute time, "Dec 2, 01:42" (with `seconds`, "Dec 2, 01:42:34"): for labels that must tell apart two moments the relative form would merge. */
+export function formatStamp(at: string | number, now: number, seconds = false) {
+    const date = new Date(at);
+    const thisYear = date.getFullYear() === new Date(now).getFullYear();
+    return (seconds ? (thisYear ? stampSeconds : stampYearSeconds) : thisYear ? stamp : stampYear).format(date);
 }

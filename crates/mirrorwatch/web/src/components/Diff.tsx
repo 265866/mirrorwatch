@@ -1,7 +1,7 @@
 import { hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { formatCount } from "../lib/format";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { formatBytes, formatCount } from "../lib/format";
 import { useTheme } from "../lib/theme";
 import { Link } from "../lib/router";
 import { IconChevronRight, IconFile } from "./icons";
@@ -12,39 +12,69 @@ export interface LineRange {
     end: number;
 }
 
-const THEMES = { dark: "github-dark-default", light: "github-light-default" } as const;
+const THEMES = { dark: "pierre-dark", light: "pierre-light" } as const;
 
 // Shown only for the moment before a file's full text arrives and gives the exact count.
 i18n.set({ messages: { unknownUnmodifiedLines: "Unmodified lines below" } });
 
-// The page's own surface behind the code, whatever the syntax theme. A removed or added line takes a stronger share of red or green than the library's default, in
-// both the line and its number, so the two read apart at a glance.
+// The page's own surface behind the code. A removed or added line gets a light tint (about a
+// tenth of red or green); the strong color is kept for its number and its − or + mark.
 const LINE_TINT_CSS = `
 :host {
     --diffs-light-bg: var(--raised);
     --diffs-dark-bg: var(--raised);
 }
 [data-line][data-line-type^="change-"],
-[data-column-number][data-line-type^="change-"],
 [data-no-newline][data-line-type^="change-"] {
-    --mix-light: 84%;
-    --mix-dark: 80%;
+    --mix-light: 92%;
+    --mix-dark: 89%;
 }
 [data-column-number][data-line-type^="change-"] {
-    --mix-light: 74%;
+    --mix-light: 76%;
     --mix-dark: 70%;
 }
 `;
 
+// Below this width code and diff lines wrap, so a change isn't cut off at the right edge.
+const NARROW = window.matchMedia("(max-width: 600px)");
+
+function useNarrow() {
+    return useSyncExternalStore(
+        (listener) => {
+            NARROW.addEventListener("change", listener);
+            return () => NARROW.removeEventListener("change", listener);
+        },
+        () => NARROW.matches,
+    );
+}
+
 function useCodeOptions() {
     const theme = useTheme();
-    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [theme]);
+    const narrow = useNarrow();
+    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: narrow ? "wrap" : "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [theme, narrow]);
 }
 
 // Building the highlighted DOM blocks the main thread: 330 ms for a 250 KB file, over a second
-// at 1 MB. Moving Shiki to @pierre/diffs' worker pool left the same freeze, since most of it is
-// the DOM, so larger text is shown as plain lines instead.
-const HIGHLIGHT_MAX = 128 * 1024;
+// at 1 MB. Moving Shiki to @pierre/diffs' worker pool left the same freeze, so past this a file
+// shows its first part as plain lines, with the whole file a download away.
+const HIGHLIGHT_MAX = 128_000;
+
+/** "Showing first 128 kB of 900 kB · Download full file". */
+export function TruncatedNote({ shown, total, downloadHref }: { shown: number; total: number; downloadHref?: string }) {
+    return (
+        <p className="notice-line">
+            Showing first {formatBytes(shown)} of {formatBytes(total)}
+            {downloadHref ? (
+                <>
+                    {" · "}
+                    <a className="link" href={downloadHref} download>
+                        Download full file
+                    </a>
+                </>
+            ) : null}
+        </p>
+    );
+}
 
 /** Scrolls the first selected line into view, below the sticky tabs and file bar. */
 function scrollToLine(host: HTMLElement | null, line: number) {
@@ -62,11 +92,19 @@ export function FileView({
     contents,
     selected,
     onSelect,
+    size,
+    partial = false,
+    downloadHref,
 }: {
     name: string;
     contents: string;
     selected?: LineRange | null;
     onSelect?: (range: LineRange | null) => void;
+    /** The whole file's size in bytes, for the "Showing first … of …" note. */
+    size?: number;
+    /** True when `contents` is only the file's start. */
+    partial?: boolean;
+    downloadHref?: string;
 }) {
     const options = useCodeOptions();
     const host = useRef<HTMLDivElement>(null);
@@ -106,11 +144,13 @@ export function FileView({
     );
     const preview = useMemo(() => contents.split("\n").slice(0, 60), [contents]);
 
-    if (contents.length > HIGHLIGHT_MAX) {
+    const total = size ?? contents.length;
+    if (contents.length > HIGHLIGHT_MAX || partial) {
+        const shown = contents.length > HIGHLIGHT_MAX ? contents.slice(0, contents.lastIndexOf("\n", HIGHLIGHT_MAX) + 1 || HIGHLIGHT_MAX) : contents;
         return (
             <>
-                <p className="notice-line">Plain text: over 128 KiB</p>
-                <pre className="plain-code">{contents}</pre>
+                <TruncatedNote shown={shown.length} total={total} downloadHref={downloadHref} />
+                <pre className="plain-code">{shown}</pre>
             </>
         );
     }
@@ -177,11 +217,15 @@ const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yar
 /** Up to this many files, lockfiles and binaries open too. */
 const FEW_FILES = 3;
 const BIG_FILE_LINES = 150;
-/** A deletion up to this size stays open: in a force-push or takedown it is the change the owner came to see. */
-const OPEN_DELETION_LINES = 400;
+/** A whole-file deletion longer than this waits behind its "Show" row. */
+const OPEN_DELETION_LINES = 50;
 
-/** Deletions open (they come first); any other file over about 150 changed lines starts closed, as do lockfiles and binaries in a bigger diff. */
+/**
+ * The only file in a diff is open. Otherwise a whole-file deletion over about 50 lines, any other
+ * file over about 150 changed lines, and in a bigger diff lockfiles and binaries start closed.
+ */
 function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }, fileCount: number) {
+    if (fileCount === 1) return false;
     if (file.type === "deleted") return lines.removed > OPEN_DELETION_LINES;
     if (lines.added + lines.removed > BIG_FILE_LINES) return true;
     return fileCount > FEW_FILES && (LOCKFILE.test(file.name) || isBinary(file));
@@ -324,16 +368,16 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
                     <span className="strong">{files.length === 1 ? "1 file" : `${formatCount(files.length)} files`}</span>
                     {showTotals && totals.added ? <span className="added num">+{formatCount(totals.added)}</span> : null}
                     {showTotals && totals.removed ? <span className="removed num">−{formatCount(totals.removed)}</span> : null}
-                    {truncated ? <span className="tone-warning">cut at 2 MiB</span> : null}
-                    {plain ? <span className="faint">plain text: over 128 KiB</span> : null}
+                    {truncated ? <span className="tone-warning">showing the first 2.1 MB</span> : null}
+                    {plain ? <span className="faint">plain text: over 128 kB</span> : null}
                     {files.length > 1 && !plain ? (
                         <span className="diff-summary-actions">
                             {open.size === files.length ? (
-                                <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set())}>
+                                <button type="button" className="btn sm" onClick={() => setOpen(new Set())}>
                                     Collapse all
                                 </button>
                             ) : (
-                                <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set(files.map((_, index) => index)))}>
+                                <button type="button" className="btn sm" onClick={() => setOpen(new Set(files.map((_, index) => index)))}>
                                     Expand all
                                 </button>
                             )}
@@ -477,6 +521,7 @@ function DiffFile({
                         {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
                         {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
                     </span>
+                    {open ? null : <span className="diff-file-show">Show</span>}
                 </button>
                 {links ? (
                     <Link className="btn icon sm ghost" href={links.view(file.name, deleted)} title={deleted ? "View the file before this change" : "View the file at this commit"} aria-label={`View ${file.name}`}>

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Kind } from "../api/types";
 import { copyText } from "../lib/clipboard";
-import { formatFull, formatWhen } from "../lib/format";
+import { formatFull, formatStamp, formatWhen } from "../lib/format";
 import { Link, navigate } from "../lib/router";
 import type { Tone } from "../lib/status";
 import { toast } from "../lib/toast";
@@ -131,13 +131,29 @@ export function KindIcon({ kind, size = 16 }: { kind: Kind; size?: number }) {
     );
 }
 
-/** A time in the one format, ticking while it is relative, with the full timestamp on hover. */
-export function When({ at, prefix }: { at: string; prefix?: string }) {
+/**
+ * Labels for a list of moments, such as snapshots or revisions. Relative ("16 h ago") while every
+ * label differs; when two would read the same, every one is the absolute time ("Dec 2, 01:42", with
+ * seconds when only they tell two apart), and the relative time moves to the tooltip.
+ */
+export function useTimeLabels(times: string[]) {
+    const now = useNow();
+    const distinct = (labels: string[]) => new Set(labels).size === labels.length;
+    const absolute = !distinct(times.map((at) => formatWhen(at, now)));
+    const seconds = absolute && !distinct(times.map((at) => formatStamp(at, now))) && distinct(times.map((at) => formatStamp(at, now, true)));
+    return {
+        label: (at: string) => (absolute ? formatStamp(at, now, seconds) : formatWhen(at, now)),
+        tooltip: (at: string) => (absolute ? formatWhen(at, now) : formatFull(at)),
+    };
+}
+
+/** A time in the one format ("3 min ago", or the date past a day), with the full timestamp on hover; `stamp` always shows the date. */
+export function When({ at, prefix, stamp = false }: { at: string; prefix?: string; stamp?: boolean }) {
     const now = useNow();
     return (
         <time dateTime={at} title={formatFull(at)}>
             {prefix}
-            {formatWhen(at, now)}
+            {stamp ? formatStamp(at, now) : formatWhen(at, now)}
         </time>
     );
 }

@@ -103,7 +103,7 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
 /** "Dropped from master by force-push · kept in snapshot Dec 1, 17:42", for a commit opened from a compare's "Only before". */
 function DroppedNote({ item }: { item: GithubDetail }) {
     const { params } = useLocation();
-    const time = useSnapshotTime();
+    const time = useSnapshotTime(item.snapshots).label;
     const ref = params.get("ref");
     const from = params.get("from");
     if (params.get("dropped") !== "1" || !ref || !from) return null;
@@ -368,7 +368,7 @@ function RefForm({
     onDone: () => void;
     modeSwitch: ReactNode;
 }) {
-    const time = useSnapshotTime();
+    const time = useSnapshotTime(item.snapshots).label;
     const [ref, setRef] = useState(initialRef && refs.includes(initialRef) ? initialRef : (refs[0] ?? ""));
     const values = history.get(ref) ?? [];
     const [fromOid, setFromOid] = useState(values.some((value) => value.oid === from) ? from : (values.at(-2)?.oid ?? ""));

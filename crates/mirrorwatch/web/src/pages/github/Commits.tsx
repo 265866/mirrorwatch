@@ -8,7 +8,7 @@ import { hrefWithParams, Link, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
-import { ForcePushStrip, Pickers, useSelection } from "./selection";
+import { Pickers, useSelection } from "./selection";
 
 const PAGE = 50;
 
@@ -23,7 +23,6 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
     const base = itemHref("github", item.name);
     return (
         <>
-            <ForcePushStrip item={item} selection={selection} />
             <div className="toolbar">
                 <Pickers item={item} selection={selection} resetOnChange={["skip"]} />
                 {path ? (

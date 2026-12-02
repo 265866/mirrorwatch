@@ -1,9 +1,9 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FocusEvent, type FormEvent } from "react";
 import { api, get, lookupUrl } from "../api/client";
 import type { ItemSummary, Kind, Lookup, Watchlist, WatchlistEntry } from "../api/types";
-import { IconCheck, IconChevronDown, IconPencil, IconPlus, IconTrash, IconX } from "../components/icons";
+import { IconCheck, IconPlus, IconTrash } from "../components/icons";
 import { Page } from "../components/Shell";
-import { Empty, ErrorState, KindIcon, Segmented, SkeletonList, Spinner, StatusIcon, Switch } from "../components/ui";
+import { Empty, ErrorState, KindIcon, Pill, Segmented, SkeletonList, Spinner, StatusIcon, Switch } from "../components/ui";
 import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, parseItemKey } from "../lib/status";
@@ -113,53 +113,54 @@ function lookupVerdict(result: Lookup | null, urlKind: Kind | null): Verdict | n
     return null;
 }
 
+/** Scrolls to an existing row and flashes it, as for a name that is already watched. */
+function flashRow(key: string) {
+    const row = document.querySelector<HTMLElement>(`.entry[data-key="${CSS.escape(key)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    row.classList.remove("highlight");
+    void row.offsetWidth;
+    row.classList.add("highlight");
+}
+
 /**
- * One input. The kind comes from a pasted URL, else from where the name exists; once known it shows
- * as a chip that can still be changed. A name found nowhere takes a second click to add.
+ * One input. The kind comes from a pasted URL, else from where the name exists, preselected in one
+ * kind control that can still be changed. While the lookup runs the button waits; Enter pressed
+ * meanwhile adds once the lookup answers, with the kind it found. A name found nowhere takes a
+ * second click; a name already watched links to its item.
  */
 function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key: string) => void }) {
     const { params } = useLocation();
     const preset = parseItemKey(params.get("add"));
     const [chosenKind, setChosenKind] = useState<Kind | null>(preset?.kind ?? null);
-    const [choosing, setChoosing] = useState(false);
     const [input, setInput] = useState(preset?.name ?? "");
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(true);
     const [attempted, setAttempted] = useState(false);
     const [armed, setArmed] = useState(false);
+    const [queued, setQueued] = useState(false);
     const action = useAction();
     const field = useRef<HTMLInputElement>(null);
     const parsed = parseInput(input);
     const valid = NAME_PATTERN.test(parsed.name);
     const lookup = useLookup(valid ? parsed.name : null);
+    const looking = valid && (lookup === null || lookup.loading);
     const verdict = lookupVerdict(lookup?.result ?? null, parsed.kind);
     // A URL decides; then the user's own pick; then where the name was found; GitHub otherwise.
     const kind: Kind = parsed.kind ?? chosenKind ?? verdict?.kind ?? "github";
-    const detected = parsed.kind !== null || (verdict?.kind ?? null) !== null;
-    const duplicate = valid && entries.some((entry) => entryKey(entry) === entryKey({ kind, name: parsed.name }));
+    const existing = valid ? entries.find((entry) => entryKey(entry) === entryKey({ kind, name: parsed.name })) : undefined;
     const problem = !input.trim() ? "Enter owner/name or a URL" : !valid ? "Use owner/name, or paste a GitHub or Hugging Face URL" : null;
     const open = input.trim() !== "";
     const missing = verdict?.missing === true;
     const noun = `${KIND_LABEL[kind]} ${kind === "github" ? "repository" : "model"}`;
-    const label = duplicate ? "Already watched" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${noun}`;
+    const label = looking ? "Looking up…" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${noun}`;
 
-    const submit = async (event: FormEvent) => {
-        event.preventDefault();
-        setAttempted(true);
-        if (problem || duplicate) {
-            field.current?.focus();
-            return;
-        }
-        if (missing && !armed) {
-            setArmed(true);
-            return;
-        }
+    const add = async () => {
         const entry: WatchlistEntry = { kind, name: parsed.name, note: note.trim() || null, releases: kind === "github" && releases };
         if (await action.run(() => api.addEntry(entry))) {
             setInput("");
             setNote("");
             setChosenKind(null);
-            setChoosing(false);
             setReleases(true);
             setAttempted(false);
             setArmed(false);
@@ -169,13 +170,50 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
             field.current?.focus();
         }
     };
+    // What one press of Enter or Add does, now that the lookup has answered.
+    const settle = () => {
+        if (existing) {
+            navigate(itemHref(existing.kind, existing.name));
+            return;
+        }
+        if (missing && !armed) {
+            setArmed(true);
+            return;
+        }
+        void add();
+    };
+    const submit = (event: { preventDefault: () => void }) => {
+        event.preventDefault();
+        setAttempted(true);
+        if (problem) {
+            field.current?.focus();
+            return;
+        }
+        if (looking) {
+            setQueued(true);
+            return;
+        }
+        settle();
+    };
+    useEffect(() => {
+        if (!queued || looking) return;
+        setQueued(false);
+        settle();
+    }, [queued, looking]);
+    useEffect(() => {
+        if (existing) flashRow(entryKey(existing));
+    }, [existing]);
+
     const shownProblem = attempted ? problem : null;
-    const status = duplicate ? (
+    const status = existing ? (
         <>
-            <StatusIcon tone="warning" size={14} />
-            {parsed.name} is already on the watchlist
+            <StatusIcon tone="neutral" size={14} />
+            Already watched:{" "}
+            <Link className="link" href={itemHref(existing.kind, existing.name)}>
+                open {existing.name} →
+            </Link>
         </>
-    ) : !valid ? null : lookup?.loading ? (
+    ) : !valid ? null : looking ? (
         <>
             <Spinner size={12} />
             Looking it up…
@@ -187,19 +225,23 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
         </>
     ) : null;
     return (
-        <form className={open ? "card add-row open" : "card add-row"} onSubmit={(event) => void submit(event)} noValidate>
+        <form className={open ? "card add-row open" : "card add-row"} onSubmit={submit} noValidate>
             <div className="add-main">
                 <IconPlus size={16} className="icon faint" />
                 <input
                     ref={field}
                     className={shownProblem ? "add-input invalid" : "add-input"}
                     value={input}
+                    // Enter is handled here: the browser's own submit skips a disabled button (while looking up) or a link (already watched).
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
+                    }}
                     onChange={(event) => {
                         setInput(event.target.value);
                         setChosenKind(null);
-                        setChoosing(false);
                         setAttempted(false);
                         setArmed(false);
+                        setQueued(false);
                         action.clearError();
                     }}
                     placeholder="owner/name or URL"
@@ -211,42 +253,41 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
                     aria-describedby="add-problem add-lookup"
                 />
                 {open ? (
-                    <button type="submit" className={missing || duplicate ? "btn add-button" : "btn primary add-button"} disabled={action.busy || duplicate}>
-                        {action.busy ? <Spinner /> : null}
-                        {label}
-                    </button>
+                    existing ? (
+                        <Link className="btn add-button" href={itemHref(existing.kind, existing.name)}>
+                            Open {existing.name}
+                        </Link>
+                    ) : (
+                        <button type="submit" className={missing || looking ? "btn add-button" : "btn primary add-button"} disabled={action.busy || looking} aria-busy={looking || action.busy || undefined}>
+                            {action.busy || queued ? <Spinner /> : null}
+                            {label}
+                        </button>
+                    )
                 ) : null}
             </div>
             {open ? (
                 <div className="add-options">
-                    {detected && !choosing ? (
-                        <button type="button" className="kind-chip" onClick={() => setChoosing(true)} aria-label={`${KIND_LABEL[kind]}: change`} title="Change the site">
-                            <KindIcon kind={kind} size={13} />
-                            {KIND_LABEL[kind]}
-                            <IconChevronDown size={12} className="icon faint" />
-                        </button>
-                    ) : (
-                        <Segmented
-                            label="Kind"
-                            value={kind}
-                            options={[
-                                { value: "github", label: "GitHub" },
-                                { value: "huggingface", label: "Hugging Face" },
-                            ]}
-                            onChange={(next) => {
-                                setChosenKind(next);
-                                setArmed(false);
-                            }}
-                        />
-                    )}
-                    <span id="add-lookup" className={duplicate ? "add-lookup tone-warning" : verdict ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
+                    <Segmented
+                        label="Kind"
+                        value={kind}
+                        options={[
+                            { value: "github", label: "GitHub" },
+                            { value: "huggingface", label: "Hugging Face" },
+                        ]}
+                        onChange={(next) => {
+                            setChosenKind(next);
+                            setArmed(false);
+                        }}
+                    />
+                    <span id="add-lookup" className={existing ? "add-lookup" : verdict ? `add-lookup tone-${verdict.tone}` : "add-lookup"} aria-live="polite">
                         {status}
                     </span>
                     <input className="input add-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note (optional)" aria-label="Note" />
                     {kind === "github" ? <Switch checked={releases} onChange={setReleases} label="Keep releases" /> : null}
                 </div>
             ) : null}
-            <p id="add-problem" className="form-error" aria-live="polite">
+            {/* The line is always there, so an error appearing doesn't push the table down. */}
+            <p id="add-problem" className="form-error add-error" aria-live="polite">
                 {shownProblem ?? action.error ?? ""}
             </p>
         </form>
@@ -335,7 +376,7 @@ function RemovedRow({ entry, onUndo }: { entry: WatchlistEntry; onUndo: () => vo
             <span className="entry-removed" role="status">
                 Removed · copies stay
             </span>
-            <span />
+            <span className="entry-releases" />
             <span className="entry-actions">
                 <button ref={undo} type="button" className="btn sm" onClick={onUndo}>
                     Undo
@@ -388,7 +429,7 @@ function EntryRow({
         setEditing(false);
         backToEdit();
     };
-    const save = async (event: FormEvent) => {
+    const save = async (event: FormEvent | FocusEvent<HTMLInputElement>) => {
         event.preventDefault();
         const next = note.trim() || null;
         if (next === entry.note) {
@@ -422,7 +463,7 @@ function EntryRow({
                 <Link className="entry-name" href={itemHref(entry.kind, entry.name)} data-row>
                     {entry.name}
                 </Link>
-                {status ? <span className={`status-dot small ${status.tone}`} role="img" aria-label={status.label} title={status.label} /> : null}
+                {status ? <Pill tone={status.tone} title={status.label}>{status.word}</Pill> : null}
             </span>
             <span className="entry-note-cell">
                 {editing ? (
@@ -432,6 +473,9 @@ function EntryRow({
                             value={note}
                             placeholder="Note"
                             onChange={(event) => setNote(event.target.value)}
+                            onBlur={(event) => {
+                                if (!event.currentTarget.form?.contains(event.relatedTarget)) void save(event);
+                            }}
                             aria-label={`Note for ${entry.name}`}
                             autoFocus
                             onKeyDown={(event) => {
@@ -443,12 +487,11 @@ function EntryRow({
                         />
                         {noteAction.error ? <span className="form-error">{noteAction.error}</span> : null}
                     </form>
-                ) : entry.note ? (
-                    <span className="entry-note" title={entry.note}>
-                        {entry.note}
-                    </span>
                 ) : (
-                    <span className="faint">—</span>
+                    // The note itself is what you click (or focus and press Enter) to edit it.
+                    <button ref={editButton} type="button" className="entry-note-edit" onClick={edit} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
+                        {entry.note ? <span className="entry-note">{entry.note}</span> : <span className="entry-note-empty">Add a note</span>}
+                    </button>
                 )}
             </span>
             <span className="entry-releases" title={github ? undefined : "Models have no releases"}>
@@ -462,31 +505,12 @@ function EntryRow({
                             </span>
                         ) : null}
                     </>
-                ) : (
-                    <span className="faint">—</span>
-                )}
+                ) : null}
             </span>
             <span className="entry-actions">
-                {/* Keyed apart: reusing the Edit button as Save would submit the form from the click on Edit. */}
-                {editing ? (
-                    <Fragment key="editing">
-                        <button type="submit" form={formId} className="btn icon sm primary" disabled={noteAction.busy} aria-label={`Save the note for ${entry.name}`} title="Save">
-                            {noteAction.busy ? <Spinner size={12} /> : <IconCheck size={14} />}
-                        </button>
-                        <button type="button" className="btn icon sm ghost" onClick={cancel} aria-label="Cancel" title="Cancel">
-                            <IconX size={14} />
-                        </button>
-                    </Fragment>
-                ) : (
-                    <Fragment key="idle">
-                        <button ref={editButton} type="button" className="btn icon sm ghost" onClick={edit} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
-                            <IconPencil size={14} />
-                        </button>
-                        <button type="button" className="btn icon sm ghost" onClick={onRemove} aria-label={`Stop watching ${entry.name}`} title="Stop watching; the copies stay">
-                            <IconTrash size={14} />
-                        </button>
-                    </Fragment>
-                )}
+                <button type="button" className="btn icon sm ghost" onClick={onRemove} aria-label={`Stop watching ${entry.name}`} title="Stop watching; the copies stay">
+                    <IconTrash size={14} />
+                </button>
             </span>
         </li>
     );
