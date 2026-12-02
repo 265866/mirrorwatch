@@ -3772,15 +3772,17 @@ button.file-tag:hover {
         width: 100%;
     }
 
-    /* The name gets the whole first line; the note and the releases switch share the second. */
+    /*
+     * The name gets the whole first line; the note shares the second with the releases switch,
+     * which sits in the trash's column so the two line up.
+     */
     .entry {
-        grid-template-columns: 18px minmax(0, 1fr) auto auto;
+        grid-template-columns: 18px minmax(0, 1fr) auto;
         grid-template-areas:
-            "icon item item actions"
-            ". note releases releases";
+            "icon item actions"
+            ". note releases";
         column-gap: 8px;
         row-gap: 0;
-        padding-right: 4px;
     }
 
     .entry > .kind-icon {
@@ -3798,7 +3800,20 @@ button.file-tag:hover {
 
     .entry-releases {
         grid-area: releases;
-        justify-self: end;
+        justify-self: center;
+        position: relative;
+    }
+
+    /* "Saved" sits left of the switch, so it doesn't widen the column and move the trash. */
+    .entry-releases .saved-inline {
+        position: absolute;
+        right: 100%;
+        margin: 0 8px 0 0;
+        white-space: nowrap;
+    }
+
+    .entry-actions {
+        justify-content: center;
     }
 
     .entry-note-edit {
