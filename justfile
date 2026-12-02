@@ -38,7 +38,7 @@ default:
 # `just ci origin/my-rules`, for `rule-changes` to compare against it.
 #
 # Runs every check CI runs.
-ci base="origin/main": fmt-check typos actionlint zizmor shear deny links policy lint dylint test docs build-release notices (rule-changes base)
+ci base="origin/main": fmt-check typos actionlint zizmor shear deny links policy lint dylint test docs build-release notices web-check web-build (rule-changes base)
 
 # Installs the pinned toolchains: stable, the nightly rustfmt, and the lints' nightly.
 install-toolchains:
@@ -131,12 +131,12 @@ shear:
     cargo shear
 
 # Checks dependencies for advisories, licenses, bans and sources.
-deny:
+deny: web-audit
     cargo deny --locked check
 
 # Checks that every relative link and anchor in the Markdown files resolves.
 links:
-    lychee --offline --include-fragments --no-progress --exclude-path target './**/*.md'
+    lychee --offline --include-fragments --no-progress --exclude-path target --exclude-path crates/mirrorwatch/web/node_modules './**/*.md'
 
 # The structure rules: workspace lints, manifests, a published crate's license files, build
 # scripts, config files, crate dependencies, the release changelog, the docs index, the docs
@@ -209,7 +209,7 @@ build-release:
 #
 # Writes the license notices every release ships to target/THIRD-PARTY-LICENSES.html.
 [unix]
-notices:
+notices: web-notices
     #!/usr/bin/env bash
     set -uo pipefail
     mkdir -p target
@@ -222,7 +222,7 @@ notices:
 
 # Writes the license notices every release ships to target/THIRD-PARTY-LICENSES.html.
 [windows]
-notices:
+notices: web-notices
     New-Item -ItemType Directory -Force target > $null; $log = cargo about --color never generate --locked --fail about.hbs -o target/THIRD-PARTY-LICENSES.html 2>&1; $status = $LASTEXITCODE; $skip = $false; $kept = foreach ($line in $log) { $text = if ($line -is [System.Management.Automation.ErrorRecord]) { $line.Exception.Message } else { "$line" }; if ($text -eq 'warning: config found for a crate not present in the graph') { $skip = $true } elseif ($skip -and $text -eq '') { $skip = $false } elseif (-not $skip) { $text } }; $kept | ForEach-Object { [Console]::Error.WriteLine($_) }; if ($status -ne 0 -or $kept) { exit 1 }
 
 # Each entry in about.toml for a crate the dependency graph doesn't hold, which `just notices`
@@ -230,10 +230,15 @@ notices:
 # gone. The weekly Advisories workflow runs it on `main`; remove such an entry in a rules pull
 # request.
 #
-# Checks that every crate about.toml names is in the dependency graph.
-stale-licenses:
+# An entry in web-licenses.toml for an npm package the web UI doesn't install fails it too, so it
+# installs the packages first.
+#
+# Checks that every crate about.toml names, and every package web-licenses.toml names, is there.
+stale-licenses: web-install install-policy
     #!/usr/bin/env bash
     set -uo pipefail
+    {{ trellis_policy }} stale-web-licenses web-licenses.toml crates/mirrorwatch/web/node_modules
+    web=$?
     log=$(cargo about --color never generate --locked --fail about.hbs -o /dev/null 2>&1)
     status=$?
     # Each warning names the entry's line in about.toml on the line after it.
@@ -249,6 +254,7 @@ stale-licenses:
       exit 1
     fi
     if [ "$status" -ne 0 ]; then echo "$log" >&2; exit "$status"; fi
+    exit "$web"
 
 # A pull request changes either the rules or the code, never both; see CONTRIBUTING.md. Compares
 # the working tree, staged, unstaged and untracked files included, with its merge base with
@@ -259,8 +265,50 @@ rule-changes base="origin/main": install-policy
     {{ trellis_policy }} rule-changes {{ base }}
 
 # Runs it; put its own arguments after `--`.
-run *args:
+run *args: web-build
     cargo run --locked --package mirrorwatch -- {{ args }}
+
+# Where the service finds the web UI's build, which `just run` builds first. The image sets it to
+# where it puts the build.
+export MIRRORWATCH_WEB_DIR := justfile_directory() / "crates" / "mirrorwatch" / "web" / "dist"
+
+# `bun install --frozen-lockfile` passes with no lockfile and then picks the versions itself, so
+# this fails when bun.lock is missing. `bun run` finds a script's commands first in
+# node_modules/.bin, in the web UI's directory and in every directory above it. So if one of those
+# holds a `bun` or `bunx` command, the web UI's scripts run on that Bun, not the pinned one, and
+# this fails too.
+#
+# Installs the web UI's packages, exactly as bun.lock lists them.
+[working-directory("crates/mirrorwatch/web")]
+web-install:
+    @bun --eval "if (!require('node:fs').existsSync('bun.lock')) { console.error('error: crates/mirrorwatch/web has no bun.lock to install from. Write it there with bun install --save-text-lockfile --lockfile-only and commit it.'); process.exit(1); }"
+    bun install --frozen-lockfile
+    @bun --eval "const path = require('node:path'); for (let dir = process.cwd(), up; ; dir = up) { const bin = path.join(dir, 'node_modules', '.bin'); if (['bun', 'bunx'].some((name) => Bun.which(name, { PATH: bin }))) { console.error('error: ' + bin + ' holds a bun or bunx command, so the web scripts would run on that Bun and not the pinned one. CONTRIBUTING.md says what to do.'); process.exit(1); } up = path.dirname(dir); if (up === dir) break; }"
+
+# Checks the web UI with its `check` script, which type-checks it.
+[working-directory("crates/mirrorwatch/web")]
+web-check: web-install
+    bun run check
+
+# Builds the web UI into crates/mirrorwatch/web/dist.
+[working-directory("crates/mirrorwatch/web")]
+web-build: web-install
+    bun run build
+
+# Checks the web UI's packages for advisories.
+[working-directory("crates/mirrorwatch/web")]
+web-audit:
+    bun audit
+
+# Every installed package is listed, dev ones included, since the bundle can hold any of them. It
+# fails on a license that neither about.toml accepts nor web-licenses.toml accepts for that
+# package. An entry in web-licenses.toml for a package not installed passes, so a rules pull
+# request can accept a license before the code pull request adds the package;
+# `just stale-licenses` fails on it once the package is gone.
+#
+# Writes the web UI's license notices to target/THIRD-PARTY-LICENSES-WEB.txt.
+web-notices: web-install install-policy
+    {{ trellis_policy }} web-notices about.toml web-licenses.toml crates/mirrorwatch/web/node_modules target/THIRD-PARTY-LICENSES-WEB.txt
 
 # Builds the container image for this machine's architecture, with the license notices.
 image: notices

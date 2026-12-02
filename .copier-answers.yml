@@ -14,7 +14,8 @@ image:
 interface: service
 kind: service
 license: MIT OR Apache-2.0
-other_interfaces: []
+other_interfaces:
+- web
 project_name: mirrorwatch
 topics:
 - archive
@@ -23,4 +24,4 @@ topics:
 - dmca
 - mirror
 visibility: public
-web_ui: false
+web_ui: true

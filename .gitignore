@@ -6,3 +6,7 @@
 /.idea/
 /.vscode/
 *.swp
+
+# The web UI's packages and build.
+/crates/mirrorwatch/web/node_modules/
+/crates/mirrorwatch/web/dist/

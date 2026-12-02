@@ -18,6 +18,7 @@ need admin rights on the repository or the release token, so `just ci` leaves th
 | --- | --- |
 | `crates/mirrorwatch` | The service: `main.rs` starts it and wires the parts together. No logic that a test would want to call. `mirrorwatch --version` prints the version line and exits 0 without starting the service, since CI's `Container image` job runs the image that way. `tests/command_line.rs` runs the built binary and checks it. |
 | `crates/mirrorwatch_core` | The logic. A crate of its own keeps the binary's command-line and runtime dependencies out of it, lets `just docs` check the doc comments of both crates, and gives `internal_dependencies` its first edge: the binary depends on the logic, never the reverse. |
+| `crates/mirrorwatch/web` | The web UI, a Bun app. trellis needs only its `check` and `build` scripts, and `build` to write the UI to `dist/`. The image puts that build in `/usr/share/mirrorwatch/web`, and `just run` builds it into `dist/`; both name the directory in `MIRRORWATCH_WEB_DIR`, for the service to read when it serves the UI. |
 
 Add a row for each crate you add, in the same pull request as the rule change that allows it.
 
@@ -41,6 +42,7 @@ Install these first:
   [uv](https://docs.astral.sh/uv/), and [Go](https://go.dev/dl/) for actionlint.
 - [shellcheck](https://www.shellcheck.net/) 0.11.0, which actionlint runs on the workflows'
   scripts and `just policy` on a deploy kit's.
+- [Bun](https://bun.com/) 1.4.4, the version CI and the image build the web UI with.
 - Docker, for `just image`, which builds the container image with `docker build`.
 
 Then install just, and use it to install the tools and toolchains the checks use:
@@ -54,6 +56,23 @@ just install-toolchains
 `just install-tools` installs the check tools at the versions CI pins in `.github/workflows/`.
 `just install-toolchains` installs the stable toolchain from `rust-toolchain.toml`, the nightly
 rustfmt, and the nightly the custom lints build on.
+
+`just web-install` fails when a `node_modules/.bin`, in `crates/mirrorwatch/web` or in a
+directory above it, holds a `bun` or `bunx` command. `bun run` looks there before the Bun you
+installed, so the web UI's scripts would run on that Bun instead. In a directory above, delete that
+`node_modules`. In the web UI's own, run `bun why bun`, which prints the packages that lead to
+`bun`. When a package asks for `bun` only as a peer, an older Bun wrote that into `bun.lock`, so
+delete `bun.lock` and `node_modules` and run `bun install --save-text-lockfile` with the Bun you
+installed, which leaves that peer out and writes `bun.lock` even when your Bun settings ask for the
+binary lockfile. That also moves every other package to the newest version its range allows, so read
+the lockfile's diff. When a package depends on `bun` outright, run `bun remove` with the name of the
+web UI's own dependency that leads to it, as `package.json` spells it. That name is `bun`, or its
+alias, when the web UI depends on `bun` directly. When `bun why bun` finds no package, the command
+is usually left from an earlier install, which Bun keeps, so delete `node_modules`. If the next
+install brings the command back, a package other than `bun` provides it. Its entry in `bun.lock`
+lists the command under `bin`, and `bun why` with that package's name shows the web UI's own
+dependency to `bun remove`. The image's build also fails when the web UI's own
+`node_modules/.bin` holds such a command.
 
 ### Editors
 
@@ -74,7 +93,7 @@ branch stacked on another pull request, pass the branch it targets, such as
 | `just typos` | Spelling. |
 | `just actionlint`, `just zizmor` | The GitHub workflows, and their security. |
 | `just shear` | Every declared dependency is used. |
-| `just deny` | Advisories, licenses, banned crates and sources (`deny.toml`). |
+| `just deny` | Advisories, licenses, banned crates and sources (`deny.toml`), and advisories for the web UI's packages (`just web-audit`). |
 | `just links` | Every relative link and anchor in the Markdown files. |
 | `just policy` | The structure and docs rules that [docs/style.md](docs/style.md#checked-by-tools) lists. |
 | `just lint` | clippy on every target, warnings as errors. |
@@ -82,7 +101,8 @@ branch stacked on another pull request, pass the branch it targets, such as
 | `just test` | The tests through nextest, then the doctests. |
 | `just docs` | The docs, private items included, warnings as errors. |
 | `just build-release` | The release build. |
-| `just notices` | The license notices a release ships, in `target/THIRD-PARTY-LICENSES.html`. It fails on a license `about.toml` doesn't accept. |
+| `just notices` | The license notices a release ships, in `target/THIRD-PARTY-LICENSES.html`, and the web UI's in `target/THIRD-PARTY-LICENSES-WEB.txt` (`just web-notices`). It fails on a license `about.toml` doesn't accept, unless `web-licenses.toml` accepts it for that npm package. |
+| `just web-check`, `just web-build` | The web UI's `check` script, and its build. |
 | `just image` | The container image, for this machine's architecture. `just ci` leaves it out; [The container image](#the-container-image) says why. |
 | `just rule-changes [base]` | Rules and code change in separate pull requests. |
 
@@ -94,10 +114,12 @@ Then review the diff against the [review checklist](docs/style.md#checked-in-rev
 ### Advisories
 
 The Advisories workflow also runs `just deny` every week. A new advisory can fail a pull request
-that changed nothing; fix it with `cargo update -p <crate>` in its own pull request. It also runs
+that changed nothing; fix it with `cargo update -p <crate>`, or for the web UI
+`bun update <package>` in its directory, in its own pull request. It also runs
 `just stale-licenses`, which fails on an entry in `about.toml` for a crate the dependency graph
-doesn't hold. Unless the code pull request that adds that crate is still open, remove the entry,
-and its exception in `deny.toml`, in a rules pull request.
+doesn't hold, and on an entry in `web-licenses.toml` for an npm package the web UI
+doesn't install. Unless the code pull request that adds that crate or package is still open,
+remove the entry, and a crate's exception in `deny.toml`, in a rules pull request.
 
 ### The container image
 
@@ -191,12 +213,48 @@ The docs keep one shape. Write them to the
   and `readme_sections` the README's `##` sections, in order.
 - **The README.** A new project's `README.md` starts as an outline with a `**To write:**` prompt
   under each part, and one generated before trellis wrote outlines keeps what it had. Either way
-  the project owns it, and an update never touches it.
+  the project owns it, and an update never touches it, or `docs/usage.md`, the
+  screenshots page, if the project has one.
   [docs/style.md](docs/style.md#documentation) says what a README opens with, and in what order.
 - **Where things go.** Design decisions go in [docs/design.md](docs/design.md), and compatibility
   promises in [docs/stability.md](docs/stability.md). release-plz writes `CHANGELOG.md`; don't edit
   it by hand except as the release steps in [docs/maintaining.md](docs/maintaining.md#each-release)
   say.
+
+### Screenshots
+
+The README's picture and the screenshots page, `docs/usage.md` when trellis wrote it, follow
+these rules:
+
+- **Where.** Images live in `docs/screenshots/`. The README's picture links to the screenshots
+  page, and so does a sentence below it.
+- **Data.** Invented data only, never a real person, account, address, number or message. The
+  screenshots page says the data is invented. A stand-in or fixture recorded from real use is real
+  data until every value in it has been replaced. A program that shows only data it gathers
+  itself, such as from your own machines, is easiest to capture from a demo mode that invents it.
+- **Closed off.** Capture from a build or instance that can't reach the network, or reaches only
+  stand-ins on loopback, and make the capture fail if the program opens a connection off
+  loopback. Settings alone don't prove it: a build that can't read its settings falls back to
+  its defaults and can fetch real content, and a container can read a public site as it starts.
+  Close off the program, not only the capture browser: run it in a network namespace with only
+  loopback, such as a container with `--network none` or `unshare --net`, or record the
+  connections it opens and check the list.
+- **Theme.** Dark mode, where the app has one.
+- **Web sizes.** Each page at a desktop width, such as 1440×900, and at a phone width, such as
+  390×844 CSS pixels at 2×, which gives a 780×1688 image.
+- **Metadata.** A PNG carries only image data: no text, EXIF, time or other metadata chunks, and
+  nothing after its end, where some cropping tools leave the uncropped original. `just policy`
+  rejects a PNG under `docs/`, or one the README or a page shows, that has any, and says how to
+  strip it.
+- **Privacy check.** Before you commit an image, look at it, and search an SVG's text, for any
+  real name, account, address, number or key, and any value this project's domain keeps private.
+  A PNG holds no text to search, so read each one by eye or with OCR.
+- **Capture tooling.** It lives in the repository only when it is small, runs in `just ci`, and
+  builds on a demo mode the program already has. Then it is test-only code in the crate: a
+  `#[cfg(test)]` module, which can reach screens the crate keeps private. Otherwise it lives
+  outside the repository.
+- **Review.** The pull request that adds or changes images says that the privacy check ran and
+  that someone looked at each image.
 
 ## Product boundaries
 
@@ -270,6 +328,13 @@ both paths, so the move lands in a rules pull request beside the paths that name
 [Maintaining](docs/maintaining.md#extend-what-trellis-generates) says. A code file in the kit that
 names `deploy/` or climbs out of it with `..` reaches somewhere else after the move.
 
+The web UI's `package.json`, its scripts and its sources are code, outside the rule split, so a
+code pull request can change what its `check` script runs, including which settings file `tsc`
+reads and the flags it gets. Its `tsconfig.json` is a rule, and a `types` entry there fails `tsc`
+until its `@types` package is installed. So a new `types` entry takes three pull requests: add the
+package to `devDependencies` in a code pull request, the entry in a rules pull request, then the
+code that uses it in another code pull request.
+
 When a new rule would flag existing code, either fix the code in one pull request and add the rule
 in the next, or add the rule together with an `expect` and a real reason at each place it flags. A
 proc-macro dependency is code: list the crate in `proc_macro_crates` in one pull request, then add
@@ -309,6 +374,14 @@ that a listed macro writes around its constructor, such as the `allow` that `inv
 writes, pass `suppression_policy` without an entry in `trusted_macro_crates`, as long as they cover
 no code written in this project's source. List only the macros the framework needs. A constructor
 that one of this project's own macros writes stays reported, even inside a listed macro.
+
+An npm package of the web UI under a license `about.toml` doesn't accept lands the same way.
+First, in a rules pull request, accept the license for that package alone with an entry in
+`web-licenses.toml`: a `[[package]]` table with `name`, the package's npm name with its scope,
+such as `"@fontsource/inter"`, `licenses`, such as `["OFL-1.1"]`, and `reason`. The entry covers
+every installed version of the package, and `just notices` passes with an entry for a package
+the web UI doesn't install yet. Then add the package in a code pull request. Once the package is
+gone, the weekly `just stale-licenses` fails until a rules pull request removes the entry.
 
 A deploy kit, the scripts, container files and systemd units in `crates/mirrorwatch/deploy/`
 that install and run the project on a host, is code too, like the rest of `crates/`, and so is a kit

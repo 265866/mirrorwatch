@@ -56,7 +56,8 @@ Commit the generated project on a branch named `main` (`git init --initial-branc
 
 3. Install the [Renovate app](https://github.com/apps/renovate) on the repository. Each week it
    opens one pull request with the crate updates other than major ones, and one for each major
-   update. The toolchain, tool, action and image pins arrive with trellis updates.
+   update. It does the same for the web UI's packages. The toolchain, tool, action and image pins,
+   Bun's included, arrive with trellis updates.
 
 4. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for
    this repository only, with read and write access to contents and to pull requests. A pull
@@ -177,6 +178,10 @@ the moved files as neither rules nor code, so this is a code pull request. Outsi
 the crate's row under Layout in `CONTRIBUTING.md` names its directory. Fix that row in a rules
 pull request after the move.
 
+Moving `crates/mirrorwatch`, which holds the web UI, also changes the root files that name
+`crates/mirrorwatch/web`: `justfile`, `Containerfile`, `.gitignore` and `.dockerignore`. They
+are rules, so that move is a rules pull request, and the Layout rows can go in it.
+
 GitHub's merge doesn't follow a moved directory, though git's does. When the move and another
 open pull request that changes any file in the moved crate both branched before either landed,
 GitHub refuses to merge whichever of the two lands second, and refuses its "Update branch" too,
@@ -253,6 +258,28 @@ A crate reaches a package through:
   when another crate turns that feature on, and the check errs toward failing. Move the code
   behind that feature into a crate of its own, so the crate that must stay clear doesn't depend
   on it.
+
+## Accept a license for one npm package
+
+`accepted` in `about.toml` lists the licenses every crate and every npm package of the web UI may
+use. When only one package needs another license, such as a font under OFL-1.1, accept it for
+that package alone in `web-licenses.toml`, with the reason:
+
+```toml
+[[package]]
+name = "@fontsource/inter"
+licenses = ["OFL-1.1"]
+reason = "A font the web UI ships; OFL-1.1 allows bundling it."
+```
+
+`name` is the package's npm name, with its scope, matched exactly, and the entry covers every
+installed version of it. `just notices` judges each package's license by `accepted` and its
+entry together, so `(OFL-1.1 OR GPL-3.0-only) AND MIT` passes with `OFL-1.1` here and `MIT` in
+`accepted`. The file is a rule, so as for a crate's license, the entry lands first in a rules pull
+request, and the package follows in a code pull request: `just notices` passes an entry for a
+package the web UI doesn't install yet. Once the package is gone, `just stale-licenses`, which the
+weekly Advisories workflow runs on `main`, fails on the entry until a rules pull request removes
+it.
 
 ## Extend what trellis generates
 
@@ -424,20 +451,12 @@ hold need more than the update, and two can't change this way at all:
   It leaves `README.md` alone, so make its `## License` section match in the update's pull
   request. Under a license, `just policy` fails until the section links each of its files with a
   relative link.
-- **Web UI.** The update doesn't add the app, so land it first, in a code pull request:
-  `crates/mirrorwatch/web` with a `package.json` that has `check` and `build` scripts, its
-  `bun.lock` and its sources. Leave out its `tsconfig.json`, and any `.gitignore`, `bunfig.toml`
-  or `.npmrc`, which are rules. In the app's directory, write the `bun.lock` with
-  `bun install --save-text-lockfile --lockfile-only`, the command `just web-install` names when
-  it's missing, and don't run a plain `bun install` or `just web-build` on that branch: until
-  the update merges, `.gitignore` doesn't ignore the app's `node_modules/` and `dist/`, so
-  `just rule-changes` counts what they write. Then run the update with `--data web_ui=true` and
-  `--data 'other_interfaces=[web]'`, or, if the web UI becomes what a person sees first,
-  with `--data interface=web` and `--data 'other_interfaces=[service]'`. The update refuses
-  `web_ui=true` without `web` among the interfaces.
-  Add the app's settings files to its pull request. When the app trips a check that only a rule
-  can settle, such as a class name `just typos` flags, which only an entry in `_typos.toml` lets
-  through, land that rule in a rules pull request before the app's code pull request.
+- **Web UI.** Turning `web_ui` off leaves `crates/mirrorwatch/web` in place, and
+  `.gitignore` no longer ignores its `node_modules/` and `dist/`. Delete those two directories
+  before you run the checks, or `just policy` fails on the links in `node_modules/.bin` and
+  `just rule-changes` counts every file in them. The app's `tsconfig.json`, and any
+  `.gitignore`, `bunfig.toml` or `.npmrc` in it, are rules: delete them in the update's pull
+  request, and the rest of the app in a code pull request after it.
 - **README.** An update never touches `README.md`, so when an answer changes what it says, such as
   the license, the visibility or a web UI, edit it in the update's pull request: its License
   section, its release badge and its Verify a release entry.
@@ -457,7 +476,8 @@ uvx copier update --defaults
 
 An update never touches `crates/`, `Cargo.lock`, `CHANGELOG.md`, `docs/design.md` or `README.md`,
 which are yours after the project is generated. A new project's README starts as an outline, and
-one generated before trellis wrote outlines stays as it was.
+one generated before trellis wrote outlines stays as it was. An update doesn't touch
+`docs/usage.md` either, the screenshots page, if the project has one.
 
 An update can change `readme_sections` in `Cargo.toml`, which lists the README's `##` sections,
 while the README keeps its own: `just policy` then fails until you rename or add the README's

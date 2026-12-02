@@ -36,7 +36,24 @@ RUN case "$TARGETARCH" in \
 # The image runs as a non-root user, so its license files must be readable by all, whatever modes
 # the checkout and `just notices` gave them. COPY --chmod would set the directory BuildKit creates
 # to the same mode, which the user can't enter.
-RUN install -D --mode=644 --target-directory=/licenses target/THIRD-PARTY-LICENSES.html LICENSE-MIT LICENSE-APACHE
+RUN install -D --mode=644 --target-directory=/licenses target/THIRD-PARTY-LICENSES.html target/THIRD-PARTY-LICENSES-WEB.txt LICENSE-MIT LICENSE-APACHE
+
+# The web UI builds with the Bun version the workflows and CONTRIBUTING.md pin, from its lockfile.
+# Its whole directory goes in before the install, so the install reads the same bunfig.toml and
+# .npmrc as `just web-install`. As there, it fails if bun.lock is missing, since the install would
+# then pick the versions itself, and if a package provides a `bun` or `bunx` command, which
+# `bun run build` would run instead of this image's Bun.
+FROM --platform=$BUILDPLATFORM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS web
+WORKDIR /web
+COPY crates/mirrorwatch/web/ ./
+RUN if [ ! -f bun.lock ]; then \
+      echo "error: the web UI has no bun.lock to install from" >&2; exit 1; \
+    fi \
+      && bun install --frozen-lockfile \
+      && if [ -e node_modules/.bin/bun ] || [ -e node_modules/.bin/bunx ]; then \
+           echo "error: node_modules/.bin holds a bun or bunx command, so the build would run on that Bun and not this image's; see CONTRIBUTING.md" >&2; exit 1; \
+         fi
+RUN bun run build
 
 # The image answer's packages need apt, so the image is Debian slim, set up as distroless's
 # cc-debian13:nonroot is: its libraries, certificates, time zones and MIME types, its nonroot user
@@ -63,4 +80,7 @@ LABEL org.opencontainers.image.source="https://github.com/265866/mirrorwatch" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 COPY --from=build /licenses/ /usr/share/doc/mirrorwatch/
 COPY --from=build /mirrorwatch /usr/local/bin/mirrorwatch
+# The service reads MIRRORWATCH_WEB_DIR to find the web UI it serves.
+COPY --from=web /web/dist /usr/share/mirrorwatch/web
+ENV MIRRORWATCH_WEB_DIR=/usr/share/mirrorwatch/web
 ENTRYPOINT ["/usr/local/bin/mirrorwatch"]

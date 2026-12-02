@@ -291,6 +291,12 @@ jobs:
         with:
           tool: just@1.59.0,cargo-about@0.9.3
 
+      # No cache: a cache written by another workflow could change what ships.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+
       - name: Write the license notices the image carries
         run: just notices
 

@@ -12,7 +12,7 @@ libraries = [
 [workspace.metadata.policy]
 # What a person who uses the project sees, the primary one first: `web`, `desktop`, `terminal`,
 # `cli`, `service` or `library`. The `interface` and `other_interfaces` answers set it.
-interfaces = ["service"]
+interfaces = ["service", "web"]
 # Crates allowed a build script. A build script can emit `cargo::rustc-cfg` and hide code from the
 # lint runs, so each one listed here needs a reason.
 build_script_crates = []

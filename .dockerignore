@@ -1,3 +1,6 @@
 .git
 target
 !target/THIRD-PARTY-LICENSES.html
+!target/THIRD-PARTY-LICENSES-WEB.txt
+crates/mirrorwatch/web/node_modules
+crates/mirrorwatch/web/dist
