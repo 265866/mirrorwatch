@@ -1281,6 +1281,10 @@ fn the_dashboard_shows_code_history_and_a_force_push() {
             "the disk: {overview}"
         );
         let detail = get_json(address, repo).await;
+        assert_eq!(
+            detail["default_branch"], "refs/heads/main",
+            "upstream's HEAD: {detail}"
+        );
         let snapshots = detail["snapshots"].as_array().expect("snapshots");
         assert_eq!(
             snapshots[0]["changes"][0]["oid"],

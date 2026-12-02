@@ -466,6 +466,20 @@ impl DashboardQuery {
         Ok(found.is_some())
     }
 
+    /// The branch upstream's `HEAD` named at the last check of `key`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn default_branch(&self, key: &str) -> Result<Option<String>> {
+        let branch: Option<Option<String>> =
+            sqlx::query_scalar("SELECT default_branch FROM items WHERE key = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(branch.flatten())
+    }
+
     /// A service-wide value the archiver keeps, such as the next pass's time.
     ///
     /// # Errors

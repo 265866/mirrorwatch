@@ -49,6 +49,8 @@ pub struct SyncResult {
     /// Whether a changed ref has a `.gitattributes` that sends files to Git LFS, so the caller
     /// owes a [`GitMirror::fetch_lfs`].
     pub uses_lfs: bool,
+    /// The branch upstream's `HEAD` names, such as `refs/heads/main`, when it names one.
+    pub default_branch: Option<String>,
 }
 
 /// The refs a Git LFS fetch reads.
@@ -141,14 +143,22 @@ impl GitMirror {
 
         let git_dir = self.repo_path(repo);
         self.prepare(repo, &git_dir).await?;
-        let listed = parse_refs(
-            &run(self
-                .git(&git_dir)
-                .args(["ls-remote", "--heads", "--tags", "origin"]))
-            .await?,
-        )?;
+        let listing = run(self.git(&git_dir).args([
+            "ls-remote",
+            "--symref",
+            "origin",
+            "HEAD",
+            "refs/heads/*",
+            "refs/tags/*",
+        ]))
+        .await?;
+        let default_branch = parse_default_branch(&listing);
+        let listed = parse_refs(&listing)?;
         if &listed == known {
-            return Ok(SyncResult::default());
+            return Ok(SyncResult {
+                default_branch,
+                ..SyncResult::default()
+            });
         }
         self.delete_incoming(&git_dir).await?;
         run(self.git(&git_dir).args([
@@ -165,7 +175,10 @@ impl GitMirror {
         let changes = diff_refs(known, &incoming);
         if changes.is_empty() {
             self.delete_incoming(&git_dir).await?;
-            return Ok(SyncResult::default());
+            return Ok(SyncResult {
+                default_branch,
+                ..SyncResult::default()
+            });
         }
         let snapshot = self.unused_snapshot_name(&git_dir, now).await?;
         let mut commands = String::new();
@@ -185,6 +198,7 @@ impl GitMirror {
             snapshot: Some(snapshot),
             changes,
             uses_lfs,
+            default_branch,
         })
     }
 
@@ -361,16 +375,27 @@ async fn update_refs(mut command: Command, commands: &str) -> Result<()> {
     Ok(())
 }
 
+/// The branch the `ref: <branch>\tHEAD` line of `ls-remote --symref` names.
+fn parse_default_branch(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (target, name) = line.strip_prefix("ref: ")?.split_once('\t')?;
+        (name == "HEAD" && target.starts_with("refs/heads/")).then(|| target.to_owned())
+    })
+}
+
 /// Reads `<oid>\t<ref>` lines, as `ls-remote` and `for-each-ref` print them, into a map by
-/// ref. The peeled `^{}` lines `ls-remote` adds for annotated tags are left out.
+/// ref. `HEAD`, the `ref:` line `--symref` adds, and the peeled `^{}` lines `ls-remote` adds
+/// for annotated tags are left out.
 fn parse_refs(listing: &str) -> Result<BTreeMap<String, String>> {
     let mut refs = BTreeMap::new();
-    let lines = listing.lines().filter(|line| !line.is_empty());
+    let lines = listing
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("ref: "));
     for line in lines {
         let Some((oid, name)) = line.split_once('\t') else {
             bail!("git printed a ref line without a tab: {line:?}");
         };
-        if name.ends_with("^{}") {
+        if name.ends_with("^{}") || name == "HEAD" {
             continue;
         }
         if oid.is_empty() || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -420,6 +445,28 @@ mod tests {
         let refs = parse_refs(&listing).unwrap();
         assert_eq!(refs.len(), 2, "the peeled line isn't a ref: {refs:?}");
         assert_eq!(refs["refs/tags/v1"], TAG, "the tag keeps its own object");
+    }
+
+    #[test]
+    fn the_default_branch_comes_from_the_symref_line() {
+        let listing =
+            format!("ref: refs/heads/trunk\tHEAD\n{MAIN}\tHEAD\n{MAIN}\trefs/heads/trunk\n");
+        assert_eq!(
+            parse_default_branch(&listing).as_deref(),
+            Some("refs/heads/trunk"),
+            "the symref"
+        );
+        let refs = parse_refs(&listing).unwrap();
+        assert_eq!(
+            refs.keys().collect::<Vec<_>>(),
+            ["refs/heads/trunk"],
+            "HEAD isn't a ref to keep"
+        );
+        assert_eq!(
+            parse_default_branch(&format!("{MAIN}\trefs/heads/x\n")),
+            None,
+            "no symref line"
+        );
     }
 
     #[test]

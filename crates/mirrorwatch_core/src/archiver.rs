@@ -277,6 +277,9 @@ impl Archiver {
         self.ensure_space(0)?;
         let known = self.database.current_refs(key).await?;
         let sync = self.git.sync(repo, &known, Timestamp::now()).await?;
+        self.database
+            .set_default_branch(key, sync.default_branch.as_deref())
+            .await?;
         let owed_before = state.lfs_pending;
         let mut lfs_owed = owed_before;
         if let Some(snapshot) = &sync.snapshot {

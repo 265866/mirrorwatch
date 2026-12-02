@@ -184,6 +184,7 @@ impl GitReader {
     /// Fails when `oid` or `path` is malformed, or the file isn't there.
     pub async fn blob(&self, repo: &RepoName, oid: &str, path: &str) -> Result<BlobView> {
         let spec = blob_spec(oid, path)?;
+        self.expect_type(repo, &spec, "blob").await?;
         let size = read_limited(self.git(repo).args(["cat-file", "-s", &spec]), 64).await?;
         let size: u64 = String::from_utf8_lossy(&size.bytes).trim().parse()?;
         let Limited { bytes, truncated } =
@@ -211,9 +212,19 @@ impl GitReader {
 
     /// Fails unless `spec` names an object of type `kind`, such as a `tree` or a `blob`.
     async fn expect_type(&self, repo: &RepoName, spec: &str, kind: &str) -> Result<()> {
-        let found = read_limited(self.git(repo).args(["cat-file", "-t", spec]), 64).await?;
-        if String::from_utf8_lossy(&found.bytes).trim() != kind {
-            bail!("that isn't a {kind}");
+        let (commit, path) = spec.split_once(':').unwrap_or((spec, ""));
+        let short = commit.get(..7).unwrap_or(commit);
+        let place = if path.is_empty() {
+            short.to_owned()
+        } else {
+            format!("{path} in {short}")
+        };
+        let found = read_limited(self.git(repo).args(["cat-file", "-t", spec]), 64)
+            .await
+            .map_err(|_| anyhow::anyhow!("{place} doesn't exist"))?;
+        let found = String::from_utf8_lossy(&found.bytes).trim().to_owned();
+        if found != kind {
+            bail!("{place} is a {found}, not a {kind}");
         }
         Ok(())
     }

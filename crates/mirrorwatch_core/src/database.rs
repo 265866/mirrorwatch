@@ -16,7 +16,8 @@ use crate::timestamp::Timestamp;
 
 /// The schema, one script per version. `PRAGMA user_version` records how many have run, so a
 /// newer release adds a script and an older database catches up.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE items (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('github', 'huggingface')),
@@ -107,7 +108,11 @@ CREATE TABLE flags (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"];
+",
+    r"
+ALTER TABLE items ADD COLUMN default_branch TEXT;
+",
+];
 
 /// The connection pool to `mirrorwatch.db`.
 #[derive(Debug, Clone)]
@@ -465,6 +470,20 @@ impl Database {
             }
         }
         Ok(refs)
+    }
+
+    /// Records the branch upstream's `HEAD` names, or that it names none.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn set_default_branch(&self, key: &str, branch: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE items SET default_branch = ? WHERE key = ?")
+            .bind(branch)
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Records the refs a snapshot changed and, when `owes_lfs`, that a Git LFS fetch is owed

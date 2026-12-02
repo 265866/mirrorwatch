@@ -378,6 +378,7 @@ enum ItemDetail {
         #[serde(flatten)]
         summary: ItemSummary,
         releases_kept: bool,
+        default_branch: Option<String>,
         snapshots: Vec<SnapshotView>,
         releases: Vec<ReleaseView>,
     },
@@ -407,6 +408,7 @@ async fn item_detail(
             ItemDetail::GitHub {
                 summary,
                 releases_kept,
+                default_branch: state.query.default_branch(&key).await?,
                 snapshots: state.query.snapshots(&key).await?,
                 releases: state.query.releases(&key).await?,
             }
