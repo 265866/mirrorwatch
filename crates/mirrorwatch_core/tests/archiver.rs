@@ -1213,6 +1213,37 @@ async fn status_of(address: SocketAddr, path: &str) -> u16 {
         .as_u16()
 }
 
+/// Checks the three downloads git streams for `first`: a file, a commit's `.tar.gz` that a
+/// repository's `export-ignore` can't trim, and a bundle.
+async fn check_downloads(harness: &Harness, address: SocketAddr, first: &str) {
+    let repo = "/api/items/github/example-org/tool";
+    let raw = get_bytes(address, &format!("{repo}/raw?oid={first}&path=src/lib.rs")).await;
+    assert_eq!(raw, b"fn kept() {}\n", "the raw download");
+    let archive = get_bytes(address, &format!("{repo}/archive?oid={first}")).await;
+    let tarball = harness.dir.path().join("archive.tar.gz");
+    fs::write(&tarball, &archive).expect("the archive is saved");
+    let members = Command::new("tar")
+        .arg("-tzf")
+        .arg(&tarball)
+        .output()
+        .expect("tar runs");
+    let members = String::from_utf8_lossy(&members.stdout).into_owned();
+    assert!(
+        members.lines().any(|line| line == "src/lib.rs"),
+        "the repository's export-ignore doesn't hide a file from the download: {members}"
+    );
+    assert_eq!(
+        archive.get(..2),
+        Some(&[0x1f_u8, 0x8b][..]),
+        "a gzip stream"
+    );
+    let bundle = get_bytes(address, &format!("{repo}/bundle")).await;
+    assert!(
+        bundle.starts_with(b"# v2 git bundle") || bundle.starts_with(b"# v3 git bundle"),
+        "a git bundle"
+    );
+}
+
 #[test]
 fn the_dashboard_shows_code_history_and_a_force_push() {
     block_on(async {
@@ -1224,7 +1255,8 @@ fn the_dashboard_shows_code_history_and_a_force_push() {
         let work = upstream_repo(&harness, "example-org/tool");
         fs::create_dir_all(work.join("src")).expect("a directory");
         fs::write(work.join("src/lib.rs"), "fn kept() {}\n").expect("a file");
-        git(&work, &["add", "src/lib.rs"]);
+        fs::write(work.join(".gitattributes"), "src/lib.rs export-ignore\n").expect("attributes");
+        git(&work, &["add", "src/lib.rs", ".gitattributes"]);
         let first = commit(&work, "README.md", "first version");
         git(&work, &["push", "--quiet", "origin", "main"]);
         harness.pass(REPO_LIST).await;
@@ -1270,23 +1302,14 @@ fn the_dashboard_shows_code_history_and_a_force_push() {
             .iter()
             .filter_map(|e| e["name"].as_str())
             .collect();
-        assert_eq!(names, ["src", "README.md"], "directories first");
+        assert_eq!(
+            names,
+            ["src", ".gitattributes", "README.md"],
+            "directories first"
+        );
         let file = get_json(address, &format!("{repo}/blob?oid={first}&path=src/lib.rs")).await;
         assert_eq!(file["text"], "fn kept() {}\n", "the file's text");
-        let raw = get_bytes(address, &format!("{repo}/raw?oid={first}&path=src/lib.rs")).await;
-        assert_eq!(raw, b"fn kept() {}\n", "the raw download");
-        let archive = get_bytes(address, &format!("{repo}/archive?oid={first}")).await;
-        assert_eq!(
-            archive.get(..2),
-            Some(&[0x1f_u8, 0x8b][..]),
-            "a gzip stream"
-        );
-        let bundle = get_bytes(address, &format!("{repo}/bundle")).await;
-        assert!(
-            bundle.starts_with(b"# v2 git bundle") || bundle.starts_with(b"# v3 git bundle"),
-            "a git bundle"
-        );
-
+        check_downloads(&harness, address, &first).await;
         let log = get_json(address, &format!("{repo}/log?oid={first}")).await;
         assert_eq!(
             log["commits"].as_array().map(Vec::len),
@@ -1363,6 +1386,24 @@ fn the_dashboard_refuses_bad_input_and_unknown_items() {
             404,
             "no web UI in this build"
         );
+        let missing_dir = format!("{repo}/tree?oid={head}&path=missing");
+        assert_eq!(
+            status_of(address, &missing_dir).await,
+            404,
+            "no such directory"
+        );
+        let file_as_dir = format!("{repo}/tree?oid={head}&path=a.txt");
+        assert_eq!(
+            status_of(address, &file_as_dir).await,
+            404,
+            "a file isn't a directory"
+        );
+        let missing_file = format!("{repo}/raw?oid={head}&path=missing");
+        assert_eq!(
+            status_of(address, &missing_file).await,
+            404,
+            "no such file to download"
+        );
 
         let client = Client::new();
         let rebound = client
@@ -1372,6 +1413,52 @@ fn the_dashboard_refuses_bad_input_and_unknown_items() {
             .await
             .expect("the request");
         assert_eq!(rebound.status().as_u16(), 403, "a DNS-rebinding host name");
+    });
+}
+
+#[test]
+fn the_dashboard_answers_errors_as_json_and_refuses_framing() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let repo = "/api/items/github/example-org/tool";
+
+        let malformed = reqwest::get(format!("http://{address}{repo}/tree"))
+            .await
+            .expect("the request");
+        assert_eq!(malformed.status().as_u16(), 400, "a missing oid");
+        let body: Value = malformed
+            .json()
+            .await
+            .expect("axum's own errors come back as JSON");
+        assert!(body["error"].is_string(), "the error shape: {body}");
+        let wrong_method = Client::new()
+            .patch(format!("http://{address}/api/overview"))
+            .header("x-mirrorwatch", "1")
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(wrong_method.status().as_u16(), 405, "no PATCH");
+        let body: Value = wrong_method.json().await.expect("a 405 comes back as JSON");
+        assert!(body["error"].is_string(), "the error shape: {body}");
+
+        let page = reqwest::get(format!("http://{address}/api/overview"))
+            .await
+            .expect("the request");
+        let frame = page
+            .headers()
+            .get("x-frame-options")
+            .and_then(|value| value.to_str().ok());
+        assert_eq!(frame, Some("DENY"), "no other site may frame the dashboard");
     });
 }
 

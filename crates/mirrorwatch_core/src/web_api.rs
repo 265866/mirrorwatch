@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use async_compression::tokio::bufread::ZstdDecoder;
-use axum::body::Body;
+use axum::body::{self, Body};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -18,8 +18,9 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::fs::File;
-use tokio::io::{AsyncRead, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::Notify;
+use tokio::task;
 use tokio_util::io::ReaderStream;
 
 use crate::archiver::DATA_BYTES_FLAG;
@@ -217,15 +218,42 @@ async fn guard(State(state): Shared, request: Request, next: Next) -> Response {
             .into_response();
         }
     }
+    let api = request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
+    if api
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_none_or(|value| value != "application/json")
+    {
+        response = json_error(response).await;
+    }
+    let headers = response.headers_mut();
+    headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
     response
-        .headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    response
+}
+
+/// Rewrites an error answer that isn't `{ "error": ... }`, such as axum's plain-text answer to a
+/// malformed query or body, or its empty 405, into that shape. Success answers pass unchanged.
+async fn json_error(response: Response) -> Response {
+    let status = response.status();
+    if !status.is_client_error() && !status.is_server_error() {
+        return response;
+    }
+    let text = match body::to_bytes(response.into_body(), 64 << 10).await {
+        Ok(bytes) if !bytes.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => status.canonical_reason().unwrap_or("error").to_owned(),
+    };
+    ApiError::new(status, &text).into_response()
 }
 
 /// Whether the `Host` header names this server: an IP address, `localhost`, a one-label name
@@ -461,8 +489,13 @@ async fn raw(
         .raw(&repo, &query.oid, &query.path)
         .await
         .map_err(|e| ApiError::not_found(&e))?;
-    let name = query.path.rsplit('/').next().unwrap_or("file");
-    Ok(download(stdout, name, Disposition::Attachment))
+    let path_in_tree = git_reader::checked_path(&query.path).unwrap_or("file");
+    let name = path_in_tree.rsplit('/').next().unwrap_or("file");
+    Ok(download(
+        Body::from_stream(stdout),
+        name,
+        Disposition::Attachment,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -484,7 +517,7 @@ async fn archive(
         .map_err(|e| ApiError::not_found(&e))?;
     let short = query.oid.get(..12).unwrap_or(&query.oid);
     Ok(download(
-        stdout,
+        Body::from_stream(stdout),
         &format!("{}-{short}.tar.gz", repo.name()),
         Disposition::Attachment,
     ))
@@ -498,7 +531,7 @@ async fn bundle(State(state): Shared, Path(path): Path<RepoPath>) -> ApiResult<R
         .await
         .map_err(|e| ApiError::not_found(&e))?;
     Ok(download(
-        stdout,
+        Body::from_stream(stdout),
         &format!("{}-{}.bundle", repo.owner(), repo.name()),
         Disposition::Attachment,
     ))
@@ -608,11 +641,12 @@ async fn stored_file(
     } else {
         Disposition::Attachment
     };
-    Ok(if stored.compressed {
-        download(ZstdDecoder::new(BufReader::new(file)), &name, disposition)
+    let body = if stored.compressed {
+        Body::from_stream(ReaderStream::new(ZstdDecoder::new(BufReader::new(file))))
     } else {
-        download(file, &name, disposition)
-    })
+        Body::from_stream(ReaderStream::new(file))
+    };
+    Ok(download(body, &name, disposition))
 }
 
 /// How a download is offered.
@@ -624,13 +658,14 @@ enum Disposition {
     InlineText,
 }
 
-/// A streamed body with headers that save it as `name`, or show it as plain text.
-fn download(
-    reader: impl AsyncRead + Send + 'static,
-    name: &str,
-    disposition: Disposition,
-) -> Response {
-    let mut response = Response::new(Body::from_stream(ReaderStream::new(reader)));
+/// A streamed body with headers that save it as the last part of `name`, or show it as plain
+/// text.
+fn download(body: Body, name: &str, disposition: Disposition) -> Response {
+    let name = name
+        .rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or("download");
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     let (content_type, mode) = match disposition {
         Disposition::Attachment => ("application/octet-stream", "attachment"),
@@ -666,8 +701,7 @@ const FILE_NAME: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(
 
 /// `name` percent-encoded for `filename*`.
 fn encoded_name(name: &str) -> String {
-    percent_encoding::utf8_percent_encode(name.rsplit('/').next().unwrap_or(name), FILE_NAME)
-        .to_string()
+    percent_encoding::utf8_percent_encode(name, FILE_NAME).to_string()
 }
 
 async fn alerts(State(state): Shared) -> ApiResult<Json<Value>> {
@@ -684,9 +718,29 @@ async fn passes(State(state): Shared) -> ApiResult<Json<Value>> {
     ))
 }
 
+/// Starts a pass now when the loop is waiting for the next one. A pass that's running already
+/// covers the request, so it queues nothing.
 async fn start_pass(State(state): Shared) -> StatusCode {
-    state.wake.notify_one();
+    state.wake.notify_waiters();
     StatusCode::ACCEPTED
+}
+
+/// Runs `change` on the config file off the async workers, since it reads, fsyncs and renames.
+#[cfg_attr(
+    dylint_lib = "trellis_lints",
+    expect(
+        shared_ownership,
+        reason = "the blocking task needs its own handle on the state"
+    )
+)]
+async fn edit_config(
+    state: Arc<WebState>,
+    change: impl FnOnce(&ConfigFile) -> Result<()> + Send + 'static,
+) -> ApiResult<()> {
+    task::spawn_blocking(move || change(&state.config))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|error| refused(&error))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -751,16 +805,17 @@ fn refused(error: &anyhow::Error) -> ApiError {
 async fn add_entry(State(state): Shared, Json(entry): Json<WatchlistEntry>) -> ApiResult<Response> {
     let (owner, name) = entry.name.split_once('/').unwrap_or((&entry.name, ""));
     let item = watched_item(&entry.kind, owner, name)?;
-    state
-        .config
-        .add(
+    let (note, releases) = (entry.note.clone(), entry.releases);
+    edit_config(Arc::clone(&state), move |config| {
+        config.add(
             &item,
             EntryFields {
-                note: entry.note.as_deref(),
-                releases: entry.releases,
+                note: note.as_deref(),
+                releases,
             },
         )
-        .map_err(|error| refused(&error))?;
+    })
+    .await?;
     state.wake.notify_one();
     Ok((StatusCode::CREATED, Json(entry)).into_response())
 }
@@ -779,25 +834,22 @@ async fn update_entry(
     Json(change): Json<EntryChange>,
 ) -> ApiResult<StatusCode> {
     let item = watched_item(&path.kind, &path.owner, &path.name)?;
-    state
-        .config
-        .update(
+    edit_config(Arc::clone(&state), move |config| {
+        config.update(
             &item,
             EntryFields {
                 note: change.note.as_deref(),
                 releases: change.releases,
             },
         )
-        .map_err(|error| refused(&error))?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove_entry(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<StatusCode> {
     let item = watched_item(&path.kind, &path.owner, &path.name)?;
-    state
-        .config
-        .remove(&item)
-        .map_err(|error| refused(&error))?;
+    edit_config(Arc::clone(&state), move |config| config.remove(&item)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -811,10 +863,11 @@ async fn set_settings(
         reserve_gb: body.reserve_gb,
         zstd_level: body.zstd_level,
     };
-    state
-        .config
-        .set_settings(settings)
-        .map_err(|error| refused(&error))?;
+    edit_config(Arc::clone(&state), move |config| {
+        config.set_settings(settings)
+    })
+    .await?;
+    state.wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 

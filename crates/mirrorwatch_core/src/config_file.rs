@@ -145,22 +145,15 @@ impl ConfigFile {
     /// Fails when a value is out of range, or the file can't be read, parsed or written.
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.edit(|document| {
-            document.insert(
-                "interval_minutes",
-                toml_edit::value(i64::from(settings.interval_minutes)),
-            );
-            document.insert(
-                "min_free_gb",
-                toml_edit::value(i64::try_from(settings.min_free_gb)?),
-            );
-            document.insert(
-                "reserve_gb",
-                toml_edit::value(i64::try_from(settings.reserve_gb)?),
-            );
-            document.insert(
-                "zstd_level",
-                toml_edit::value(i64::from(settings.zstd_level)),
-            );
+            let numbers = [
+                ("interval_minutes", i64::from(settings.interval_minutes)),
+                ("min_free_gb", i64::try_from(settings.min_free_gb)?),
+                ("reserve_gb", i64::try_from(settings.reserve_gb)?),
+                ("zstd_level", i64::from(settings.zstd_level)),
+            ];
+            for (key, number) in numbers {
+                set_number(document, key, number);
+            }
             Ok(())
         })
     }
@@ -190,12 +183,36 @@ impl ConfigFile {
             bail!("{} has no directory", self.path.display());
         };
         let partial = download::temporary_path(dir, "toml.partial");
-        let mut file = File::create(&partial)?;
-        file.write_all(edited.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&partial, &self.path)?;
-        File::open(dir)?.sync_all()?;
+        let replaced = File::create(&partial)
+            .and_then(|mut file| {
+                file.write_all(edited.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&partial, &self.path))
+            .and_then(|()| File::open(dir)?.sync_all());
+        if let Err(error) = replaced {
+            if partial.exists()
+                && let Err(cleanup) = fs::remove_file(&partial)
+            {
+                tracing::warn!(%cleanup, "couldn't delete a partial config file");
+            }
+            return Err(error.into());
+        }
         Ok(())
+    }
+}
+
+/// Sets the top-level `key` to `number`, keeping the comments around an existing value.
+fn set_number(document: &mut DocumentMut, key: &str, number: i64) {
+    match document.get_mut(key).and_then(Item::as_value_mut) {
+        Some(existing) => {
+            let decor = existing.decor().clone();
+            *existing = number.into();
+            *existing.decor_mut() = decor;
+        }
+        None => {
+            document.insert(key, toml_edit::value(number));
+        }
     }
 }
 
@@ -373,6 +390,32 @@ mod tests {
             (entry.note.as_deref(), entry.releases),
             (Some("back"), true),
             "both restored"
+        );
+    }
+
+    #[test]
+    fn saving_settings_keeps_their_comments() {
+        let text =
+            "# How often.\ninterval_minutes = 60 # hourly\n# Alert below.\nmin_free_gb = 50\n";
+        let fixture = file_with(text);
+        let settings = Settings {
+            interval_minutes: 30,
+            min_free_gb: 80,
+            reserve_gb: 10,
+            zstd_level: 9,
+        };
+        fixture.file.set_settings(settings).unwrap();
+        let written = fs::read_to_string(&fixture.file.path).unwrap();
+        for comment in ["# How often.", "# hourly", "# Alert below."] {
+            assert!(written.contains(comment), "{comment} survives: {written}");
+        }
+        assert!(
+            written.contains("interval_minutes = 30"),
+            "the new value: {written}"
+        );
+        assert!(
+            written.contains("reserve_gb = 10"),
+            "a missing setting is added: {written}"
         );
     }
 

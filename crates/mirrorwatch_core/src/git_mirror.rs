@@ -17,6 +17,11 @@ use crate::timestamp::Timestamp;
 /// Where a fetch puts the upstream refs before they're compared with the last snapshot.
 const INCOMING: &str = "refs/incoming/";
 
+/// Attributes that override every `.gitattributes` in the mirrored history, so a download made
+/// with `git archive` holds every file as committed: `export-ignore` would leave files out and
+/// `export-subst` would rewrite them.
+const MIRROR_ATTRIBUTES: &str = "* -export-ignore -export-subst\n";
+
 /// Where the refs a snapshot changed are kept.
 const SNAPSHOTS: &str = "refs/snapshots/";
 
@@ -183,13 +188,16 @@ impl GitMirror {
         })
     }
 
-    /// Creates the bare repository if it's new, and sets its remote and the settings that keep
-    /// git from ever deleting what it holds.
+    /// Creates the bare repository if it's new, and sets its remote, the settings that keep git
+    /// from ever deleting what it holds, and the attributes that keep archives whole.
     async fn prepare(&self, repo: &RepoName, git_dir: &Path) -> Result<()> {
         if !git_dir.join("HEAD").is_file() {
             fs::create_dir_all(git_dir)?;
             run(self.git(git_dir).args(["init", "--bare", "--quiet"])).await?;
         }
+        let info = git_dir.join("info");
+        fs::create_dir_all(&info)?;
+        fs::write(info.join("attributes"), MIRROR_ATTRIBUTES)?;
         let url = self.url(repo);
         for (key, value) in [
             ("remote.origin.url", url.as_str()),

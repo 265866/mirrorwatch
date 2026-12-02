@@ -1,11 +1,17 @@
 //! Reads a mirrored repository for the dashboard: trees, files, history and diffs, and
 //! downloads streamed straight from git.
 
+use std::io;
 use std::process::Stdio;
 
 use anyhow::{Result, bail};
+use axum::body::Bytes;
+use futures::future;
+use futures::stream::{self, BoxStream};
 use serde::Serialize;
-use tokio::process::{ChildStdout, Command};
+use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
+use tokio_util::io::ReaderStream;
 
 use crate::git_mirror::GitMirror;
 use crate::repo_name::RepoName;
@@ -15,6 +21,9 @@ const TEXT_LIMIT: u64 = 1 << 20;
 
 /// The most of a diff returned.
 const PATCH_LIMIT: u64 = 2 << 20;
+
+/// The most of a directory listing or a page of history read.
+const LISTING_LIMIT: u64 = 16 << 20;
 
 /// Commits per page of history.
 const LOG_PAGE: usize = 50;
@@ -130,12 +139,22 @@ impl GitReader {
     /// Fails when `oid` or `path` is malformed, or git can't list it.
     pub async fn tree(&self, repo: &RepoName, oid: &str, path: &str) -> Result<Vec<TreeEntry>> {
         let path = checked_path(path)?;
+        let oid = checked_oid(oid)?;
+        let spec = if path.is_empty() {
+            format!("{oid}^{{tree}}")
+        } else {
+            format!("{oid}:{path}")
+        };
+        self.expect_type(repo, &spec, "tree").await?;
         let mut command = self.git(repo);
-        command.args(["ls-tree", "-z", "--long", checked_oid(oid)?]);
+        command.args(["ls-tree", "-z", "--long", oid]);
         if !path.is_empty() {
             command.arg("--").arg(format!("{path}/"));
         }
-        let output = read_limited(&mut command, u64::MAX).await?;
+        let output = read_limited(&mut command, LISTING_LIMIT).await?;
+        if output.truncated {
+            bail!("the directory has too many entries to list");
+        }
         let listing = String::from_utf8_lossy(&output.bytes);
         let mut entries = Vec::new();
         let records = listing.split('\0').filter(|record| !record.is_empty());
@@ -184,10 +203,19 @@ impl GitReader {
     /// # Errors
     ///
     /// Fails when `oid` or `path` is malformed, or the file isn't there.
-    pub async fn raw(&self, repo: &RepoName, oid: &str, path: &str) -> Result<ChildStdout> {
+    pub async fn raw(&self, repo: &RepoName, oid: &str, path: &str) -> Result<GitStream> {
         let spec = blob_spec(oid, path)?;
-        read_limited(self.git(repo).args(["cat-file", "-e", &spec]), 0).await?;
-        spawn_stdout(self.git(repo).args(["cat-file", "blob", &spec]))
+        self.expect_type(repo, &spec, "blob").await?;
+        stream_stdout(self.git(repo).args(["cat-file", "blob", &spec]))
+    }
+
+    /// Fails unless `spec` names an object of type `kind`, such as a `tree` or a `blob`.
+    async fn expect_type(&self, repo: &RepoName, spec: &str, kind: &str) -> Result<()> {
+        let found = read_limited(self.git(repo).args(["cat-file", "-t", spec]), 64).await?;
+        if String::from_utf8_lossy(&found.bytes).trim() != kind {
+            bail!("that isn't a {kind}");
+        }
+        Ok(())
     }
 
     /// Streams a gzipped tar of the tree at `oid`.
@@ -195,7 +223,7 @@ impl GitReader {
     /// # Errors
     ///
     /// Fails when `oid` is malformed or not in the mirror.
-    pub async fn archive(&self, repo: &RepoName, oid: &str) -> Result<ChildStdout> {
+    pub async fn archive(&self, repo: &RepoName, oid: &str) -> Result<GitStream> {
         let oid = checked_oid(oid)?;
         read_limited(
             self.git(repo)
@@ -203,7 +231,7 @@ impl GitReader {
             0,
         )
         .await?;
-        spawn_stdout(self.git(repo).args(["archive", "--format=tar.gz", oid]))
+        stream_stdout(self.git(repo).args(["archive", "--format=tar.gz", oid]))
     }
 
     /// Streams a git bundle of every ref in the mirror, snapshots included, which
@@ -212,7 +240,7 @@ impl GitReader {
     /// # Errors
     ///
     /// Fails when the mirror has no refs yet.
-    pub async fn bundle(&self, repo: &RepoName) -> Result<ChildStdout> {
+    pub async fn bundle(&self, repo: &RepoName) -> Result<GitStream> {
         let refs = read_limited(
             self.git(repo).args(["for-each-ref", "--count=1", "refs/"]),
             4096,
@@ -221,7 +249,7 @@ impl GitReader {
         if refs.bytes.is_empty() {
             bail!("nothing is kept for {repo} yet");
         }
-        spawn_stdout(
+        stream_stdout(
             self.git(repo)
                 .args(["bundle", "create", "--quiet", "-", "--all"]),
         )
@@ -256,9 +284,12 @@ impl GitReader {
                 checked_oid(oid)?,
                 "--",
             ]),
-            u64::MAX,
+            LISTING_LIMIT,
         )
         .await?;
+        if output.truncated {
+            bail!("the history is too large to list");
+        }
         let text = String::from_utf8_lossy(&output.bytes);
         let mut commits = Vec::new();
         for record in text.split(RECORD) {
@@ -367,7 +398,8 @@ struct Limited {
 }
 
 /// Runs `command` and returns at most `limit` bytes of its output, and whether there was more.
-/// A command stopped early isn't an error; one that finishes and fails is, with its message.
+/// A command stopped early isn't an error; one that finishes and fails is. Its message goes to
+/// the log, not the error, since it can name paths on the server.
 async fn read_limited(command: &mut Command, limit: u64) -> Result<Limited> {
     use tokio::io::AsyncReadExt as _;
 
@@ -379,13 +411,13 @@ async fn read_limited(command: &mut Command, limit: u64) -> Result<Limited> {
     let Some(stdout) = child.stdout.take() else {
         bail!("git has no standard output");
     };
+    let stderr = read_stderr(&mut child);
     let mut output = Vec::new();
     stdout
         .take(limit.saturating_add(1))
         .read_to_end(&mut output)
         .await?;
-    let truncated = u64::try_from(output.len())? > limit;
-    if truncated {
+    if u64::try_from(output.len())? > limit {
         output.truncate(usize::try_from(limit)?);
         child.kill().await?;
         return Ok(Limited {
@@ -393,13 +425,11 @@ async fn read_limited(command: &mut Command, limit: u64) -> Result<Limited> {
             truncated: true,
         });
     }
-    let mut stderr = Vec::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        pipe.read_to_end(&mut stderr).await?;
-    }
     let status = child.wait().await?;
     if !status.success() {
-        bail!("git failed: {}", String::from_utf8_lossy(&stderr).trim());
+        let message = stderr.await.unwrap_or_default();
+        tracing::debug!(%status, stderr = %message.trim(), "git failed");
+        bail!("git couldn't read that ({status})");
     }
     Ok(Limited {
         bytes: output,
@@ -407,22 +437,54 @@ async fn read_limited(command: &mut Command, limit: u64) -> Result<Limited> {
     })
 }
 
-/// Starts `command` and returns its output to stream. A task waits for it, so it doesn't stay a
-/// zombie; a client that stops reading closes the pipe, which ends git.
-fn spawn_stdout(command: &mut Command) -> Result<ChildStdout> {
+/// Reads up to 64 KiB of `child`'s standard error in a task of its own, so a child that writes
+/// a lot there can't block on it while its output is read.
+fn read_stderr(child: &mut Child) -> JoinHandle<String> {
+    use tokio::io::AsyncReadExt as _;
+
+    let pipe = child.stderr.take();
+    tokio::spawn(async move {
+        let mut message = Vec::new();
+        if let Some(pipe) = pipe
+            && let Err(error) = pipe.take(64 << 10).read_to_end(&mut message).await
+        {
+            tracing::debug!(%error, "couldn't read git's standard error");
+        }
+        String::from_utf8_lossy(&message).into_owned()
+    })
+}
+
+/// A download streamed from git.
+pub type GitStream = BoxStream<'static, io::Result<Bytes>>;
+
+/// Starts `command` and streams its output. When git exits with a failure, the stream ends with
+/// an error instead of ending cleanly, so the client sees a broken download, not a short file.
+/// Dropping the stream, as when the client goes away, kills git.
+fn stream_stdout(command: &mut Command) -> Result<GitStream> {
+    use futures::StreamExt as _;
+
     let mut child = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()?;
     let Some(stdout) = child.stdout.take() else {
         bail!("git has no standard output");
     };
-    tokio::spawn(async move {
-        if let Err(error) = child.wait().await {
-            tracing::warn!(%error, "a streamed git command failed");
+    let stderr = read_stderr(&mut child);
+    let ending = stream::once(async move {
+        match child.wait().await {
+            Ok(status) if status.success() => None,
+            Ok(status) => {
+                let message = stderr.await.unwrap_or_default();
+                tracing::warn!(%status, stderr = %message.trim(), "a streamed git command failed");
+                Some(Err(io::Error::other(format!("git exited with {status}"))))
+            }
+            Err(error) => Some(Err(error)),
         }
-    });
-    Ok(stdout)
+    })
+    .filter_map(future::ready);
+    Ok(ReaderStream::new(stdout).chain(ending).boxed())
 }
 
 #[cfg(test)]
