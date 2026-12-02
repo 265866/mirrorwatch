@@ -1,0 +1,20 @@
+{
+    "name": "mirrorwatch-web",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "bun -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && bun build ./index.html --outdir dist --production --splitting --public-path=/",
+        "check": "tsc --noEmit",
+        "dev": "bun dev.ts"
+    },
+    "dependencies": {
+        "@pierre/diffs": "~1.7.2",
+        "react": "^19",
+        "react-dom": "^19"
+    },
+    "devDependencies": {
+        "@types/react": "^19",
+        "@types/react-dom": "^19",
+        "typescript": "7.0.2"
+    }
+}

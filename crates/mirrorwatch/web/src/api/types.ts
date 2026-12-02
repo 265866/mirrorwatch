@@ -113,6 +113,8 @@ export type ItemDetail =
     | (ItemSummary & {
           kind: "github";
           releases_kept: boolean;
+          /** The branch upstream's `HEAD` named at the last check, such as `refs/heads/main`. */
+          default_branch: string | null;
           snapshots: Snapshot[];
           releases: Release[];
       })
