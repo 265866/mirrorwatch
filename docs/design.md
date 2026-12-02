@@ -146,7 +146,14 @@ Discord refuses waits for the next try.
   backup of the watchlist. The container mounts the config directory writable for this.
 - **Browsing reads git directly.** Trees, files, history and diffs come from `git ls-tree`,
   `git cat-file`, `git log` and `git diff` on the mirror, with object ids and paths checked before
-  git sees them. Text is cut at 1 MiB, diffs at 2 MiB, and listings at 16 MiB. Downloads stream
+  git sees them. A history filtered by path reads the path literally, never as a pattern. A
+  comparison lists, beside the diff, up to 50 commits only each side has, such as those a
+  force-push dropped. A short commit id resolves only from 4 to 40 hex digits, and only to a
+  commit; one git can't choose for is refused rather than guessed. An item page gives each changed
+  ref what it named before, from the database, and marks it forced when its new commit doesn't
+  contain the old one (`git merge-base --is-ancestor`, on the peeled commits). That check runs
+  per page view, only for refs that moved; a pair git can't read is logged and shown as not forced.
+  Text is cut at 1 MiB, diffs at 2 MiB, and listings at 16 MiB. Downloads stream
   from git (`cat-file`, `archive`, `bundle`) or the blob store, decompressed on the way, so none
   is held in memory; when git fails partway, the download breaks rather than ending short. Each
   mirror's `info/attributes` turns off `export-ignore` and `export-subst`, so a repository can't

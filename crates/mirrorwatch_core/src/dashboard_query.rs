@@ -52,6 +52,28 @@ pub struct RefChangeView {
     #[serde(rename = "ref")]
     name: String,
     oid: Option<String>,
+    previous_oid: Option<String>,
+    forced: bool,
+}
+
+impl RefChangeView {
+    /// What the ref names after this snapshot, or `None` when it was deleted.
+    #[must_use]
+    pub fn oid(&self) -> Option<&str> {
+        self.oid.as_deref()
+    }
+
+    /// What the ref named before this snapshot, or `None` when it's new here.
+    #[must_use]
+    pub fn previous_oid(&self) -> Option<&str> {
+        self.previous_oid.as_deref()
+    }
+
+    /// Records whether the ref moved to a commit that doesn't contain its previous one. The
+    /// database doesn't know; git does.
+    pub fn set_forced(&mut self, forced: bool) {
+        self.forced = forced;
+    }
 }
 
 /// A snapshot and what it changed.
@@ -60,6 +82,13 @@ pub struct SnapshotView {
     name: String,
     taken_at: String,
     changes: Vec<RefChangeView>,
+}
+
+impl SnapshotView {
+    /// The refs this snapshot changed, for marking force-pushes.
+    pub fn changes_mut(&mut self) -> &mut [RefChangeView] {
+        &mut self.changes
+    }
 }
 
 /// A ref as it stood at a snapshot.
@@ -242,15 +271,19 @@ impl DashboardQuery {
         row.as_ref().map(summary).transpose()
     }
 
-    /// The newest snapshots of `key` with what each changed, newest first.
+    /// The newest snapshots of `key` with what each changed, and what each changed ref named
+    /// before, newest first. None is marked forced; that takes git.
     ///
     /// # Errors
     ///
     /// Fails on a database error.
     pub async fn snapshots(&self, key: &str) -> Result<Vec<SnapshotView>> {
         let rows = sqlx::query(
-            "SELECT snapshot, ref_name, oid FROM git_ref_changes
-             WHERE item_key = ?1 AND snapshot IN (
+            "SELECT snapshot, ref_name, oid, previous_oid FROM (
+                 SELECT snapshot, ref_name, oid,
+                        LAG(oid) OVER (PARTITION BY ref_name ORDER BY snapshot) AS previous_oid
+                 FROM git_ref_changes WHERE item_key = ?1)
+             WHERE snapshot IN (
                  SELECT DISTINCT snapshot FROM git_ref_changes WHERE item_key = ?1
                  ORDER BY snapshot DESC LIMIT ?2)
              ORDER BY snapshot DESC, ref_name",
@@ -265,6 +298,8 @@ impl DashboardQuery {
             let change = RefChangeView {
                 name: row.try_get("ref_name")?,
                 oid: row.try_get("oid")?,
+                previous_oid: row.try_get("previous_oid")?,
+                forced: false,
             };
             match snapshots.last_mut() {
                 Some(last) if last.name == name => last.changes.push(change),

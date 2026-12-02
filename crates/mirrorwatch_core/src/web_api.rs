@@ -14,6 +14,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
+use futures::stream;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,12 +29,12 @@ use crate::blob_store::BlobStore;
 use crate::config::Config;
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
-    DashboardQuery, ItemSummary, PassView, ReleaseView, RevisionView, SnapshotView,
+    DashboardQuery, ItemSummary, PassView, RefChangeView, ReleaseView, RevisionView, SnapshotView,
 };
 use crate::database::Database;
 use crate::disk_space;
 use crate::git_mirror::GitMirror;
-use crate::git_reader::{self, GitReader};
+use crate::git_reader::{self, GitReader, Resolution};
 use crate::repo_name::RepoName;
 use crate::sha256_digest::Sha256Digest;
 use crate::watched_item::WatchedItem;
@@ -44,6 +45,9 @@ pub const NEXT_PASS_FLAG: &str = "next_pass_at";
 /// The header every request that changes something carries. A cross-site form or `fetch`
 /// can't send it without a CORS preflight, which the server never answers.
 const CSRF_HEADER: &str = "x-mirrorwatch";
+
+/// The ancestry checks run at once when an item page marks force-pushes.
+const ANCESTRY_CHECKS: usize = 8;
 
 /// What the handlers share.
 #[derive(Debug)]
@@ -115,6 +119,7 @@ pub fn router(database: &Database, options: WebOptions) -> Router {
         .route(&format!("{item}/log"), routing::get(log))
         .route(&format!("{item}/commit"), routing::get(commit))
         .route(&format!("{item}/compare"), routing::get(compare))
+        .route(&format!("{item}/resolve"), routing::get(resolve))
         .route("/api/blobs/{sha256}", routing::get(stored_file))
         .route("/api/alerts", routing::get(alerts))
         .route("/api/passes", routing::get(passes).post(start_pass))
@@ -397,7 +402,9 @@ async fn item_detail(
     let summary = known(&state, &item).await?;
     let key = item.key();
     Ok(Json(match item {
-        WatchedItem::GitHub(_) => {
+        WatchedItem::GitHub(repo) => {
+            let mut snapshots = state.query.snapshots(&key).await?;
+            mark_forced(&state.reader, &repo, &mut snapshots).await;
             let releases_kept = state.config.load().ok().is_none_or(|config| {
                 config
                     .entries()
@@ -409,7 +416,7 @@ async fn item_detail(
                 summary,
                 releases_kept,
                 default_branch: state.query.default_branch(&key).await?,
-                snapshots: state.query.snapshots(&key).await?,
+                snapshots,
                 releases: state.query.releases(&key).await?,
             }
         }
@@ -418,6 +425,34 @@ async fn item_detail(
             revisions: state.query.revisions(&key).await?,
         },
     }))
+}
+
+/// Marks each ref in `snapshots` that moved to a commit that doesn't contain the one it named
+/// before. A pair git can't compare is logged and left unmarked, so one unreadable ref doesn't
+/// break the page.
+async fn mark_forced(reader: &GitReader, repo: &RepoName, snapshots: &mut [SnapshotView]) {
+    use futures::StreamExt as _;
+
+    let moved: Vec<&mut RefChangeView> = snapshots
+        .iter_mut()
+        .flat_map(SnapshotView::changes_mut)
+        .filter(|change| change.oid().is_some() && change.previous_oid().is_some())
+        .collect();
+    stream::iter(moved)
+        .for_each_concurrent(ANCESTRY_CHECKS, |change| async move {
+            let (Some(oid), Some(previous)) = (change.oid(), change.previous_oid()) else {
+                return;
+            };
+            match reader.contains(repo, oid, previous).await {
+                Ok(contains) => change.set_forced(!contains),
+                Err(error) => tracing::warn!(
+                    error = format!("{error:#}"),
+                    %repo,
+                    "couldn't tell whether a ref was force-pushed"
+                ),
+            }
+        })
+        .await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -544,6 +579,8 @@ struct LogQuery {
     oid: String,
     #[serde(default)]
     skip: usize,
+    #[serde(default)]
+    path: String,
 }
 
 async fn log(
@@ -552,10 +589,10 @@ async fn log(
     Query(query): Query<LogQuery>,
 ) -> ApiResult<Json<Value>> {
     let repo = known_repo(&state, &path).await?;
-    checked(&query.oid, "")?;
+    checked(&query.oid, &query.path)?;
     let log = state
         .reader
-        .log(&repo, &query.oid, query.skip)
+        .log(&repo, &query.oid, query.skip, &query.path)
         .await
         .map_err(|e| ApiError::not_found(&e))?;
     Ok(Json(
@@ -602,6 +639,37 @@ async fn compare(
     Ok(Json(
         serde_json::to_value(diff).map_err(anyhow::Error::from)?,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveQuery {
+    rev: String,
+}
+
+async fn resolve(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<ResolveQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    let prefix =
+        git_reader::checked_prefix(&query.rev).map_err(|error| ApiError::bad_request(&error))?;
+    let resolution = state
+        .reader
+        .resolve(&repo, &prefix)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    match resolution {
+        Resolution::Commit(oid) => Ok(Json(json!({ "oid": oid }))),
+        Resolution::Missing => Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            &format!("no commit's id starts with {prefix}"),
+        )),
+        Resolution::Ambiguous => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            &format!("{prefix} starts more than one object's id; give more digits"),
+        )),
+    }
 }
 
 /// Answers 400 for a malformed object id or path, before git sees either.

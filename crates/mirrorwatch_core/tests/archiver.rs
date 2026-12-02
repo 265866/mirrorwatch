@@ -7,7 +7,7 @@ use std::fs;
 use std::future::{Future, IntoFuture as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::body::Bytes;
@@ -1601,5 +1601,436 @@ fn the_web_ui_falls_back_to_its_index_for_its_own_routes() {
             404,
             "the API doesn't fall back"
         );
+    });
+}
+
+/// Writes `count` commits in a line on `branch` in `work` with one `git fast-import`, each at a
+/// fixed time of its own, so their ids and their order never change, and returns their ids,
+/// newest first.
+fn imported_commits(work: &Path, branch: &str, count: u32) -> Vec<String> {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    let mut stream = String::new();
+    for index in 0..count {
+        let message = format!("commit {index}");
+        let time = 1_700_000_000 + index;
+        write!(
+            stream,
+            "commit refs/heads/{branch}\ncommitter Test <test@example.invalid> {time} +0000\n\
+             data {}\n{message}\n",
+            message.len()
+        )
+        .expect("writing to a String");
+    }
+    let mut child = Command::new("git")
+        .current_dir(work)
+        .args(["fast-import", "--quiet"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("git fast-import starts");
+    child
+        .stdin
+        .take()
+        .expect("fast-import's standard input")
+        .write_all(stream.as_bytes())
+        .expect("the commits are written");
+    let status = child.wait().expect("git fast-import finishes");
+    assert!(status.success(), "git fast-import failed: {status}");
+    git(work, &["rev-list", branch])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The change to `name` in the snapshot at `index` of an item page, newest first.
+fn ref_change<'a>(detail: &'a Value, index: usize, name: &str) -> &'a Value {
+    let changes = detail["snapshots"][index]["changes"]
+        .as_array()
+        .expect("the snapshot's changes");
+    changes
+        .iter()
+        .find(|change| change["ref"] == name)
+        .unwrap_or_else(|| panic!("snapshot {index} changed {name}: {detail}"))
+}
+
+/// The ids of a page of commits, as the log and compare answers list them.
+fn commit_ids(commits: &Value) -> Vec<&str> {
+    commits
+        .as_array()
+        .expect("a list of commits")
+        .iter()
+        .filter_map(|commit| commit["oid"].as_str())
+        .collect()
+}
+
+/// The ids a history of three passes left, and the item page that shows it.
+struct RewrittenHistory {
+    first: String,
+    second: String,
+    replacement: String,
+    v1_before: String,
+    v2_before: String,
+    detail: Value,
+}
+
+/// Three passes over one repository: `main` and the annotated tags `v1` and `v2` created; then
+/// `main` fast-forwarded, `feature` branched and `v2` moved to the later commit; then `main`
+/// force-pushed to an unrelated commit and `v1` moved there.
+async fn rewritten_history() -> RewrittenHistory {
+    let harness = Harness::start().await;
+    harness
+        .fake()
+        .repos
+        .insert("example-org/tool".to_owned(), available("example-org/tool"));
+    let work = upstream_repo(&harness, "example-org/tool");
+    let first = commit(&work, "a.txt", "first version");
+    git(&work, &["tag", "-a", "-m", "release one", "v1"]);
+    git(&work, &["tag", "-a", "-m", "release two", "v2"]);
+    let v1_before = git(&work, &["rev-parse", "v1"]);
+    let v2_before = git(&work, &["rev-parse", "v2"]);
+    git(&work, &["push", "--quiet", "origin", "main", "v1", "v2"]);
+    harness.pass(REPO_LIST).await;
+
+    let second = commit(&work, "a.txt", "second version");
+    git(&work, &["branch", "feature"]);
+    git(&work, &["tag", "-f", "-a", "-m", "release two again", "v2"]);
+    git(
+        &work,
+        &[
+            "push", "--quiet", "--force", "origin", "main", "feature", "v2",
+        ],
+    );
+    harness.pass(REPO_LIST).await;
+
+    git(&work, &["checkout", "--quiet", "--orphan", "rewritten"]);
+    let replacement = commit(&work, "a.txt", "history rewritten");
+    git(&work, &["tag", "-f", "-a", "-m", "release one moved", "v1"]);
+    git(
+        &work,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            "rewritten:main",
+            "v1",
+        ],
+    );
+    harness.pass(REPO_LIST).await;
+    let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+    let detail = get_json(address, "/api/items/github/example-org/tool").await;
+    RewrittenHistory {
+        first,
+        second,
+        replacement,
+        v1_before,
+        v2_before,
+        detail,
+    }
+}
+
+#[test]
+fn new_refs_and_fast_forwards_are_not_marked_forced() {
+    block_on(async {
+        let RewrittenHistory {
+            first,
+            second,
+            v2_before,
+            detail,
+            ..
+        } = rewritten_history().await;
+
+        let created = ref_change(&detail, 2, "refs/heads/main");
+        assert_eq!(created["oid"], first.as_str(), "the first copy: {created}");
+        assert_eq!(
+            created.get("previous_oid"),
+            Some(&Value::Null),
+            "a new ref replaced nothing: {created}"
+        );
+        assert_eq!(
+            created["forced"], false,
+            "a new ref wasn't forced: {created}"
+        );
+
+        let fast_forward = ref_change(&detail, 1, "refs/heads/main");
+        assert_eq!(
+            fast_forward["previous_oid"],
+            first.as_str(),
+            "what the branch named before: {fast_forward}"
+        );
+        assert_eq!(
+            fast_forward["oid"],
+            second.as_str(),
+            "what it names now: {fast_forward}"
+        );
+        assert_eq!(
+            fast_forward["forced"], false,
+            "a fast-forward keeps history: {fast_forward}"
+        );
+        let branched = ref_change(&detail, 1, "refs/heads/feature");
+        assert_eq!(
+            branched.get("previous_oid"),
+            Some(&Value::Null),
+            "a branch new in a later snapshot replaced nothing: {branched}"
+        );
+        assert_eq!(branched["forced"], false, "a new branch: {branched}");
+        let tag_forward = ref_change(&detail, 1, "refs/tags/v2");
+        assert_eq!(
+            tag_forward["previous_oid"],
+            v2_before.as_str(),
+            "an annotated tag's previous tag object: {tag_forward}"
+        );
+        assert_eq!(
+            tag_forward["forced"], false,
+            "a tag moved to a later commit keeps the earlier one: {tag_forward}"
+        );
+    });
+}
+
+#[test]
+fn a_force_push_is_marked_with_what_it_replaced() {
+    block_on(async {
+        let RewrittenHistory {
+            second,
+            replacement,
+            v1_before,
+            detail,
+            ..
+        } = rewritten_history().await;
+
+        let forced = ref_change(&detail, 0, "refs/heads/main");
+        assert_eq!(
+            forced["previous_oid"],
+            second.as_str(),
+            "what the force-push replaced: {forced}"
+        );
+        assert_eq!(
+            forced["oid"],
+            replacement.as_str(),
+            "where it went: {forced}"
+        );
+        assert_eq!(forced["forced"], true, "a force-push: {forced}");
+        let tag_moved = ref_change(&detail, 0, "refs/tags/v1");
+        assert_eq!(
+            tag_moved["previous_oid"],
+            v1_before.as_str(),
+            "the tag object it replaced: {tag_moved}"
+        );
+        assert_eq!(
+            tag_moved["forced"], true,
+            "a tag moved off its commit's history: {tag_moved}"
+        );
+    });
+}
+
+#[test]
+fn the_dashboard_filters_history_by_path() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        fs::create_dir_all(work.join("src")).expect("a directory");
+        let one = commit(&work, "a.txt", "one");
+        let library = commit(&work, "src/lib.rs", "library");
+        let two = commit(&work, "a.txt", "two");
+        let main_file = commit(&work, "src/main.rs", "main");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let log = |path: &str| {
+            format!("/api/items/github/example-org/tool/log?oid={main_file}&path={path}")
+        };
+
+        let directory = get_json(address, &log("src")).await;
+        assert_eq!(
+            commit_ids(&directory["commits"]),
+            [main_file.as_str(), library.as_str()],
+            "the commits that changed src: {directory}"
+        );
+        assert_eq!(directory["more"], false, "one page: {directory}");
+        let file = get_json(address, &log("a.txt")).await;
+        assert_eq!(
+            commit_ids(&file["commits"]),
+            [two.as_str(), one.as_str()],
+            "the commits that changed a.txt: {file}"
+        );
+        let nested = get_json(address, &log("src/lib.rs/")).await;
+        assert_eq!(
+            commit_ids(&nested["commits"]),
+            [library.as_str()],
+            "a file in a directory, its trailing slash trimmed: {nested}"
+        );
+        let pattern = get_json(address, &log("*.txt")).await;
+        assert_eq!(
+            commit_ids(&pattern["commits"]),
+            Vec::<&str>::new(),
+            "a path is literal, not a pattern: {pattern}"
+        );
+        let whole = get_json(address, &log("")).await;
+        assert_eq!(
+            commit_ids(&whole["commits"]).len(),
+            4,
+            "an empty path is the whole history: {whole}"
+        );
+        assert_eq!(
+            status_of(address, &log("../a.txt")).await,
+            400,
+            "climbing out of the tree"
+        );
+        assert_eq!(
+            status_of(address, &log("src//lib.rs")).await,
+            400,
+            "an empty part"
+        );
+    });
+}
+
+#[test]
+fn compare_lists_the_commits_a_force_push_dropped_and_added() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let base = commit(&work, "a.txt", "base");
+        let dropped_first = commit(&work, "b.txt", "dropped first");
+        let dropped_second = commit(&work, "b.txt", "dropped second");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        git(&work, &["reset", "--quiet", "--hard", &base]);
+        let added = commit(&work, "c.txt", "added instead");
+        git(&work, &["push", "--quiet", "--force", "origin", "main"]);
+        let many = imported_commits(&work, "many", 60);
+        git(&work, &["push", "--quiet", "origin", "many"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let repo = "/api/items/github/example-org/tool";
+
+        let compare = get_json(
+            address,
+            &format!("{repo}/compare?from={dropped_second}&to={added}"),
+        )
+        .await;
+        assert_eq!(
+            commit_ids(&compare["removed"]),
+            [dropped_second.as_str(), dropped_first.as_str()],
+            "what the force-push dropped, newest first: {compare}"
+        );
+        assert_eq!(
+            commit_ids(&compare["added"]),
+            [added.as_str()],
+            "what it added: {compare}"
+        );
+        assert_eq!(compare["more"], false, "nothing cut: {compare}");
+        let patch = compare["patch"].as_str().expect("a patch");
+        assert!(
+            patch.contains("+++ b/c.txt") && patch.contains("--- a/b.txt"),
+            "the diff stays: {patch}"
+        );
+        assert_eq!(
+            compare["commit"],
+            Value::Null,
+            "no single commit: {compare}"
+        );
+
+        let tip = many.first().expect("the imported commits");
+        let long = get_json(address, &format!("{repo}/compare?from={added}&to={tip}")).await;
+        let long_added = commit_ids(&long["added"]);
+        assert_eq!(long_added.len(), 50, "a page of added commits: {long}");
+        assert_eq!(
+            long_added.first(),
+            Some(&tip.as_str()),
+            "newest first: {long}"
+        );
+        assert_eq!(
+            commit_ids(&long["removed"]),
+            [added.as_str(), base.as_str()],
+            "the other side: {long}"
+        );
+        assert_eq!(long["more"], true, "the added list was cut: {long}");
+    });
+}
+
+#[test]
+fn short_commit_ids_resolve_to_one_commit() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let commits = imported_commits(&work, "main", 1000);
+        git(&work, &["tag", "-a", "-m", "a release", "v1", "main"]);
+        let tag = git(&work, &["rev-parse", "v1"]);
+        git(&work, &["push", "--quiet", "origin", "main", "v1"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let resolve = |rev: &str| format!("/api/items/github/example-org/tool/resolve?rev={rev}");
+
+        let head = commits.first().expect("the imported commits");
+        let found = get_json(address, &resolve(&head[..12])).await;
+        assert_eq!(found, json!({ "oid": head }), "a unique prefix");
+        let upper = get_json(address, &resolve(&head[..12].to_ascii_uppercase())).await;
+        assert_eq!(upper["oid"], head.as_str(), "upper-case hex");
+        let full = get_json(address, &resolve(head)).await;
+        assert_eq!(full["oid"], head.as_str(), "a full id");
+        let peeled = get_json(address, &resolve(&tag[..12])).await;
+        assert_eq!(
+            peeled["oid"],
+            head.as_str(),
+            "an annotated tag's id names its commit"
+        );
+
+        let mut by_prefix: HashMap<&str, u32> = HashMap::new();
+        for oid in &commits {
+            *by_prefix.entry(&oid[..4]).or_default() += 1;
+        }
+        let shared = by_prefix
+            .iter()
+            .find(|(_, count)| **count > 1)
+            .map(|(prefix, _)| *prefix)
+            .expect("1000 commits share some 4-digit prefix");
+        let ambiguous = reqwest::get(format!("http://{address}{}", resolve(shared)))
+            .await
+            .expect("the request");
+        assert_eq!(ambiguous.status().as_u16(), 400, "an ambiguous prefix");
+        let body: Value = ambiguous.json().await.expect("a JSON error");
+        assert!(body["error"].is_string(), "the error shape: {body}");
+
+        let objects = git(
+            &harness.mirror("example-org/tool"),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        );
+        let unknown = ["00000000", "11111111", "22222222", "33333333"]
+            .into_iter()
+            .find(|prefix| !objects.lines().any(|oid| oid.starts_with(prefix)))
+            .expect("a prefix no object has");
+        let missing = reqwest::get(format!("http://{address}{}", resolve(unknown)))
+            .await
+            .expect("the request");
+        assert_eq!(missing.status().as_u16(), 404, "no commit has that prefix");
+        let body: Value = missing.json().await.expect("a JSON error");
+        assert!(body["error"].is_string(), "the error shape: {body}");
+
+        for bad in ["zzzzzzz", "abc", &"a".repeat(41), "HEAD", "--all", "abcd~1"] {
+            assert_eq!(
+                status_of(address, &resolve(bad)).await,
+                400,
+                "{bad:?} isn't 4 to 40 hex digits"
+            );
+        }
     });
 }

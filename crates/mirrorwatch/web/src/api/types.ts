@@ -64,6 +64,10 @@ export interface RefChange {
     ref: string;
     /** The commit or tag it now names, or null when it was deleted upstream. */
     oid: string | null;
+    /** What it named before this snapshot, or null when it's new here. */
+    previous_oid: string | null;
+    /** True when it moved to a commit that doesn't contain `previous_oid`: a force-push, or a tag moved off its history. */
+    forced: boolean;
 }
 
 export interface Snapshot {
@@ -159,7 +163,7 @@ export interface Commit {
     subject: string;
 }
 
-/** `GET .../log?oid=<commit>&skip=<n>`: up to 50 commits, newest first. */
+/** `GET .../log?oid=<commit>&skip=<n>[&path=<file or dir>]`: up to 50 commits, newest first; with `path`, only those that changed it. */
 export interface Log {
     commits: Commit[];
     more: boolean;
@@ -174,6 +178,22 @@ export interface Patch {
     commit: Commit | null;
     patch: string;
     truncated: boolean;
+}
+
+/**
+ * `GET .../compare?from=&to=`: the diff, plus the commits only `from` has (`removed`, such as
+ * those a force-push dropped) and those only `to` has (`added`), each newest first and at most 50.
+ */
+export interface CompareView extends Patch {
+    removed: Commit[];
+    added: Commit[];
+    /** True when either list was cut at 50. */
+    more: boolean;
+}
+
+/** `GET .../resolve?rev=<4 to 40 hex digits>`: the full id of the one commit it starts. 404 when none, 400 when several. */
+export interface Resolved {
+    oid: string;
 }
 
 export interface WatchlistEntry {
@@ -222,9 +242,10 @@ export interface ApiError {
  * GET    /api/items/github/{owner}/{name}/raw?oid=&path=            download one file
  * GET    /api/items/github/{owner}/{name}/archive?oid=              download a .tar.gz of a commit
  * GET    /api/items/github/{owner}/{name}/bundle                    download a git bundle of every snapshot
- * GET    /api/items/github/{owner}/{name}/log?oid=&skip=
+ * GET    /api/items/github/{owner}/{name}/log?oid=&skip=[&path=]
  * GET    /api/items/github/{owner}/{name}/commit?oid=
- * GET    /api/items/github/{owner}/{name}/compare?from=&to=
+ * GET    /api/items/github/{owner}/{name}/compare?from=&to=         CompareView
+ * GET    /api/items/github/{owner}/{name}/resolve?rev=
  * GET    /api/blobs/{sha256}?name=<file name>[&inline=1]           a stored release or model file
  * GET    /api/alerts
  * GET    /api/passes
