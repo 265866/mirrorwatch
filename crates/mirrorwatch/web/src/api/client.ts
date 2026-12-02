@@ -78,9 +78,11 @@ export function repoApi(name: string) {
         raw: (oid: string, path: string) => `${base}/raw?${query({ oid, path })}`,
         archive: (oid: string) => `${base}/archive?${query({ oid })}`,
         bundle: () => `${base}/bundle`,
-        log: (oid: string, skip: number) => `${base}/log?${query({ oid, skip })}`,
+        log: (oid: string, skip: number, path?: string | null) =>
+            `${base}/log?${query(path ? { oid, skip, path } : { oid, skip })}`,
         commit: (oid: string) => `${base}/commit?${query({ oid })}`,
         compare: (from: string, to: string) => `${base}/compare?${query({ from, to })}`,
+        resolve: (rev: string) => `${base}/resolve?${query({ rev })}`,
     };
 }
 

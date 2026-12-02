@@ -1,75 +1,122 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api/client";
 import type { Kind, Settings, Watchlist, WatchlistEntry } from "../api/types";
+import { IconPencil, IconPlus, IconTrash } from "../components/icons";
 import { Page } from "../components/Shell";
-import { ConfirmDialog, KindIcon, Section, Segmented } from "../components/ui";
+import { ConfirmDialog, Empty, ErrorState, KindIcon, Segmented, Skeleton, SkeletonList, Spinner } from "../components/ui";
 import { refreshOverview } from "../lib/overviewStore";
-import { Link } from "../lib/router";
-import { itemHref, KIND_LABEL } from "../lib/status";
+import { Link, navigate, useLocation } from "../lib/router";
+import { itemHref, KIND_LABEL, parseItemKey } from "../lib/status";
+import { toast } from "../lib/toast";
 import { useAction, useApi } from "../lib/useApi";
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/;
+const URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?(github\.com|huggingface\.co)\/([^/?#]*)\/?([^/?#]*)/i;
+
+function entryKey(entry: { kind: Kind; name: string }) {
+    return `${entry.kind}:${entry.name.toLowerCase()}`;
+}
+
+/** `owner/name` and, for a pasted URL, the kind its site implies. */
+function parseInput(input: string): { name: string; kind: Kind | null } {
+    const text = input.trim();
+    const url = URL_PATTERN.exec(text);
+    if (!url) return { name: text.replace(/\/+$/, ""), kind: null };
+    // A clone URL ends in `.git`, and a page URL can go on past the name, as `/tree/main` does.
+    const kind: Kind = url[1]?.toLowerCase() === "github.com" ? "github" : "huggingface";
+    return { name: `${url[2]}/${(url[3] ?? "").replace(/\.git$/i, "")}`, kind };
+}
 
 export function WatchlistPage() {
     const read = useApi<Watchlist>(api.watchlist);
+    const [highlight, setHighlight] = useState<string | null>(null);
     const changed = () => {
         read.reload();
         void refreshOverview();
     };
     return (
         <Page title="Watchlist" updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
-            <Section title="Add">
-                <AddForm onAdded={changed} />
-            </Section>
-            <Section
-                title="Watching"
-                caption={read.data ? `${read.data.entries.length}` : undefined}
-                loading={read.loading}
-                error={read.error}
-                onRetry={read.reload}
-            >
-                {read.data ? <Entries entries={read.data.entries} onChanged={changed} /> : null}
-            </Section>
-            <Section title="Settings" loading={read.loading && !read.data}>
-                {read.data ? <SettingsForm settings={read.data.settings} onSaved={changed} /> : null}
-            </Section>
+            <h1 className="page-title">
+                Watchlist {read.data ? <span className="count">{read.data.entries.length}</span> : null}
+            </h1>
+            <AddForm
+                entries={read.data?.entries ?? []}
+                onAdded={(key) => {
+                    setHighlight(key);
+                    changed();
+                }}
+            />
+            {read.error && !read.data ? (
+                <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />
+            ) : read.data ? (
+                <Entries entries={read.data.entries} highlight={highlight} onChanged={changed} />
+            ) : (
+                <div className="list">
+                    <SkeletonList rows={6} />
+                </div>
+            )}
+            <h2 className="section-title">Settings</h2>
+            {read.data ? (
+                <SettingsForm settings={read.data.settings} onSaved={changed} />
+            ) : (
+                <div className="card settings-card" aria-busy="true">
+                    <Skeleton width="60%" height={32} />
+                </div>
+            )}
         </Page>
     );
 }
 
-const URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?(?:github\.com|huggingface\.co)\/([^/?#]*)\/?([^/?#]*)/i;
-
-/** `owner/name` from what was typed, or from a pasted GitHub or Hugging Face URL. */
-function entryName(input: string) {
-    const text = input.trim();
-    const url = URL_PATTERN.exec(text);
-    if (!url) return text.replace(/\/+$/, "");
-    // A clone URL ends in `.git`, and a page URL can go on past the name, as `/tree/main` does.
-    return `${url[1]}/${(url[2] ?? "").replace(/\.git$/i, "")}`;
-}
-
-function AddForm({ onAdded }: { onAdded: () => void }) {
-    const [kind, setKind] = useState<Kind>("github");
-    const [name, setName] = useState("");
+function AddForm({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key: string) => void }) {
+    const { params } = useLocation();
+    const preset = parseItemKey(params.get("add"));
+    const [kind, setKind] = useState<Kind>(preset?.kind ?? "github");
+    const [input, setInput] = useState(preset?.name ?? "");
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(true);
+    const [attempted, setAttempted] = useState(false);
     const action = useAction();
-    const trimmed = entryName(name);
-    const valid = NAME_PATTERN.test(trimmed);
+    const parsed = parseInput(input);
+    const effectiveKind = parsed.kind ?? kind;
+    const valid = NAME_PATTERN.test(parsed.name);
+    const duplicate = valid && entries.some((entry) => entryKey(entry) === entryKey({ kind: effectiveKind, name: parsed.name }));
+    const problem = !input.trim()
+        ? "Enter owner/name or a URL"
+        : !valid
+          ? "Use owner/name, or paste a GitHub or Hugging Face URL"
+          : duplicate
+            ? `${parsed.name} is already on the watchlist`
+            : null;
+
+    useEffect(() => {
+        if (parsed.kind && parsed.kind !== kind) setKind(parsed.kind);
+    }, [parsed.kind, kind]);
+
     const submit = async (event: FormEvent) => {
         event.preventDefault();
-        if (!valid) return;
-        const entry: WatchlistEntry = { kind, name: trimmed, note: note.trim() || null, releases: kind === "github" && releases };
+        setAttempted(true);
+        if (problem) return;
+        const entry: WatchlistEntry = {
+            kind: effectiveKind,
+            name: parsed.name,
+            note: note.trim() || null,
+            releases: effectiveKind === "github" && releases,
+        };
         if (await action.run(() => api.addEntry(entry))) {
-            setName("");
+            setInput("");
             setNote("");
-            onAdded();
+            setAttempted(false);
+            if (params.get("add")) navigate("/watchlist", { replace: true });
+            toast(`Added ${entry.name} · first copy runs now`, { tone: "ok", action: { label: "Open", href: itemHref(entry.kind, entry.name) } });
+            onAdded(entryKey(entry));
         }
     };
+    const shownProblem = (attempted || duplicate) && input.trim() ? problem : attempted ? problem : null;
     return (
-        <form className="add-form" onSubmit={submit}>
+        <form className="card add-form" onSubmit={(event) => void submit(event)} noValidate>
             <Segmented
                 label="Kind"
+                size="sm"
                 value={kind}
                 options={[
                     { value: "github", label: "GitHub" },
@@ -77,81 +124,97 @@ function AddForm({ onAdded }: { onAdded: () => void }) {
                 ]}
                 onChange={setKind}
             />
-            <div className="form-row">
-                <label className="field name-input">
+            <div className="add-fields">
+                <label className="field grow-2">
                     <span className="field-label">{kind === "github" ? "Repository" : "Model"}</span>
                     <input
-                        className="input mono"
-                        value={name}
-                        onChange={(event) => setName(event.target.value)}
-                        placeholder="owner/name"
+                        className={shownProblem ? "input mono invalid" : "input mono"}
+                        value={input}
+                        onChange={(event) => {
+                            setInput(event.target.value);
+                            setAttempted(false);
+                            action.clearError();
+                        }}
+                        placeholder={kind === "github" ? "owner/name or github.com URL" : "owner/name or huggingface.co URL"}
                         spellCheck={false}
                         autoCapitalize="off"
                         autoComplete="off"
-                        required
+                        aria-invalid={shownProblem ? true : undefined}
+                        aria-describedby="add-problem"
                     />
                 </label>
-                <label className="field note-input">
+                <label className="field grow">
                     <span className="field-label">Note</span>
-                    <input className="input" value={note} onChange={(event) => setNote(event.target.value)} />
+                    <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="optional" />
                 </label>
                 {kind === "github" ? (
-                    <label className="check" style={{ height: 30 }}>
+                    <label className="check">
                         <input type="checkbox" checked={releases} onChange={(event) => setReleases(event.target.checked)} />
                         Keep releases
                     </label>
                 ) : null}
-                <button type="submit" className="btn primary" disabled={!valid || action.busy}>
-                    {action.busy ? "Adding" : "Add"}
+                <button type="submit" className="btn primary" disabled={action.busy}>
+                    {action.busy ? <Spinner /> : <IconPlus size={14} />}
+                    Add
                 </button>
             </div>
-            {name && !valid ? <span className="form-error">Use owner/name</span> : null}
-            {action.error ? <span className="form-error">{action.error}</span> : null}
+            <p id="add-problem" className="form-error" aria-live="polite">
+                {shownProblem ?? action.error ?? ""}
+            </p>
         </form>
     );
 }
 
-function Entries({ entries, onChanged }: { entries: WatchlistEntry[]; onChanged: () => void }) {
+function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[]; highlight: string | null; onChanged: () => void }) {
     const [removing, setRemoving] = useState<WatchlistEntry | null>(null);
+    const [focusKey, setFocusKey] = useState<string | null>(null);
+    const listRef = useRef<HTMLUListElement>(null);
     const remove = useAction();
-    if (entries.length === 0) return <p className="empty">Nothing watched</p>;
     const sorted = [...entries].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+
+    useEffect(() => {
+        if (!focusKey) return;
+        const target = listRef.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(focusKey)}"] .entry-name`);
+        if (target) {
+            target.focus();
+            setFocusKey(null);
+        }
+    }, [focusKey, entries]);
+
+    useEffect(() => {
+        if (!highlight) return;
+        listRef.current?.querySelector(`[data-key="${CSS.escape(highlight)}"]`)?.scrollIntoView({ block: "nearest" });
+    }, [highlight, entries]);
+
+    if (entries.length === 0) return <Empty>Nothing watched yet</Empty>;
     const confirmRemove = async () => {
         if (!removing) return;
-        if (await remove.run(() => api.removeEntry(removing.kind, removing.name))) {
+        const target = removing;
+        const index = sorted.findIndex((entry) => entryKey(entry) === entryKey(target));
+        const next = sorted[index + 1] ?? sorted[index - 1] ?? null;
+        if (await remove.run(() => api.removeEntry(target.kind, target.name))) {
             setRemoving(null);
+            setFocusKey(next ? entryKey(next) : null);
+            toast(`Stopped watching ${target.name} · its copies stay`, { tone: "neutral" });
             onChanged();
         }
     };
     return (
         <>
-            <div className="table-scroll">
-                <table className="table">
-                    <thead>
-                        <tr>
-                            <th scope="col">Item</th>
-                            <th scope="col">Note</th>
-                            <th scope="col">Releases</th>
-                            <th scope="col">
-                                <span className="visually-hidden">Actions</span>
-                            </th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {sorted.map((entry) => (
-                            <EntryRow
-                                key={`${entry.kind}:${entry.name}`}
-                                entry={entry}
-                                onChanged={onChanged}
-                                onRemove={() => {
-                                    remove.clearError();
-                                    setRemoving(entry);
-                                }}
-                            />
-                        ))}
-                    </tbody>
-                </table>
-            </div>
+            <ul className="list entry-list" ref={listRef} aria-label="Watched items">
+                {sorted.map((entry) => (
+                    <EntryRow
+                        key={entryKey(entry)}
+                        entry={entry}
+                        highlighted={highlight === entryKey(entry)}
+                        onChanged={onChanged}
+                        onRemove={() => {
+                            remove.clearError();
+                            setRemoving(entry);
+                        }}
+                    />
+                ))}
+            </ul>
             <ConfirmDialog
                 open={removing !== null}
                 title={removing ? `Stop watching ${removing.name}?` : ""}
@@ -166,11 +229,22 @@ function Entries({ entries, onChanged }: { entries: WatchlistEntry[]; onChanged:
     );
 }
 
-function EntryRow({ entry, onChanged, onRemove }: { entry: WatchlistEntry; onChanged: () => void; onRemove: () => void }) {
+function EntryRow({
+    entry,
+    highlighted,
+    onChanged,
+    onRemove,
+}: {
+    entry: WatchlistEntry;
+    highlighted: boolean;
+    onChanged: () => void;
+    onRemove: () => void;
+}) {
     const [editing, setEditing] = useState(false);
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(false);
     const action = useAction();
+    const editButton = useRef<HTMLButtonElement>(null);
     const github = entry.kind === "github";
     const edit = () => {
         setNote(entry.note ?? "");
@@ -178,90 +252,91 @@ function EntryRow({ entry, onChanged, onRemove }: { entry: WatchlistEntry; onCha
         action.clearError();
         setEditing(true);
     };
+    const cancel = () => {
+        setEditing(false);
+        window.setTimeout(() => editButton.current?.focus());
+    };
     const save = async (event: FormEvent) => {
         event.preventDefault();
-        if (await action.run(() => api.editEntry(entry.kind, entry.name, { note: note.trim() || null, releases: github && releases }))) {
+        const change = { note: note.trim() || null, releases: github && releases };
+        if (change.note === entry.note && change.releases === entry.releases) {
+            cancel();
+            return;
+        }
+        if (await action.run(() => api.editEntry(entry.kind, entry.name, change))) {
             setEditing(false);
+            toast(`Saved ${entry.name}`, { tone: "ok" });
             onChanged();
         }
     };
-    const cancel = () => setEditing(false);
-    const formId = `edit-${entry.kind}-${entry.name}`;
+    const className = ["entry", highlighted ? "highlight" : "", editing ? "editing" : ""].filter(Boolean).join(" ");
     return (
-        <tr>
-            <td>
-                <span className="kind-icon" title={KIND_LABEL[entry.kind]}>
-                    <KindIcon kind={entry.kind} />
-                    <Link className="link" href={itemHref(entry.kind, entry.name)} style={{ color: "var(--text-primary)" }}>
-                        {entry.name}
-                    </Link>
-                </span>
-            </td>
-            <td className="wrap" style={{ width: "100%" }}>
+        <li className={className} data-key={entryKey(entry)}>
+            <KindIcon kind={entry.kind} />
+            <div className="entry-main">
+                <Link className="entry-name" href={itemHref(entry.kind, entry.name)}>
+                    {entry.name}
+                </Link>
                 {editing ? (
-                    <form id={formId} onSubmit={save} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <form className="entry-edit" onSubmit={(event) => void save(event)}>
                         <input
-                            className="input note-edit"
+                            className="input"
                             value={note}
+                            placeholder="Note"
                             onChange={(event) => setNote(event.target.value)}
                             aria-label={`Note for ${entry.name}`}
                             autoFocus
                             onKeyDown={(event) => {
-                                if (event.key === "Escape") cancel();
+                                if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    cancel();
+                                }
                             }}
                         />
-                        {action.error ? <span className="form-error">{action.error}</span> : null}
-                    </form>
-                ) : (
-                    <span className={entry.note ? "muted" : "faint"}>{entry.note ?? "—"}</span>
-                )}
-            </td>
-            <td>
-                {!github ? (
-                    <span className="faint">—</span>
-                ) : editing ? (
-                    <label className="check">
-                        <input type="checkbox" form={formId} checked={releases} onChange={(event) => setReleases(event.target.checked)} />
-                        Keep
-                    </label>
-                ) : entry.releases ? (
-                    "Kept"
-                ) : (
-                    <span className="faint">Not kept</span>
-                )}
-            </td>
-            <td>
-                <div className="row-actions">
-                    {/* Keyed apart: reusing the Edit button as Save would submit the form from the click on Edit. */}
-                    {editing ? (
-                        <Fragment key="editing">
-                            <button type="submit" form={formId} className="btn sm primary" disabled={action.busy}>
+                        {github ? (
+                            <label className="check">
+                                <input type="checkbox" checked={releases} onChange={(event) => setReleases(event.target.checked)} />
+                                Keep releases
+                            </label>
+                        ) : null}
+                        <div className="entry-edit-actions">
+                            <button type="submit" className="btn sm primary" disabled={action.busy}>
+                                {action.busy ? <Spinner size={12} /> : null}
                                 Save
                             </button>
-                            <button type="button" className="btn sm" onClick={cancel}>
+                            <button type="button" className="btn sm ghost" onClick={cancel}>
                                 Cancel
                             </button>
-                        </Fragment>
-                    ) : (
-                        <Fragment key="idle">
-                            <button type="button" className="btn sm" onClick={edit}>
-                                Edit
-                            </button>
-                            <button type="button" className="btn sm danger" onClick={onRemove}>
-                                Remove
-                            </button>
-                        </Fragment>
-                    )}
-                </div>
-            </td>
-        </tr>
+                        </div>
+                        {action.error ? <span className="form-error">{action.error}</span> : null}
+                    </form>
+                ) : entry.note ? (
+                    <span className="entry-note">{entry.note}</span>
+                ) : null}
+            </div>
+            {editing ? null : (
+                <>
+                    <span className="entry-releases">
+                        {github ? (entry.releases ? "releases kept" : <span className="faint">releases not kept</span>) : <span className="faint">{KIND_LABEL[entry.kind]}</span>}
+                    </span>
+                    <span className="entry-actions">
+                        <button ref={editButton} type="button" className="btn icon sm ghost" onClick={edit} aria-label={`Edit ${entry.name}`} title="Edit">
+                            <IconPencil size={14} />
+                        </button>
+                        <button type="button" className="btn icon sm ghost" onClick={onRemove} aria-label={`Stop watching ${entry.name}`} title="Stop watching">
+                            <IconTrash size={14} />
+                        </button>
+                    </span>
+                </>
+            )}
+        </li>
     );
 }
 
 const SETTINGS_FIELDS: { key: keyof Settings; label: string; min: number; max?: number; unit: string }[] = [
-    { key: "interval_minutes", label: "Interval", min: 1, unit: "min" },
-    { key: "min_free_gb", label: "min_free_gb", min: 0, unit: "GB" },
-    { key: "reserve_gb", label: "reserve_gb", min: 0, unit: "GB" },
+    { key: "interval_minutes", label: "Check every", min: 1, unit: "min" },
+    { key: "min_free_gb", label: "Min free disk", min: 0, unit: "GB" },
+    { key: "reserve_gb", label: "Reserve", min: 0, unit: "GB" },
     { key: "zstd_level", label: "zstd level", min: 1, max: 19, unit: "1–19" },
 ];
 
@@ -274,6 +349,10 @@ function settingsValues(settings: Settings): SettingsValues {
         reserve_gb: String(settings.reserve_gb),
         zstd_level: String(settings.zstd_level),
     };
+}
+
+function rangeText(field: (typeof SETTINGS_FIELDS)[number]) {
+    return field.max === undefined ? `${field.min} or more` : `${field.min}–${field.max}`;
 }
 
 function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
@@ -292,49 +371,68 @@ function SettingsForm({ settings, onSaved }: { settings: Settings; onSaved: () =
         setValues(next);
     }
     const action = useAction();
-    const [saved, setSaved] = useState(false);
-    const parsed = Object.fromEntries(SETTINGS_FIELDS.map((field) => [field.key, Number(values[field.key])])) as unknown as Settings;
-    const valid = SETTINGS_FIELDS.every((field) => {
-        const value = parsed[field.key];
-        return values[field.key].trim() !== "" && Number.isInteger(value) && value >= field.min && (field.max === undefined || value <= field.max);
-    });
-    const dirty = SETTINGS_FIELDS.some((field) => parsed[field.key] !== settings[field.key]);
+    const errors = Object.fromEntries(
+        SETTINGS_FIELDS.map((field) => {
+            const text = values[field.key].trim();
+            const value = Number(text);
+            const ok = text !== "" && Number.isInteger(value) && value >= field.min && (field.max === undefined || value <= field.max);
+            return [field.key, ok ? null : `Use a whole number, ${rangeText(field)}`];
+        }),
+    ) as Record<keyof Settings, string | null>;
+    const valid = SETTINGS_FIELDS.every((field) => errors[field.key] === null);
+    const parsed: Settings = {
+        interval_minutes: Number(values.interval_minutes),
+        min_free_gb: Number(values.min_free_gb),
+        reserve_gb: Number(values.reserve_gb),
+        zstd_level: Number(values.zstd_level),
+    };
+    const dirty = SETTINGS_FIELDS.some((field) => values[field.key].trim() !== String(settings[field.key]));
     const submit = async (event: FormEvent) => {
         event.preventDefault();
-        if (!valid) return;
+        if (!valid || !dirty) return;
         if (await action.run(() => api.saveSettings(parsed))) {
-            setSaved(true);
+            toast("Settings saved", { tone: "ok" });
             onSaved();
         }
     };
+    const reason = !dirty ? "Nothing changed" : !valid ? "Fix the marked field first" : undefined;
     return (
-        <form className="settings-form" onSubmit={submit}>
-            {SETTINGS_FIELDS.map((field) => (
-                <label className="field" key={field.key}>
-                    <span className="field-label">
-                        {field.label} <span className="faint">· {field.unit}</span>
-                    </span>
-                    <input
-                        className="input num"
-                        type="number"
-                        inputMode="numeric"
-                        min={field.min}
-                        max={field.max}
-                        step={1}
-                        value={values[field.key]}
-                        onChange={(event) => {
-                            setSaved(false);
-                            setValues({ ...values, [field.key]: event.target.value });
-                        }}
-                        required
-                    />
-                </label>
-            ))}
-            <div className="actions">
-                <button type="submit" className="btn primary" disabled={!valid || !dirty || action.busy}>
-                    {action.busy ? "Saving" : "Save"}
+        <form className="card settings-card" onSubmit={(event) => void submit(event)} noValidate>
+            <div className="settings-fields">
+                {SETTINGS_FIELDS.map((field) => {
+                    const error = errors[field.key];
+                    return (
+                        <label className="field" key={field.key}>
+                            <span className="field-label">{field.label}</span>
+                            <span className={error ? "input-unit invalid" : "input-unit"}>
+                                <input
+                                    className="input num"
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={field.min}
+                                    max={field.max}
+                                    step={1}
+                                    value={values[field.key]}
+                                    onChange={(event) => setValues({ ...values, [field.key]: event.target.value })}
+                                    aria-invalid={error ? true : undefined}
+                                />
+                                <span className="unit">{field.unit}</span>
+                            </span>
+                            {error ? <span className="form-error">{error}</span> : null}
+                        </label>
+                    );
+                })}
+            </div>
+            <div className="settings-actions">
+                <button type="submit" className="btn primary" disabled={!valid || !dirty || action.busy} title={reason}>
+                    {action.busy ? <Spinner /> : null}
+                    Save
                 </button>
-                {saved && !dirty ? <span className="tone-ok" style={{ fontSize: "var(--fs-meta)" }}>Saved</span> : null}
+                {dirty ? (
+                    <button type="button" className="btn ghost" onClick={() => setValues(settingsValues(settings))}>
+                        Reset
+                    </button>
+                ) : null}
                 {action.error ? <span className="form-error">{action.error}</span> : null}
             </div>
         </form>

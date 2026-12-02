@@ -6,7 +6,56 @@ function notify() {
     for (const listener of listeners) listener();
 }
 
-window.addEventListener("popstate", notify);
+// The window scrolls, and pages fill in after their reads finish, so the browser's own restore on
+// Back runs too early. Each history entry gets a key; its scroll position is kept under that key
+// and restored once the page is tall enough.
+window.history.scrollRestoration = "manual";
+const positions = new Map<string, number>();
+
+function newKey() {
+    return Math.random().toString(36).slice(2, 10);
+}
+
+function currentKey(): string {
+    const state: unknown = window.history.state;
+    if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") return state.key;
+    const key = newKey();
+    window.history.replaceState({ key }, "");
+    return key;
+}
+
+let scrollFrame = 0;
+window.addEventListener(
+    "scroll",
+    () => {
+        if (scrollFrame) return;
+        scrollFrame = window.requestAnimationFrame(() => {
+            scrollFrame = 0;
+            positions.set(currentKey(), window.scrollY);
+        });
+    },
+    { passive: true },
+);
+
+let restoreTimer = 0;
+function restoreScroll(target: number) {
+    window.clearInterval(restoreTimer);
+    const deadline = Date.now() + 2000;
+    const attempt = () => {
+        const reachable = document.documentElement.scrollHeight - window.innerHeight >= target;
+        if (reachable || Date.now() > deadline) {
+            window.scrollTo(0, target);
+            window.clearInterval(restoreTimer);
+        }
+    };
+    restoreTimer = window.setInterval(attempt, 50);
+    attempt();
+}
+
+window.addEventListener("popstate", () => {
+    notify();
+    restoreScroll(positions.get(currentKey()) ?? 0);
+});
 
 function subscribe(listener: () => void) {
     listeners.add(listener);
@@ -17,12 +66,18 @@ function snapshot() {
     return window.location.pathname + window.location.search;
 }
 
-export function navigate(to: string, options: { replace?: boolean } = {}) {
+/**
+ * Goes to `to`. A new page starts at the top; a change of query on the same page keeps the
+ * scroll, unless `scroll` says otherwise.
+ */
+export function navigate(to: string, options: { replace?: boolean; scroll?: "top" | "keep" } = {}) {
     if (to === snapshot()) return;
     const samePath = new URL(to, window.location.origin).pathname === window.location.pathname;
-    if (options.replace) window.history.replaceState(null, "", to);
-    else window.history.pushState(null, "", to);
-    if (!samePath) document.querySelector(".content")?.scrollTo(0, 0);
+    positions.set(currentKey(), window.scrollY);
+    if (options.replace) window.history.replaceState({ key: currentKey() }, "", to);
+    else window.history.pushState({ key: newKey() }, "", to);
+    window.clearInterval(restoreTimer);
+    if ((options.scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
     notify();
 }
 
@@ -47,7 +102,22 @@ export function withQuery(path: string, query: Record<string, string | number | 
     return text ? `${path}?${text}` : path;
 }
 
-export function Link({ href, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+/** The current URL with some query values changed; null or "" removes one. */
+export function hrefWithParams(patch: Record<string, string | number | null>) {
+    const url = new URL(window.location.href);
+    for (const [key, value] of Object.entries(patch)) {
+        if (value === null || value === "") url.searchParams.delete(key);
+        else url.searchParams.set(key, String(value));
+    }
+    return url.pathname + url.search;
+}
+
+export function Link({
+    href,
+    onClick,
+    scroll,
+    ...rest
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; scroll?: "top" | "keep" }) {
     const handle = (event: MouseEvent<HTMLAnchorElement>) => {
         onClick?.(event);
         if (
@@ -57,12 +127,13 @@ export function Link({ href, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchor
             event.ctrlKey ||
             event.shiftKey ||
             event.altKey ||
-            rest.target
+            rest.target ||
+            rest.download !== undefined
         ) {
             return;
         }
         event.preventDefault();
-        navigate(href);
+        navigate(href, { scroll });
     };
     return <a href={href} onClick={handle} {...rest} />;
 }

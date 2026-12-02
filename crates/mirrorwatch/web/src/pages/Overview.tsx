@@ -1,13 +1,13 @@
-import { api } from "../api/client";
-import type { Disk, ItemSummary, Overview as OverviewData, Pass } from "../api/types";
-import { IconAlertTriangle, IconBan, IconCheckCircle, IconCircleAlert, IconXCircle } from "../components/icons";
+import { useState } from "react";
+import type { Disk, ItemSummary, Overview as OverviewData } from "../api/types";
+import { IconChevronRight, IconPlay } from "../components/icons";
 import { Page } from "../components/Shell";
-import { ErrorRow, KindIcon, LinkedText, Pill, Section, SkeletonRows, StatGroup, StatTile } from "../components/ui";
-import { formatAgo, formatBytes, formatCount, formatDateTime, formatDuration } from "../lib/format";
-import { refreshOverview, useOverview } from "../lib/overviewStore";
-import { Link, navigate } from "../lib/router";
-import { FAILURE_ALERT_THRESHOLD, itemHref, itemStatus, KIND_LABEL } from "../lib/status";
-import { useAction, useNow } from "../lib/useApi";
+import { Empty, ErrorState, KindIcon, LinkedText, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../components/ui";
+import { formatBytes, formatCount, formatDuration, formatFull, formatWhen, plural } from "../lib/format";
+import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
+import { Link } from "../lib/router";
+import { itemHref, itemStatus, KIND_LABEL, type Tone } from "../lib/status";
+import { useNow } from "../lib/useApi";
 
 const GB = 1_000_000_000;
 
@@ -20,380 +20,337 @@ export function OverviewPage() {
             updatedAt={overview.updatedAt}
             refreshing={overview.loading}
             onRefresh={() => void refreshOverview()}
-            aside={<Rail data={data} error={overview.error} />}
+            head={data ? <Headline data={data} running={overview.passRequested} /> : <HeadlineLoading error={overview.error} />}
+            rail={data ? <Rail data={data} /> : null}
         >
-            {data ? <Tiles data={data} /> : <TilesLoading />}
-            <Section
-                title="Items"
-                caption={data ? formatCount(data.items.length) : undefined}
-                action={
-                    <Link href="/watchlist" className="arrow-link">
-                        Watchlist →
-                    </Link>
-                }
-                loading={!data}
-                error={overview.error}
-                onRetry={() => void refreshOverview()}
-            >
-                {data ? <ItemsTable items={data.items} /> : null}
-            </Section>
+            {data ? (
+                <>
+                    {overview.error ? <ErrorState message={`Showing the last read: ${overview.error}`} onRetry={() => void refreshOverview()} /> : null}
+                    <ItemsList items={data.items} />
+                </>
+            ) : overview.error ? null : (
+                <div className="list">
+                    <SkeletonList rows={7} />
+                </div>
+            )}
         </Page>
     );
 }
 
-function TilesLoading() {
+function HeadlineLoading({ error }: { error: string | null }) {
+    if (error) {
+        return (
+            <div className="headline">
+                <StatusIcon tone="neutral" size={24} />
+                <div className="headline-text">
+                    <h1>Status unknown</h1>
+                    <ErrorState message={error} onRetry={() => void refreshOverview()} />
+                </div>
+            </div>
+        );
+    }
     return (
-        <StatGroup>
-            {["Items", "Up", "Down", "Failing", "Stored"].map((label) => (
-                <StatTile key={label} label={label} value="" loading />
-            ))}
-        </StatGroup>
-    );
-}
-
-function Tiles({ data }: { data: OverviewData }) {
-    const items = data.items;
-    const github = items.filter((item) => item.kind === "github").length;
-    const takenDown = items.filter((item) => item.availability === "taken_down").length;
-    const gone = items.filter((item) => item.availability === "gone").length;
-    const up = items.filter((item) => item.availability === "available").length;
-    const failing = items.filter((item) => item.consecutive_failures > 0).length;
-    const alerted = items.filter((item) => item.consecutive_failures >= FAILURE_ALERT_THRESHOLD).length;
-    const stored = items.reduce((sum, item) => sum + item.stored_bytes, 0);
-    const files = items.reduce((sum, item) => sum + item.files, 0);
-    return (
-        <StatGroup label="Totals">
-            <StatTile
-                label="Items"
-                value={formatCount(items.length)}
-                sub={`${github} GitHub · ${items.length - github} Hugging Face`}
-            />
-            <StatTile label="Up" value={formatCount(up)} tone={up === items.length ? "ok" : undefined} />
-            <StatTile
-                label="Down"
-                value={formatCount(takenDown + gone)}
-                sub={`${takenDown} taken down · ${gone} gone`}
-                tone={takenDown + gone > 0 ? "danger" : undefined}
-            />
-            <StatTile
-                label="Failing"
-                value={formatCount(failing)}
-                sub={failing > 0 ? `${alerted} at ${FAILURE_ALERT_THRESHOLD}+ in a row` : undefined}
-                tone={failing > 0 ? "warning" : undefined}
-            />
-            <StatTile label="Stored" value={formatBytes(stored)} sub={`${formatCount(files)} files`} />
-        </StatGroup>
-    );
-}
-
-function ItemsTable({ items }: { items: ItemSummary[] }) {
-    const now = useNow();
-    if (items.length === 0) return <p className="empty">Nothing watched</p>;
-    const sorted = [...items].sort(
-        (a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name),
-    );
-    return (
-        <div className="table-scroll">
-            <table className="table">
-                <thead>
-                    <tr>
-                        <th scope="col">Item</th>
-                        <th scope="col">Status</th>
-                        <th scope="col" className="hide-phone">Last copy</th>
-                        <th scope="col" className="hide-narrow">
-                            Last check
-                        </th>
-                        <th scope="col" className="numeric hide-narrow" title="Snapshots or revisions">
-                            Versions
-                        </th>
-                        <th scope="col" className="numeric hide-narrow" title="Release or model files">
-                            Files
-                        </th>
-                        <th scope="col" className="numeric hide-phone">
-                            Stored
-                        </th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {sorted.map((item) => {
-                        const status = itemStatus(item);
-                        const href = itemHref(item.kind, item.name);
-                        return (
-                            <tr key={item.key} className="clickable" onClick={() => navigate(href)}>
-                                <td>
-                                    <div className="item-name">
-                                        <span className="kind-icon">
-                                            <KindIcon kind={item.kind} />
-                                            <Link href={href} onClick={(event) => event.stopPropagation()}>
-                                                <span style={{ color: "var(--text-primary)" }}>{item.name}</span>
-                                            </Link>
-                                        </span>
-                                        {item.note ? <span className="note">{item.note}</span> : null}
-                                    </div>
-                                </td>
-                                <td>
-                                    <span style={{ display: "inline-flex", gap: 6 }}>
-                                        <Pill tone={status.tone}>{status.label}</Pill>
-                                        {!item.watched ? <Pill tone="info" dot={false}>Not watched</Pill> : null}
-                                    </span>
-                                </td>
-                                <td className="hide-phone" title={item.last_success_at ? formatDateTime(item.last_success_at) : undefined}>
-                                    {formatAgo(item.last_success_at, now)}
-                                </td>
-                                <td
-                                    className="hide-narrow muted"
-                                    title={item.last_checked_at ? formatDateTime(item.last_checked_at) : undefined}
-                                >
-                                    {formatAgo(item.last_checked_at, now)}
-                                </td>
-                                <td className="numeric hide-narrow">{formatCount(item.versions)}</td>
-                                <td className="numeric hide-narrow">{formatCount(item.files)}</td>
-                                <td className="numeric hide-phone">{formatBytes(item.stored_bytes)}</td>
-                            </tr>
-                        );
-                    })}
-                </tbody>
-            </table>
+        <div className="headline" aria-busy="true">
+            <Skeleton width={24} height={24} />
+            <div className="headline-text">
+                <Skeleton width={280} height={22} />
+                <Skeleton width={360} height={12} />
+            </div>
         </div>
     );
 }
 
-function Rail({ data, error }: { data: OverviewData | null; error: string | null }) {
-    if (!data) {
-        return (
-            <>
-                <div className="verdict">
-                    <span className="verdict-icon faint">
-                        <IconCircleAlert size={22} />
-                    </span>
-                    <div className="verdict-body">
-                        <h2 className="verdict-headline">{error ? "Status unknown" : "Loading"}</h2>
-                        {error ? <ErrorRow message={error} onRetry={() => void refreshOverview()} /> : <SkeletonRows rows={2} />}
-                    </div>
-                </div>
-            </>
-        );
-    }
-    const attention = data.items.filter((item) => itemStatus(item).attention);
-    const diskLow = data.disk.free_bytes < data.disk.min_free_gb * GB;
-    return (
-        <>
-            <Verdict attention={attention} diskLow={diskLow} total={data.items.length} lastPass={data.last_pass} />
-            {attention.length > 0 ? <NeedsAttention items={attention} /> : null}
-            <Passes data={data} />
-            <DiskBlock disk={data.disk} low={diskLow} />
-        </>
-    );
+interface Verdict {
+    tone: Tone;
+    text: string;
 }
 
-function Verdict({
-    attention,
-    diskLow,
-    total,
-    lastPass,
-}: {
-    attention: ItemSummary[];
-    diskLow: boolean;
-    total: number;
-    lastPass: Pass | null;
-}) {
-    const now = useNow();
-    const down = attention.filter((item) => item.availability !== "available" && item.availability !== "unknown");
-    const failing = attention.length - down.length;
-    let state: "ok" | "warning" | "danger" = "ok";
-    let headline: string;
+function verdict(items: ItemSummary[], diskLow: boolean): Verdict {
+    const watched = items.filter((item) => item.watched);
+    const attention = watched.filter((item) => itemStatus(item).attention);
+    const takenDown = attention.filter((item) => item.availability === "taken_down").length;
+    const gone = attention.filter((item) => item.availability === "gone").length;
+    const failing = attention.length - takenDown - gone;
     const parts: string[] = [];
-    const takenDown = down.filter((item) => item.availability === "taken_down").length;
-    const gone = down.length - takenDown;
     if (takenDown) parts.push(`${takenDown} taken down`);
     if (gone) parts.push(`${gone} gone`);
     if (failing) parts.push(`${failing} failing`);
     if (diskLow) parts.push("disk low");
-    if (down.length > 0 || diskLow) state = "danger";
-    else if (failing > 0) state = "warning";
-    if (parts.length === 0) headline = total === 0 ? "Nothing watched" : `All ${total} up`;
-    else headline = parts.join(" · ");
-    const detail = lastPass
-        ? lastPass.finished_at
-            ? `Last pass ${formatAgo(lastPass.finished_at, now)}, ${lastPass.failures ?? 0} ${lastPass.failures === 1 ? "failure" : "failures"}`
-            : `Pass running since ${formatAgo(lastPass.started_at, now)}`
-        : "No pass yet";
-    const Icon = state === "ok" ? IconCheckCircle : state === "warning" ? IconAlertTriangle : IconXCircle;
+    if (parts.length > 0) return { tone: takenDown || gone || diskLow ? "danger" : "warning", text: parts.join(" · ") };
+    if (watched.length === 0) return { tone: "neutral", text: "Nothing watched" };
+    const unchecked = watched.filter((item) => item.availability === "unknown").length;
+    if (unchecked > 0) return { tone: "neutral", text: `${watched.length - unchecked} up · ${unchecked} not checked yet` };
+    return { tone: "ok", text: watched.length === 1 ? "The 1 item is up" : `All ${watched.length} items up` };
+}
+
+function Headline({ data, running }: { data: OverviewData; running: boolean }) {
+    const now = useNow();
+    const diskLow = data.disk.free_bytes < data.disk.min_free_gb * GB;
+    const { tone, text } = verdict(data.items, diskLow);
+    const stored = data.items.reduce((sum, item) => sum + item.stored_bytes, 0);
+    const pass = data.last_pass;
+    const passRunning = running || (pass !== null && pass.finished_at === null);
+    const watched = data.items.filter((item) => item.watched).length;
     return (
-        <section className="verdict" aria-label="Status">
-            <span className={`verdict-icon tone-${state}`} style={{ color: `var(--status-${state})` }}>
-                <Icon size={22} />
-            </span>
-            <div className="verdict-body">
-                <h2 className="verdict-headline">{headline}</h2>
-                <p className="verdict-detail">{detail}</p>
+        <div className="headline">
+            <StatusIcon tone={tone} size={24} />
+            <div className="headline-text">
+                <h1>{text}</h1>
+                <p className="headline-sub">
+                    <span>{plural(watched, "item")}</span>
+                    <span>{formatBytes(stored)} stored</span>
+                    {passRunning ? (
+                        <span>pass running</span>
+                    ) : pass?.finished_at ? (
+                        <span title={formatFull(pass.finished_at)}>last pass {formatWhen(pass.finished_at, now)}</span>
+                    ) : (
+                        <span>no pass yet</span>
+                    )}
+                    {!passRunning && data.next_pass_at ? (
+                        <span title={formatFull(data.next_pass_at)}>next {formatWhen(data.next_pass_at, now)}</span>
+                    ) : null}
+                </p>
             </div>
+            <button
+                type="button"
+                className="btn primary headline-action"
+                onClick={() => void runPassNow()}
+                disabled={passRunning}
+                aria-busy={passRunning || undefined}
+            >
+                {passRunning ? <Spinner /> : <IconPlay size={12} />}
+                {passRunning ? "Running…" : "Run now"}
+            </button>
+        </div>
+    );
+}
+
+function ItemsList({ items }: { items: ItemSummary[] }) {
+    const [showUnwatched, setShowUnwatched] = useState(false);
+    if (items.length === 0) {
+        return (
+            <div className="list">
+                <Empty
+                    action={
+                        <Link className="btn sm" href="/watchlist">
+                            Add to watchlist
+                        </Link>
+                    }
+                >
+                    Nothing watched
+                </Empty>
+            </div>
+        );
+    }
+    const sorted = [...items].sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
+    const watched = sorted.filter((item) => item.watched);
+    const unwatched = sorted.filter((item) => !item.watched);
+    return (
+        <section className="list items-list" aria-label="Items">
+            <div className="list-head" aria-hidden="true">
+                <span>Item</span>
+                <span>Status</span>
+                <span className="hide-phone">Last copy</span>
+                <span className="num hide-narrow" title="Snapshots or revisions">
+                    Versions
+                </span>
+                <span className="num hide-narrow" title="Release or model files">
+                    Files
+                </span>
+                <span className="num hide-phone">Stored</span>
+            </div>
+            {watched.map((item) => (
+                <ItemRow key={item.key} item={item} />
+            ))}
+            {unwatched.length > 0 ? (
+                <>
+                    <button
+                        type="button"
+                        className="list-group-toggle"
+                        aria-expanded={showUnwatched}
+                        onClick={() => setShowUnwatched(!showUnwatched)}
+                    >
+                        <IconChevronRight size={14} className={showUnwatched ? "icon chevron open" : "icon chevron"} />
+                        Not watched
+                        <span className="count">{unwatched.length}</span>
+                    </button>
+                    {showUnwatched ? unwatched.map((item) => <ItemRow key={item.key} item={item} />) : null}
+                </>
+            ) : null}
         </section>
     );
 }
 
-function NeedsAttention({ items }: { items: ItemSummary[] }) {
+function ItemRow({ item }: { item: ItemSummary }) {
     const now = useNow();
-    const sorted = [...items].sort((a, b) => itemStatus(a).rank - itemStatus(b).rank);
+    const status = itemStatus(item);
     return (
-        <section className="rail-block" aria-label="Needs attention">
-            <div className="rail-head">
-                <h2 className="rail-title">Needs attention</h2>
-                <span className="rail-count">{items.length}</span>
-            </div>
-            <ul className="rail-body">
-                {sorted.map((item) => {
-                    const status = itemStatus(item);
-                    const Icon = item.availability === "taken_down" ? IconBan : item.availability === "gone" ? IconXCircle : IconAlertTriangle;
-                    const since = item.availability_changed_at ?? item.last_checked_at;
-                    return (
-                        <li key={item.key} className="rail-item">
-                            <span className="rail-item-icon" style={{ color: `var(--status-${status.tone})` }}>
-                                <Icon size={16} />
-                            </span>
-                            <div style={{ minWidth: 0 }}>
-                                <p className="rail-item-meta">
-                                    <span className={`tone-${status.tone}`}>{status.label}</span>
-                                    <span>·</span>
-                                    <span>{KIND_LABEL[item.kind]}</span>
-                                    {since && status.tone === "danger" ? (
-                                        <>
-                                            <span>·</span>
-                                            <span title={formatDateTime(since)}>{formatAgo(since, now)}</span>
-                                        </>
-                                    ) : null}
-                                </p>
-                                <p className="rail-item-title">
-                                    <Link href={itemHref(item.kind, item.name)}>{item.name}</Link>
-                                </p>
-                                {item.availability === "taken_down" || item.availability === "gone" ? (
-                                    <p className="rail-item-detail">
-                                        {item.availability_detail ? (
-                                            <>
-                                                <LinkedText text={item.availability_detail} />{" "}
-                                            </>
-                                        ) : null}
-                                        Last copy {formatAgo(item.last_success_at, now)}.
-                                    </p>
-                                ) : item.last_error ? (
-                                    <p className="rail-item-detail mono">{item.last_error}</p>
-                                ) : null}
-                            </div>
-                        </li>
-                    );
-                })}
+        <Link href={itemHref(item.kind, item.name)} className="list-row item-row">
+            <span className="cell-item">
+                <KindIcon kind={item.kind} />
+                <span className="cell-item-text">
+                    <span className="item-name">{item.name}</span>
+                    {item.note ? <span className="item-note">{item.note}</span> : null}
+                </span>
+            </span>
+            <span className="cell-status">
+                <Pill tone={item.watched ? status.tone : "neutral"}>{status.label}</Pill>
+            </span>
+            <span className="hide-phone muted" title={item.last_success_at ? formatFull(item.last_success_at) : undefined}>
+                {item.last_success_at ? formatWhen(item.last_success_at, now) : "never"}
+            </span>
+            <span className="num hide-narrow">{formatCount(item.versions)}</span>
+            <span className="num hide-narrow">{formatCount(item.files)}</span>
+            <span className="num hide-phone">{item.stored_bytes > 0 ? formatBytes(item.stored_bytes) : <span className="faint">—</span>}</span>
+        </Link>
+    );
+}
+
+function Rail({ data }: { data: OverviewData }) {
+    const attention = data.items.filter((item) => itemStatus(item).attention);
+    return (
+        <>
+            {attention.length > 0 ? <NeedsAttention items={attention} /> : null}
+            <StatusCard data={data} />
+        </>
+    );
+}
+
+function NeedsAttention({ items }: { items: ItemSummary[] }) {
+    const sorted = [...items].sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
+    return (
+        <section className="rail-section" aria-labelledby="needs-attention">
+            <h2 className="rail-title" id="needs-attention">
+                Needs attention <span className="count danger">{items.length}</span>
+            </h2>
+            <ul className="attention-list">
+                {sorted.map((item) => (
+                    <AttentionItem key={item.key} item={item} />
+                ))}
             </ul>
         </section>
     );
 }
 
-function Passes({ data }: { data: OverviewData }) {
+function AttentionItem({ item }: { item: ItemSummary }) {
+    const status = itemStatus(item);
+    const down = item.availability === "taken_down" || item.availability === "gone";
+    const since = down ? item.availability_changed_at : item.last_checked_at;
+    return (
+        <li className="attention-item">
+            <StatusIcon tone={status.tone} size={16} />
+            <div className="attention-body">
+                <p className="attention-meta">
+                    <span className={`tone-${status.tone} strong`}>{status.label}</span>
+                    <span>{KIND_LABEL[item.kind]}</span>
+                    {since ? <When at={since} /> : null}
+                </p>
+                <Link className="attention-name" href={itemHref(item.kind, item.name)}>
+                    {item.name}
+                </Link>
+                {down ? (
+                    <p className="attention-detail">
+                        {item.availability_detail ? (
+                            <>
+                                <LinkedText text={item.availability_detail} />{" "}
+                            </>
+                        ) : null}
+                        <span className="faint">
+                            Last copy {item.last_success_at ? <When at={item.last_success_at} /> : "never"}
+                        </span>
+                    </p>
+                ) : item.last_error ? (
+                    <p className="attention-detail mono">{item.last_error}</p>
+                ) : null}
+            </div>
+        </li>
+    );
+}
+
+function StatusCard({ data }: { data: OverviewData }) {
     const now = useNow();
-    const action = useAction();
     const pass = data.last_pass;
     const running = pass !== null && pass.finished_at === null;
-    const start = () =>
-        void action.run(async () => {
-            await api.startPass();
-            await refreshOverview();
-        });
     return (
-        <section className="rail-block" aria-label="Passes">
-            <div className="rail-head">
-                <h2 className="rail-title">Passes</h2>
-                <span className="section-caption">every {data.interval_minutes} min</span>
-            </div>
-            <div className="rail-body">
-                <dl className="facts">
-                    <dt>Last pass</dt>
-                    <dd>
-                        {pass ? (
-                            <span title={formatDateTime(pass.started_at)}>
-                                {running ? `running, started ${formatAgo(pass.started_at, now)}` : formatAgo(pass.finished_at, now)}
-                            </span>
+        <section className="rail-section status-section" aria-labelledby="passes-title">
+            <h2 className="rail-title" id="passes-title">
+                Passes <span className="faint">every {data.interval_minutes} min</span>
+            </h2>
+            <dl className="facts">
+                <dt>Last</dt>
+                <dd>
+                    {pass ? (
+                        running ? (
+                            <span title={formatFull(pass.started_at)}>running, started {formatWhen(pass.started_at, now)}</span>
                         ) : (
-                            "none yet"
-                        )}
-                    </dd>
-                    {pass && pass.finished_at ? (
-                        <>
-                            <dt>Took</dt>
-                            <dd>{formatDuration(pass.started_at, pass.finished_at)}</dd>
-                            <dt>Checked</dt>
-                            <dd>
-                                {pass.items ?? "—"} items,{" "}
-                                <span className={pass.failures ? "tone-warning" : undefined}>
-                                    {pass.failures ?? 0} {pass.failures === 1 ? "failure" : "failures"}
-                                </span>
-                            </dd>
-                        </>
-                    ) : null}
-                    <dt>Next pass</dt>
-                    <dd title={data.next_pass_at ? formatDateTime(data.next_pass_at) : undefined}>
-                        {data.next_pass_at ? formatAgo(data.next_pass_at, now) : running ? "after this one" : "—"}
-                    </dd>
-                </dl>
-            </div>
-            <div className="rail-actions" style={{ paddingTop: 10 }}>
-                <button type="button" className="btn primary sm" onClick={start} disabled={running || action.busy}>
-                    {running ? "Running" : action.busy ? "Starting" : "Run now"}
-                </button>
-                {action.error ? <span className="form-error">{action.error}</span> : null}
-            </div>
+                            <When at={pass.finished_at ?? pass.started_at} />
+                        )
+                    ) : (
+                        <span className="faint">none yet</span>
+                    )}
+                </dd>
+                {pass?.finished_at ? (
+                    <>
+                        <dt>Took</dt>
+                        <dd>{formatDuration(pass.started_at, pass.finished_at)}</dd>
+                        <dt>Checked</dt>
+                        <dd>
+                            {plural(pass.items ?? 0, "item")}
+                            {", "}
+                            <span className={pass.failures ? "tone-warning" : undefined}>{plural(pass.failures ?? 0, "failure")}</span>
+                        </dd>
+                    </>
+                ) : null}
+                <dt>Next</dt>
+                <dd>{data.next_pass_at ? <When at={data.next_pass_at} /> : running ? "after this one" : <span className="faint">—</span>}</dd>
+            </dl>
+            <DiskBlock disk={data.disk} />
         </section>
     );
 }
 
-function DiskBlock({ disk, low }: { disk: Disk; low: boolean }) {
+function DiskBlock({ disk }: { disk: Disk }) {
     const total = Math.max(disk.total_bytes, 1);
     const used = disk.total_bytes - disk.free_bytes;
     const other = Math.max(0, used - disk.data_bytes);
     const minFree = disk.min_free_gb * GB;
+    const low = disk.free_bytes < minFree;
     const markerLeft = Math.max(0, Math.min(100, ((disk.total_bytes - minFree) / total) * 100));
     return (
-        <section className="rail-block" aria-label="Disk">
-            <div className="rail-head">
-                <h2 className="rail-title">Disk</h2>
-                {low ? <span className="tag danger">Below min free</span> : null}
+        <div className="disk" aria-labelledby="disk-title">
+            <div className="disk-head">
+                <h3 id="disk-title" className="rail-subtitle">
+                    Disk
+                </h3>
+                <span className="num">
+                    <strong className={low ? "tone-danger" : undefined}>{formatBytes(disk.free_bytes)}</strong>{" "}
+                    <span className="muted">free of {formatBytes(disk.total_bytes)}</span>
+                </span>
             </div>
-            <div className="rail-body">
-                <div className="rail-pad">
-                    <div className="num" style={{ fontSize: "var(--fs-body)" }}>
-                        <strong style={{ fontWeight: 600 }}>{formatBytes(disk.free_bytes)}</strong>{" "}
-                        <span className="muted">free of {formatBytes(disk.total_bytes)}</span>
-                    </div>
-                    <div
-                        className={low ? "disk-bar low" : "disk-bar"}
-                        role="img"
-                        aria-label={`${formatBytes(disk.data_bytes)} mirrorwatch, ${formatBytes(other)} other, ${formatBytes(disk.free_bytes)} free`}
-                    >
-                        <span className="data" style={{ width: `${(disk.data_bytes / total) * 100}%` }} />
-                        <span className="other" style={{ width: `${(other / total) * 100}%` }} />
-                        <span className="marker" style={{ left: `${markerLeft}%` }} title={`min_free_gb ${disk.min_free_gb}`} />
-                    </div>
-                    <div className="disk-legend">
-                        <span>
-                            <i style={{ background: "var(--accent)" }} />
-                            mirrorwatch {formatBytes(disk.data_bytes)}
-                        </span>
-                        <span>
-                            <i style={{ background: "var(--text-quaternary)" }} />
-                            other {formatBytes(other)}
-                        </span>
-                    </div>
-                </div>
-                <dl className="facts" style={{ borderTop: "1px solid var(--border-color)" }}>
-                    <dt>min_free_gb</dt>
-                    <dd>
-                        {disk.min_free_gb} GB{" "}
-                        <span className={low ? "tone-danger" : "faint"}>
-                            {low ? "below" : `${formatBytes(Math.max(0, disk.free_bytes - minFree))} above`}
-                        </span>
-                    </dd>
-                    <dt>reserve_gb</dt>
-                    <dd>{disk.reserve_gb} GB</dd>
-                </dl>
+            <div
+                className={low ? "disk-bar low" : "disk-bar"}
+                role="img"
+                aria-label={`${formatBytes(disk.data_bytes)} mirrorwatch, ${formatBytes(other)} other, ${formatBytes(disk.free_bytes)} free; min free ${disk.min_free_gb} GB`}
+            >
+                <span className="data" style={{ width: `max(2px, ${(disk.data_bytes / total) * 100}%)` }} />
+                <span className="other" style={{ width: `${(other / total) * 100}%` }} />
+                <span className="marker" style={{ left: `${markerLeft}%` }} title={`min_free_gb ${disk.min_free_gb}`} />
             </div>
-        </section>
+            <div className="disk-legend">
+                <span>
+                    <i className="swatch data" />
+                    mirrorwatch {formatBytes(disk.data_bytes)}
+                </span>
+                <span>
+                    <i className="swatch other" />
+                    other {formatBytes(other)}
+                </span>
+                <span>
+                    <i className="swatch marker" />
+                    min free {disk.min_free_gb} GB
+                </span>
+                <span className="faint">reserve {disk.reserve_gb} GB</span>
+            </div>
+        </div>
     );
 }

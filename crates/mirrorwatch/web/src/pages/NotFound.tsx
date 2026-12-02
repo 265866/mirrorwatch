@@ -4,11 +4,16 @@ import { Link } from "../lib/router";
 export function NotFoundPage() {
     return (
         <Page title="Not found">
-            <p className="card empty">
-                <Link className="link" href="/">
-                    Overview
-                </Link>
-            </p>
+            <div className="not-found">
+                <p className="not-found-code mono">404</p>
+                <h1>No page here</h1>
+                <p className="mono muted">{window.location.pathname}</p>
+                <div className="not-found-actions">
+                    <Link className="btn primary" href="/">
+                        Back to overview
+                    </Link>
+                </div>
+            </div>
         </Page>
     );
 }

@@ -1,197 +1,196 @@
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { repoApi } from "../../api/client";
-import type { BlobView, Log, RefState, TreeEntry } from "../../api/types";
-import { FileView } from "../../components/LazyDiff";
-import { IconDownload, IconFile, IconFolder, IconSubmodule } from "../../components/icons";
-import { ErrorRow, Section, SkeletonRows } from "../../components/ui";
-import { formatAgo, formatBytes, formatDateTime, refKind, refName, shortOid } from "../../lib/format";
-import { Link, navigate, useLocation, withQuery } from "../../lib/router";
+import type { BlobView, Log, TreeEntry } from "../../api/types";
+import { FileView, type LineRange } from "../../components/LazyDiff";
+import { IconDownload, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
+import { CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
+import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
+import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useApi, useNow } from "../../lib/useApi";
+import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
+import { Pickers, useSelection, type Selection } from "./selection";
 
-/** The branch most repositories open on, when the URL names none. */
-function defaultRef(refs: RefState[], preferred: string | null) {
-    for (const name of [preferred, "refs/heads/main", "refs/heads/master"]) {
-        const found = refs.find((ref) => ref.ref === name);
-        if (found) return found;
-    }
-    return refs.find((ref) => refKind(ref.ref) === "branch") ?? refs[0] ?? null;
+function parent(path: string) {
+    return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 }
 
-interface Selection {
-    snapshot: string;
-    refs: RefState[] | null;
-    ref: RefState | null;
-    /** The commit to read: the URL's `oid`, or the selected ref's. */
-    oid: string | null;
-    error: string | null;
-    /** Reads the refs again; absent when reading again can't clear the error. */
-    retry?: () => void;
+/** `#L42` or `#L40-L45` as a line range. */
+function parseHash(hash: string): LineRange | null {
+    const match = /^#L(\d+)(?:-L?(\d+))?$/.exec(hash);
+    if (!match?.[1]) return null;
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : start;
+    return { start: Math.min(start, end), end: Math.max(start, end) };
 }
 
-/** Reads the snapshot, ref and commit the URL selects, shared by Code and Commits. */
-function useSelection(item: GithubDetail): Selection {
-    const { params } = useLocation();
-    const snapshot = params.get("snapshot") ?? item.snapshots[0]?.name ?? "";
-    const oidParam = params.get("oid");
-    const refs = useApi<RefState[]>(item.snapshots.length > 0 ? repoApi(item.name).refs(snapshot || undefined) : null);
-    const refParam = params.get("ref");
-    const ref = refs.data ? (refs.data.find((entry) => entry.ref === refParam) ?? (refParam ? null : defaultRef(refs.data, item.default_branch))) : null;
-    return {
-        snapshot,
-        refs: refs.data,
-        ref,
-        oid: oidParam ?? ref?.oid ?? null,
-        error: refs.error ?? (refs.data && refParam && !ref && !oidParam ? `${refName(refParam)} isn't in this snapshot` : null),
-        retry: refs.error ? refs.reload : undefined,
-    };
+function hashFor(range: LineRange | null) {
+    if (!range) return "";
+    return range.start === range.end ? `#L${range.start}` : `#L${range.start}-L${range.end}`;
 }
 
-function setParams(patch: Record<string, string | number | null>) {
-    const url = new URL(window.location.href);
-    for (const [key, value] of Object.entries(patch)) {
-        if (value === null || value === "") url.searchParams.delete(key);
-        else url.searchParams.set(key, String(value));
-    }
-    navigate(url.pathname + url.search);
+/** Keeps the selected lines in the URL's hash without adding a history entry per click. */
+function useLineHash(): [LineRange | null, (range: LineRange | null) => void] {
+    const [range, setRange] = useState(() => parseHash(window.location.hash));
+    useEffect(() => {
+        const onHash = () => setRange(parseHash(window.location.hash));
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
+    }, []);
+    const update = useCallback((next: LineRange | null) => {
+        setRange(next);
+        const url = window.location.pathname + window.location.search + hashFor(next);
+        window.history.replaceState(window.history.state, "", url);
+    }, []);
+    return [range, update];
 }
 
-function Pickers({ item, selection }: { item: GithubDetail; selection: Selection }) {
-    const branches = selection.refs?.filter((ref) => refKind(ref.ref) !== "tag") ?? [];
-    const tags = selection.refs?.filter((ref) => refKind(ref.ref) === "tag") ?? [];
-    const { params } = useLocation();
-    const pinned = params.get("oid");
-    const refParam = params.get("ref");
-    const value = pinned ? "" : (selection.ref?.ref ?? "");
-    return (
-        <>
-            <label className="field">
-                <span className="field-label">Snapshot</span>
-                <select
-                    className="select"
-                    value={selection.snapshot}
-                    onChange={(event) => setParams({ snapshot: event.target.value, oid: null, path: null, file: null, skip: null })}
-                >
-                    {item.snapshots.map((snapshot, index) => (
-                        <option key={snapshot.name} value={snapshot.name}>
-                            {formatDateTime(snapshot.taken_at)}
-                            {index === 0 ? " · newest" : ""}
-                        </option>
-                    ))}
-                </select>
-            </label>
-            <label className="field">
-                <span className="field-label">Branch or tag</span>
-                <select
-                    className="select"
-                    value={value}
-                    onChange={(event) => setParams({ ref: event.target.value, oid: null, path: null, file: null, skip: null })}
-                    disabled={!selection.refs}
-                >
-                    {/* Without an option for "", the select would show the first ref while selecting none. */}
-                    {value === "" ? <option value="">{pinned ? shortOid(pinned) : refParam ? refName(refParam) : "—"}</option> : null}
-                    {branches.length > 0 ? (
-                        <optgroup label="Branches">
-                            {branches.map((ref) => (
-                                <option key={ref.ref} value={ref.ref}>
-                                    {refName(ref.ref)} · {shortOid(ref.oid)}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : null}
-                    {tags.length > 0 ? (
-                        <optgroup label="Tags">
-                            {tags.map((ref) => (
-                                <option key={ref.ref} value={ref.ref}>
-                                    {refName(ref.ref)} · {shortOid(ref.oid)}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : null}
-                </select>
-            </label>
-        </>
-    );
-}
-
-function Breadcrumbs({ path, onDir }: { path: string; onDir: (dir: string) => string }) {
-    const parts = path ? path.split("/") : [];
-    return (
-        <nav className="breadcrumbs" aria-label="Path">
-            <Link href={onDir("")}>root</Link>
-            {parts.map((part, index) => {
-                const dir = parts.slice(0, index + 1).join("/");
-                const last = index === parts.length - 1;
-                return (
-                    <span key={dir} style={{ display: "contents" }}>
-                        <span className="sep">/</span>
-                        {last ? <span>{part}</span> : <Link href={onDir(dir)}>{part}</Link>}
-                    </span>
-                );
-            })}
-        </nav>
-    );
+interface Notice {
+    href: string;
+    text: string;
 }
 
 export function CodeTab({ item }: { item: GithubDetail }) {
     const selection = useSelection(item);
     const { pathname, params } = useLocation();
-    const path = params.get("path") ?? "";
     const file = params.get("file");
+    const path = file ? parent(file) : (params.get("path") ?? "");
     const repo = repoApi(item.name);
+    const [notice, setNotice] = useState<Notice | null>(null);
+    const here = pathname + window.location.search;
+    const anchor = useRef<HTMLDivElement>(null);
+
+    // Opening a folder or file from far down a listing brings the toolbar back into view.
+    useEffect(() => {
+        const top = anchor.current ? anchor.current.getBoundingClientRect().top + window.scrollY - 48 : 0;
+        if (window.scrollY > top && !window.location.hash) window.scrollTo(0, Math.max(0, top));
+    }, [path, file]);
+
+    // `y` pins the URL to the commit, as GitHub does, so a link keeps showing this exact code.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (!isShortcut(event) || event.key !== "y" || !selection.oid || selection.pinned) return;
+            navigate(hrefWithParams({ oid: selection.oid, ref: null, snapshot: null }) + window.location.hash, { replace: true });
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [selection.oid, selection.pinned]);
+
     const hrefWith = (patch: Record<string, string | null>) => {
         const query: Record<string, string | null> = {};
         for (const key of ["snapshot", "ref", "oid"]) query[key] = params.get(key);
         return withQuery(pathname, { ...query, ...patch });
     };
+    const dirHref = (dir: string) => hrefWith({ path: dir || null, file: null });
 
-    if (item.snapshots.length === 0) return <p className="card empty">No snapshots yet</p>;
+    // A path the selected ref doesn't have: step up to the nearest folder it does have.
+    const onMissing = useCallback(
+        (missing: string) => {
+            const up = parent(missing);
+            const where = selection.pinned && selection.oid ? shortOid(selection.oid) : selection.ref ? refName(selection.ref.ref) : "this snapshot";
+            const to = hrefWithParams({ path: up || null, file: null });
+            setNotice((previous) => ({ href: to, text: previous && previous.href === here ? previous.text : `${missing} isn't in ${where}` }));
+            navigate(to, { replace: true });
+        },
+        [selection.pinned, selection.oid, selection.ref, here],
+    );
+
+    const historyHref = withQuery(`${itemHref("github", item.name)}/commits`, {
+        snapshot: params.get("snapshot"),
+        ref: params.get("ref"),
+        oid: params.get("oid"),
+        path: file ?? (path || null),
+    });
+
     return (
-        <>
+        <div ref={anchor} className="tab-stack">
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
-                {selection.oid ? (
-                    <div className="end">
-                        <Link
-                            className="btn"
-                            href={withQuery(`${itemHref("github", item.name)}/commits`, {
-                                snapshot: params.get("snapshot"),
-                                ref: params.get("ref"),
-                                oid: params.get("oid"),
-                            })}
-                        >
-                            History
-                        </Link>
-                        <a className="btn" href={repo.archive(selection.oid)} download>
-                            <IconDownload size={13} />
-                            .tar.gz
+                <Breadcrumbs repo={item.name.split("/")[1] ?? item.name} path={file ?? path} dirHref={dirHref} />
+                <div className="toolbar-end">
+                    <Link className="btn sm" href={historyHref} title={`Commits that changed ${file ?? (path || "the repository")}`} aria-label="History">
+                        <IconHistory size={14} />
+                        <span className="hide-phone">History</span>
+                    </Link>
+                    {selection.oid ? (
+                        <a className="btn sm" href={repo.archive(selection.oid)} download title={`.tar.gz of ${shortOid(selection.oid)}`} aria-label="Download .tar.gz">
+                            <IconDownload size={14} />
+                            <span className="hide-phone">.tar.gz</span>
                         </a>
-                    </div>
-                ) : null}
+                    ) : (
+                        <button type="button" className="btn sm" disabled>
+                            <IconDownload size={14} />
+                            .tar.gz
+                        </button>
+                    )}
+                </div>
             </div>
-            {selection.error ? <ErrorRow message={selection.error} onRetry={selection.retry} /> : null}
-            {selection.oid ? (
-                file ? (
-                    <Blob
-                        name={item.name}
-                        oid={selection.oid}
-                        path={file}
-                        crumbs={<Breadcrumbs path={file} onDir={(dir) => hrefWith({ path: dir, file: null })} />}
-                    />
-                ) : (
-                    <Tree
-                        name={item.name}
-                        oid={selection.oid}
-                        path={path}
-                        hrefWith={hrefWith}
-                        crumbs={<Breadcrumbs path={path} onDir={(dir) => hrefWith({ path: dir, file: null })} />}
-                    />
-                )
-            ) : selection.error ? null : (
-                <SkeletonRows rows={6} />
-            )}
-        </>
+            {notice && notice.href === here ? <p className="notice-line">{notice.text}</p> : null}
+            {selection.error ? <ErrorState message={selection.error} status={selection.errorStatus} onRetry={selection.retry} /> : null}
+            <div className="code-card">
+                {selection.oid ? (
+                    <>
+                        <LastCommit name={item.name} oid={selection.oid} path={file ?? path} />
+                        {file ? (
+                            <Blob name={item.name} oid={selection.oid} path={file} onMissing={onMissing} />
+                        ) : (
+                            <Tree name={item.name} oid={selection.oid} path={path} hrefWith={hrefWith} onMissing={onMissing} />
+                        )}
+                    </>
+                ) : selection.error ? null : (
+                    <>
+                        <div className="last-commit">
+                            <Skeleton width="40%" />
+                        </div>
+                        <SkeletonList rows={8} />
+                    </>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function Breadcrumbs({ repo, path, dirHref }: { repo: string; path: string; dirHref: (dir: string) => string }) {
+    const parts = path ? path.split("/") : [];
+    return (
+        <nav className="path-crumbs mono" aria-label="Path">
+            {parts.length === 0 ? <span className="path-current">{repo}</span> : <Link href={dirHref("")}>{repo}</Link>}
+            {parts.map((part, index) => {
+                const dir = parts.slice(0, index + 1).join("/");
+                const last = index === parts.length - 1;
+                return (
+                    <span key={dir} className="path-part">
+                        <span className="path-sep">/</span>
+                        {last ? <span className="path-current">{part}</span> : <Link href={dirHref(dir)}>{part}</Link>}
+                    </span>
+                );
+            })}
+            {path ? <CopyButton value={path} label="Copy path" /> : null}
+        </nav>
+    );
+}
+
+function LastCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
+    const log = useApi<Log>(repoApi(name).log(oid, 0, path || null));
+    const commit = log.data?.commits[0];
+    if (log.error) return null;
+    if (!commit) {
+        return (
+            <div className="last-commit" aria-busy={log.loading || undefined}>
+                <Skeleton width={160} />
+                <Skeleton width={80} className="end" />
+            </div>
+        );
+    }
+    return (
+        <Link className="last-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`}>
+            <span className="last-commit-author">{commit.author}</span>
+            <span className="last-commit-subject">{commit.subject}</span>
+            <span className="last-commit-end">
+                <span className="mono faint">{shortOid(commit.oid)}</span>
+                <When at={commit.authored_at} />
+            </span>
+        </Link>
     );
 }
 
@@ -200,175 +199,91 @@ function Tree({
     oid,
     path,
     hrefWith,
-    crumbs,
+    onMissing,
 }: {
     name: string;
     oid: string;
     path: string;
     hrefWith: (patch: Record<string, string | null>) => string;
-    crumbs: ReactNode;
+    onMissing: (path: string) => void;
 }) {
     const tree = useApi<TreeEntry[]>(repoApi(name).tree(oid, path));
-    const entries = tree.data
-        ? [...tree.data].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name))
-        : null;
-    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    useEffect(() => {
+        if (tree.errorStatus === 404 && path) onMissing(path);
+    }, [tree.errorStatus, path, onMissing]);
+    if (tree.error && !tree.data) return <ErrorState message={tree.error} status={tree.errorStatus} onRetry={tree.reload} />;
+    if (!tree.data) return <SkeletonList rows={8} />;
+    const entries = [...tree.data].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name));
     return (
-        <Section title={crumbs} caption={<span className="mono">{shortOid(oid)}</span>} loading={tree.loading} error={tree.error} onRetry={tree.reload}>
-            {entries ? (
-                <table className="table">
-                    <tbody>
-                        {path ? (
-                            <tr className="tree-row">
-                                <td colSpan={2}>
-                                    <Link href={hrefWith({ path: parent || null, file: null })}>
-                                        <IconFolder size={14} />
-                                        <span>..</span>
-                                    </Link>
-                                </td>
-                            </tr>
-                        ) : null}
-                        {entries.map((entry) => (
-                            <tr className="tree-row" key={entry.path}>
-                                <td>
-                                    {entry.type === "commit" ? (
-                                        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                                            <IconSubmodule size={14} />
-                                            <span className="muted">{entry.name}</span>
-                                        </span>
-                                    ) : (
-                                        <Link
-                                            href={
-                                                entry.type === "tree"
-                                                    ? hrefWith({ path: entry.path, file: null })
-                                                    : hrefWith({ path: null, file: entry.path })
-                                            }
-                                        >
-                                            {entry.type === "tree" ? <IconFolder size={14} /> : <IconFile size={14} />}
-                                            <span>{entry.name}</span>
-                                        </Link>
-                                    )}
-                                </td>
-                                <td className="numeric muted">
-                                    {entry.type === "commit" ? "submodule" : entry.size !== null ? formatBytes(entry.size) : ""}
-                                </td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
+        <div className="tree" role="list">
+            {path ? (
+                <Link className="tree-row" role="listitem" href={hrefWith({ path: parent(path) || null, file: null })} title="Parent folder">
+                    <IconFolder size={15} className="icon folder" />
+                    <span className="tree-name">..</span>
+                </Link>
             ) : null}
-        </Section>
-    );
-}
-
-function Blob({ name, oid, path, crumbs }: { name: string; oid: string; path: string; crumbs: ReactNode }) {
-    const blob = useApi<BlobView>(repoApi(name).blob(oid, path));
-    const view = blob.data;
-    const fileName = path.split("/").pop() ?? path;
-    return (
-        <Section
-            title={crumbs}
-            caption={view ? formatBytes(view.size) : undefined}
-            action={
-                <a className="btn sm" href={repoApi(name).raw(oid, path)} download={fileName}>
-                    <IconDownload size={12} />
-                    Raw
-                </a>
-            }
-            loading={blob.loading}
-            error={blob.error}
-            onRetry={blob.reload}
-        >
-            {view ? (
-                view.binary || view.text === null ? (
-                    <p className="empty">Binary file</p>
+            {entries.length === 0 ? <p className="empty">Empty folder</p> : null}
+            {entries.map((entry) =>
+                entry.type === "commit" ? (
+                    <div className="tree-row static" role="listitem" key={entry.path}>
+                        <IconSubmodule size={15} />
+                        <span className="tree-name muted">{entry.name}</span>
+                        <span className="tree-size">submodule</span>
+                    </div>
                 ) : (
-                    <>
-                        {view.truncated ? <p className="empty tone-warning">Cut at 1 MiB</p> : null}
-                        <FileView name={view.path} contents={view.text} />
-                    </>
-                )
-            ) : null}
-        </Section>
+                    <Link
+                        className="tree-row"
+                        role="listitem"
+                        key={entry.path}
+                        href={entry.type === "tree" ? hrefWith({ path: entry.path, file: null }) : hrefWith({ path: null, file: entry.path })}
+                    >
+                        {entry.type === "tree" ? <IconFolder size={15} className="icon folder" /> : <IconFile size={15} />}
+                        <span className="tree-name">{entry.name}</span>
+                        <span className="tree-size">{entry.size !== null ? formatBytes(entry.size) : ""}</span>
+                    </Link>
+                ),
+            )}
+        </div>
     );
 }
 
-/** A relative time that ticks without re-rendering the table around it. */
-function Ago({ at }: { at: string }) {
-    const now = useNow();
-    return <>{formatAgo(at, now)}</>;
-}
-
-export function CommitsTab({ item }: { item: GithubDetail }) {
-    const selection = useSelection(item);
-    const { params } = useLocation();
-    const skip = Math.max(0, Number(params.get("skip") ?? 0) || 0);
-    const log = useApi<Log>(selection.oid ? repoApi(item.name).log(selection.oid, skip) : null);
-    const base = itemHref("github", item.name);
-    const page = log.data;
-
-    if (item.snapshots.length === 0) return <p className="card empty">No snapshots yet</p>;
+function Blob({ name, oid, path, onMissing }: { name: string; oid: string; path: string; onMissing: (path: string) => void }) {
+    const blob = useApi<BlobView>(repoApi(name).blob(oid, path));
+    const [lines, setLines] = useLineHash();
+    useEffect(() => {
+        if (blob.errorStatus === 404) onMissing(path);
+    }, [blob.errorStatus, path, onMissing]);
+    const view = blob.data;
+    const fileName = baseName(path);
+    const lineCount = view?.text ? view.text.split("\n").length - (view.text.endsWith("\n") ? 1 : 0) : null;
     return (
-        <>
-            <div className="toolbar">
-                <Pickers item={item} selection={selection} />
+        <div className="blob">
+            <div className="file-bar">
+                <IconFile size={15} />
+                <span className="file-bar-name mono">{fileName}</span>
+                <span className="file-bar-meta">
+                    {view ? formatBytes(view.size) : null}
+                    {lineCount !== null ? ` · ${formatCount(lineCount)} ${lineCount === 1 ? "line" : "lines"}` : null}
+                </span>
+                <span className="file-bar-end">
+                    <a className="btn sm" href={repoApi(name).raw(oid, path)} download={fileName} title={`Download ${fileName}`}>
+                        <IconDownload size={14} />
+                        Raw
+                    </a>
+                </span>
             </div>
-            {selection.error ? <ErrorRow message={selection.error} onRetry={selection.retry} /> : null}
-            <Section
-                title="Commits"
-                caption={params.get("oid") ? shortOid(selection.oid ?? "") : selection.ref ? refName(selection.ref.ref) : undefined}
-                loading={log.loading || (!selection.oid && !selection.error)}
-                error={log.error}
-                onRetry={log.reload}
-            >
-                {page ? (
-                    <>
-                        <div className="table-scroll">
-                            <table className="table">
-                                <tbody>
-                                    {page.commits.map((commit) => (
-                                        <tr key={commit.oid}>
-                                            <td className="wrap" style={{ width: "100%" }}>
-                                                <Link className="commit-subject" href={`${base}/commit/${commit.oid}`}>
-                                                    {commit.subject}
-                                                </Link>
-                                            </td>
-                                            <td className="muted hide-narrow">{commit.author}</td>
-                                            <td className="muted" title={formatDateTime(commit.authored_at)}>
-                                                <Ago at={commit.authored_at} />
-                                            </td>
-                                            <td className="mono muted">{shortOid(commit.oid)}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                        {skip > 0 || page.more ? (
-                            <div className="pager">
-                                <button
-                                    type="button"
-                                    className="btn sm"
-                                    disabled={skip === 0}
-                                    onClick={() => setParams({ skip: Math.max(0, skip - 50) || null })}
-                                >
-                                    Newer
-                                </button>
-                                <span className="num">
-                                    {skip + 1}–{skip + page.commits.length}
-                                </span>
-                                <button
-                                    type="button"
-                                    className="btn sm"
-                                    disabled={!page.more}
-                                    onClick={() => setParams({ skip: skip + page.commits.length })}
-                                >
-                                    Older
-                                </button>
-                            </div>
-                        ) : null}
-                    </>
-                ) : null}
-            </Section>
-        </>
+            {blob.error && !view ? (
+                <ErrorState message={blob.error} status={blob.errorStatus} onRetry={blob.reload} />
+            ) : !view ? (
+                <SkeletonList rows={12} meta={false} />
+            ) : view.binary || view.text === null ? (
+                <p className="empty">Binary file · {formatBytes(view.size)}</p>
+            ) : (
+                <>
+                    {view.truncated ? <p className="notice-line tone-warning">Showing the first 1 MiB</p> : null}
+                    <FileView name={view.path} contents={view.text} selected={lines} onSelect={setLines} />
+                </>
+            )}
+        </div>
     );
 }

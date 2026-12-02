@@ -1,125 +1,162 @@
 import { useEffect, useState } from "react";
 import { blobUrl, getText } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
-import { FileView } from "../components/LazyDiff";
-import { IconDownload } from "../components/icons";
-import { ErrorRow, Section, SkeletonRows, Tag } from "../components/ui";
-import { formatAgo, formatBytes, formatDateTime, formatSaving } from "../lib/format";
-import { useNow } from "../lib/useApi";
+import { DownloadRow } from "../components/DownloadRow";
+import { FileView, TextDiff } from "../components/LazyDiff";
+import { IconChevronRight, IconDiff, IconFile } from "../components/icons";
+import { Badge, CopyButton, Empty, ErrorState, SkeletonList, When } from "../components/ui";
+import { baseName, formatBytes, plural } from "../lib/format";
+import { hrefWithParams, navigate, useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";
 
 const VIEWABLE_MAX = 1_000_000;
-const TEXT_EXTENSIONS = /\.(json|md|txt|yaml|yml|py|jinja|toml|cfg|ini|csv|tsv|model\.card)$/i;
+const TEXT_EXTENSIONS = /\.(json|md|txt|yaml|yml|py|jinja|toml|cfg|ini|csv|tsv)$/i;
 const TEXT_NAMES = new Set(["README", "LICENSE", "LICENSE.txt", "NOTICE", ".gitattributes", "USE_POLICY"]);
 
 function viewable(file: ModelFile) {
-    const base = file.path.split("/").pop() ?? file.path;
+    const base = baseName(file.path);
     return file.size <= VIEWABLE_MAX && (TEXT_EXTENSIONS.test(base) || TEXT_NAMES.has(base));
 }
 
-export function RevisionsTab({ item }: { item: ModelDetail }) {
-    if (item.revisions.length === 0) return <p className="card empty">No revisions yet</p>;
+/** The open file is in the URL: `?rev=<revision>&file=<path>[&diff=1]`. */
+interface OpenFile {
+    rev: string;
+    path: string;
+    diff: boolean;
+}
+
+function useOpenFile(): OpenFile | null {
+    const { params } = useLocation();
+    const rev = params.get("rev");
+    const path = params.get("file");
+    return rev && path ? { rev, path, diff: params.get("diff") === "1" } : null;
+}
+
+function setOpenFile(next: OpenFile | null) {
+    navigate(hrefWithParams({ rev: next?.rev ?? null, file: next?.path ?? null, diff: next?.diff ? "1" : null }), { replace: true });
+}
+
+/** A model's revisions, newest first; each opens to its files. */
+export function ModelBody({ item }: { item: ModelDetail }) {
+    const openFile = useOpenFile();
+    if (item.revisions.length === 0) return <Empty>No revision kept yet</Empty>;
     return (
-        <>
+        <section className="revisions" aria-label="Revisions">
+            <h2 className="section-title">
+                Revisions <span className="count">{item.revisions.length}</span>
+            </h2>
             {item.revisions.map((revision, index) => (
-                <Revision key={revision.revision} revision={revision} newest={index === 0} />
+                <Revision
+                    key={revision.revision}
+                    revision={revision}
+                    previous={item.revisions[index + 1] ?? null}
+                    current={index === 0}
+                    openFile={openFile?.rev === revision.revision ? openFile : null}
+                />
             ))}
-        </>
+        </section>
     );
 }
 
-function Revision({ revision, newest }: { revision: ModelRevision; newest: boolean }) {
-    const now = useNow();
-    const [open, setOpen] = useState<string | null>(null);
+function Revision({
+    revision,
+    previous,
+    current,
+    openFile,
+}: {
+    revision: ModelRevision;
+    previous: ModelRevision | null;
+    current: boolean;
+    openFile: OpenFile | null;
+}) {
+    const [expanded, setExpanded] = useState(current || openFile !== null);
+    const open = expanded || openFile !== null;
     const total = revision.files.reduce((sum, file) => sum + file.size, 0);
-    const stored = revision.files.reduce((sum, file) => sum + file.stored_size, 0);
+    const changed = previous
+        ? revision.files.filter((file) => previous.files.find((old) => old.path === file.path)?.sha256 !== file.sha256)
+        : [];
     return (
-        <Section
-            title={<span className="mono" style={{ fontSize: "var(--fs-body)" }}>{revision.revision.slice(0, 12)}</span>}
-            caption={
-                <span title={formatDateTime(revision.first_seen_at)}>
-                    first seen {formatAgo(revision.first_seen_at, now)} · {revision.files.length} files · {formatBytes(total)}
-                    {stored !== total ? `, ${formatBytes(stored)} stored` : ""}
+        <article className={open ? "card revision open" : "card revision"}>
+            <div className="revision-head">
+                <button
+                    type="button"
+                    className="revision-toggle"
+                    aria-expanded={open}
+                    onClick={() => {
+                        if (open && openFile) setOpenFile(null);
+                        setExpanded(!open);
+                    }}
+                >
+                    <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
+                    <span className="mono strong">{revision.revision.slice(0, 7)}</span>
+                    {current ? <Badge tone="ok">current</Badge> : null}
+                    {revision.completed_at ? null : <Badge tone="warning">incomplete</Badge>}
+                    <span className="revision-meta">
+                        <span>{plural(revision.files.length, "file")}</span>
+                        <span>{formatBytes(total)}</span>
+                        {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
+                    </span>
+                </button>
+                <span className="revision-when">
+                    <When at={revision.first_seen_at} prefix="seen " />
                 </span>
-            }
-            action={
-                <>
-                    {newest ? <Tag tone="info">newest</Tag> : null}
-                    {revision.completed_at ? <Tag tone="ok">complete</Tag> : <Tag tone="warning">incomplete</Tag>}
-                </>
-            }
-        >
-            <div className="table-scroll">
-                <table className="table files">
-                    <colgroup>
-                                    <col />
-                                    <col className="col-size" />
-                                    <col className="col-size" />
-                                    <col className="col-zstd" />
-                                    <col className="col-actions" />
-                                </colgroup>
-                                <thead>
-                        <tr>
-                            <th scope="col">File</th>
-                            <th scope="col" className="numeric">
-                                Size
-                            </th>
-                            <th scope="col" className="numeric hide-narrow">
-                                Stored
-                            </th>
-                            <th scope="col" className="hide-narrow">
-                                zstd
-                            </th>
-                            <th scope="col">
-                                <span className="visually-hidden">Actions</span>
-                            </th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {revision.files.map((file) => {
-                            const saving = formatSaving(file.size, file.stored_size, file.compressed);
-                            const name = file.path.split("/").pop() ?? file.path;
-                            return (
-                                <tr key={file.path}>
-                                    <td className="wrap mono" title={`sha256 ${file.sha256}`}>
-                                        {file.path}
-                                    </td>
-                                    <td className="numeric">{formatBytes(file.size)}</td>
-                                    <td className="numeric hide-narrow muted">{formatBytes(file.stored_size)}</td>
-                                    <td className="hide-narrow">
-                                        {saving ? <span className="tone-ok">{saving}</span> : <span className="faint">as is</span>}
-                                    </td>
-                                    <td>
-                                        <div className="row-actions">
-                                            {viewable(file) ? (
-                                                <button
-                                                    type="button"
-                                                    className="btn sm"
-                                                    aria-expanded={open === file.path}
-                                                    onClick={() => setOpen(open === file.path ? null : file.path)}
-                                                >
-                                                    {open === file.path ? "Hide" : "View"}
-                                                </button>
-                                            ) : null}
-                                            <a className="btn sm" href={blobUrl(file.sha256, name)} download={name}>
-                                                <IconDownload size={12} />
-                                                <span className="visually-hidden">Download {file.path}</span>
-                                            </a>
-                                        </div>
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                <CopyButton value={revision.revision} label="Copy revision id" />
             </div>
-            {open ? <InlineFile file={revision.files.find((file) => file.path === open)} /> : null}
-        </Section>
+            {open ? (
+                <div className="download-list">
+                    {revision.files.map((file) => {
+                        const old = previous?.files.find((candidate) => candidate.path === file.path) ?? null;
+                        const diffable = old !== null && old.sha256 !== file.sha256 && viewable(file) && viewable(old);
+                        const isOpen = openFile?.path === file.path;
+                        const showing = isOpen ? (openFile?.diff && diffable ? "diff" : "text") : null;
+                        return (
+                            <DownloadRow
+                                key={file.path}
+                                name={file.path}
+                                file={file}
+                                href={blobUrl(file.sha256, baseName(file.path))}
+                                actions={
+                                    <>
+                                        {diffable ? (
+                                            <button
+                                                type="button"
+                                                className={showing === "diff" ? "btn sm active" : "btn sm"}
+                                                aria-pressed={showing === "diff"}
+                                                title="Diff with the previous revision"
+                                                onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
+                                            >
+                                                <IconDiff size={14} />
+                                                <span className="hide-phone">Diff</span>
+                                            </button>
+                                        ) : null}
+                                        {viewable(file) ? (
+                                            <button
+                                                type="button"
+                                                className={showing === "text" ? "btn sm active" : "btn sm"}
+                                                aria-pressed={showing === "text"}
+                                                title="View the file"
+                                                onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}
+                                            >
+                                                <IconFile size={14} />
+                                                <span className="hide-phone">View</span>
+                                            </button>
+                                        ) : null}
+                                    </>
+                                }
+                            >
+                                {showing === "text" ? <InlineFile file={file} /> : null}
+                                {showing === "diff" && old ? <InlineDiff before={old} after={file} /> : null}
+                            </DownloadRow>
+                        );
+                    })}
+                </div>
+            ) : null}
+        </article>
     );
 }
 
-function InlineFile({ file }: { file: ModelFile | undefined }) {
-    const url = file ? blobUrl(file.sha256, file.path.split("/").pop() ?? file.path, true) : null;
+function useText(file: ModelFile | null) {
+    const url = file ? blobUrl(file.sha256, baseName(file.path), true) : null;
     const [state, setState] = useState<{ url: string; text: string | null; error: string | null } | null>(null);
     useEffect(() => {
         if (!url) return;
@@ -132,19 +169,30 @@ function InlineFile({ file }: { file: ModelFile | undefined }) {
             });
         return () => controller.abort();
     }, [url]);
-    if (!file) return null;
-    const current = state?.url === url ? state : null;
+    return state?.url === url ? state : null;
+}
+
+function InlineFile({ file }: { file: ModelFile }) {
+    const read = useText(file);
     return (
         <div className="inline-viewer">
-            <div className="file-head">
-                <span className="path">{file.path}</span>
-            </div>
-            {current?.error ? (
-                <ErrorRow message={current.error} />
-            ) : current?.text != null ? (
-                <FileView name={file.path} contents={current.text} />
+            {read?.error ? <ErrorState message={read.error} /> : read?.text != null ? <FileView name={file.path} contents={read.text} /> : <SkeletonList rows={4} meta={false} />}
+        </div>
+    );
+}
+
+function InlineDiff({ before, after }: { before: ModelFile; after: ModelFile }) {
+    const old = useText(before);
+    const next = useText(after);
+    const error = old?.error ?? next?.error;
+    return (
+        <div className="inline-viewer">
+            {error ? (
+                <ErrorState message={error} />
+            ) : old?.text != null && next?.text != null ? (
+                <TextDiff name={after.path} before={old.text} after={next.text} />
             ) : (
-                <SkeletonRows rows={4} />
+                <SkeletonList rows={4} meta={false} />
             )}
         </div>
     );

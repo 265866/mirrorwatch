@@ -1,67 +1,74 @@
+import type { ReactNode } from "react";
 import { itemPath, repoApi } from "../api/client";
 import type { ItemDetail, Kind } from "../api/types";
-import { IconAlertTriangle, IconBan, IconDownload, IconExternal, IconXCircle } from "../components/icons";
+import { IconDownload, IconExternal } from "../components/icons";
 import { Page } from "../components/Shell";
-import { ErrorRow, KindIcon, LinkedText, Pill, SkeletonRows, StatGroup, StatTile, Tabs } from "../components/ui";
-import { formatAgo, formatBytes, formatCount, formatDateTime } from "../lib/format";
+import { Empty, ErrorState, KindIcon, LinkedText, Menu, Pill, Skeleton, SkeletonList, StatusIcon, Tabs, When } from "../components/ui";
+import { formatBytes, plural } from "../lib/format";
+import { Link } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
-import { useApi, useNow } from "../lib/useApi";
-import { CodeTab, CommitsTab } from "./github/Code";
+import { useApi } from "../lib/useApi";
+import { CodeTab } from "./github/Code";
+import { CommitsTab } from "./github/Commits";
 import { CommitPage, CompareTab } from "./github/Compare";
 import { ReleasesTab } from "./github/Releases";
 import { SnapshotsTab } from "./github/Snapshots";
-import { RevisionsTab } from "./Model";
+import { ModelBody } from "./Model";
 
 export type GithubDetail = Extract<ItemDetail, { kind: "github" }>;
 export type ModelDetail = Extract<ItemDetail, { kind: "huggingface" }>;
 
-/** `/items/{kind}/{owner}/{name}` and, for a repository, a tab after it. */
+/** `/items/{kind}/{owner}/{name}` and, for a repository, a tab after it. Code is the default tab. */
 export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest: string[] }) {
     const read = useApi<ItemDetail>(itemPath(kind, name));
     const item = read.data;
-    const base = itemHref(kind, name);
-    const tab = rest[0] ?? "";
-
-    return (
-        <Page
-            title={name}
-            crumbs={[{ href: "/", label: "Overview" }]}
-            updatedAt={read.updatedAt}
-            refreshing={read.loading}
-            onRefresh={read.reload}
-        >
-            {item ? (
-                <>
-                    <Header item={item} />
-                    {read.error ? <ErrorRow message={read.error} onRetry={read.reload} /> : null}
-                    {item.kind === "github" ? (
-                        <>
-                            <Tabs
-                                label="Repository"
-                                tabs={[
-                                    { href: base, label: "Snapshots", count: item.snapshots.length, current: tab === "" },
-                                    { href: `${base}/code`, label: "Code", current: tab === "code" },
-                                    { href: `${base}/commits`, label: "Commits", current: tab === "commits" || tab === "commit" },
-                                    { href: `${base}/compare`, label: "Compare", current: tab === "compare" },
-                                    { href: `${base}/releases`, label: "Releases", count: item.releases.length, current: tab === "releases" },
-                                ]}
-                            />
-                            <GithubTab item={item} tab={tab} rest={rest} />
-                        </>
-                    ) : (
-                        <RevisionsTab item={item} />
-                    )}
-                </>
-            ) : read.error ? (
-                <ErrorRow message={read.error} onRetry={read.reload} />
-            ) : (
-                <SkeletonRows rows={5} />
-            )}
+    const crumbs = [{ href: "/", label: "Overview" }];
+    const page = (body: ReactNode) => (
+        <Page title={name} crumbs={crumbs} updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
+            {body}
         </Page>
+    );
+
+    if (!item) {
+        if (read.errorStatus === 404) return page(<NotWatched kind={kind} name={name} />);
+        if (read.error) return page(<ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />);
+        return page(<ItemSkeleton />);
+    }
+    return page(
+        <>
+            <Header item={item} />
+            {read.error ? <ErrorState message={`Showing the last read: ${read.error}`} status={read.errorStatus} onRetry={read.reload} /> : null}
+            {item.kind === "github" ? <GithubBody item={item} rest={rest} /> : <ModelBody item={item} />}
+        </>,
+    );
+}
+
+function GithubBody({ item, rest }: { item: GithubDetail; rest: string[] }) {
+    const base = itemHref("github", item.name);
+    const tab = rest[0] ?? "code";
+    const empty = item.snapshots.length === 0;
+    return (
+        <>
+            <Tabs
+                label="Repository"
+                tabs={[
+                    { href: base, label: "Code", current: tab === "code", disabled: empty },
+                    { href: `${base}/commits`, label: "Commits", current: tab === "commits" || tab === "commit", disabled: empty },
+                    { href: `${base}/snapshots`, label: "Snapshots", count: item.snapshots.length, current: tab === "snapshots" },
+                    { href: `${base}/compare`, label: "Compare", current: tab === "compare", disabled: empty },
+                    { href: `${base}/releases`, label: "Releases", count: item.releases.length, current: tab === "releases" },
+                ]}
+            />
+            <div className="tab-body">
+                <GithubTab item={item} tab={tab} rest={rest} />
+            </div>
+        </>
     );
 }
 
 function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest: string[] }) {
+    const noCopy = item.snapshots.length === 0 && ["code", "commits", "commit", "compare"].includes(tab);
+    if (noCopy) return <Empty>No copy of the code yet</Empty>;
     switch (tab) {
         case "code":
             return <CodeTab item={item} />;
@@ -71,101 +78,196 @@ function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest:
             return <CommitPage item={item} oid={rest[1] ?? ""} />;
         case "compare":
             return <CompareTab item={item} />;
+        case "snapshots":
+            return <SnapshotsTab item={item} />;
         case "releases":
             return <ReleasesTab item={item} />;
         default:
-            return <SnapshotsTab item={item} />;
+            return (
+                <Empty
+                    action={
+                        <Link className="btn sm" href={itemHref("github", item.name)}>
+                            Code
+                        </Link>
+                    }
+                >
+                    No such tab
+                </Empty>
+            );
     }
 }
 
 function Header({ item }: { item: ItemDetail }) {
-    const now = useNow();
     const status = itemStatus(item);
     const github = item.kind === "github";
+    const hasCopy = item.versions > 0;
+    const bundle = github ? repoApi(item.name).bundle() : null;
+    const facts: ReactNode[] = [];
+    if (github) {
+        facts.push(plural(item.snapshots.length, "snapshot"));
+        facts.push(item.releases_kept ? plural(item.files, "release file") : "releases not kept");
+    } else {
+        facts.push(plural(item.revisions.length, "revision"));
+        facts.push(plural(item.files, "file"));
+    }
+    if (item.stored_bytes > 0) facts.push(formatBytes(item.stored_bytes));
+    facts.push(item.last_success_at ? <When key="copy" at={item.last_success_at} prefix="last copy " /> : "no copy yet");
+
     return (
         <>
-            <div>
-                <div className="item-head">
-                    <span className="kind-icon">
-                        <KindIcon kind={item.kind} size={18} />
-                    </span>
-                    <span className="item-name">{item.name}</span>
-                    <Pill tone={status.tone}>{status.label}</Pill>
-                    {!item.watched ? (
-                        <Pill tone="info" dot={false}>
-                            Not watched
-                        </Pill>
-                    ) : null}
-                    <div className="actions">
-                        {github ? (
-                            <a className="btn sm" href={repoApi(item.name).bundle()} download>
-                                <IconDownload size={13} />
-                                Bundle
-                            </a>
+            <header className="item-header">
+                <div className="item-title">
+                    <KindIcon kind={item.kind} size={18} />
+                    <h1>{item.name}</h1>
+                    <Pill tone={item.watched ? status.tone : "neutral"}>{status.label}</Pill>
+                    {!item.watched ? <span className="badge">not watched</span> : null}
+                </div>
+                <p className="item-meta">
+                    {item.note ? <span className="item-meta-note">{item.note}</span> : null}
+                    {facts.map((fact, index) => (
+                        <span key={index}>{fact}</span>
+                    ))}
+                </p>
+                <div className="item-actions">
+                    <div className="desktop-only item-actions-row">
+                        {bundle ? (
+                            hasCopy ? (
+                                <a className="btn sm" href={bundle} download title="Git bundle of every snapshot">
+                                    <IconDownload size={14} />
+                                    Bundle
+                                </a>
+                            ) : (
+                                <button type="button" className="btn sm" disabled title="No copy yet">
+                                    <IconDownload size={14} />
+                                    Bundle
+                                </button>
+                            )
                         ) : null}
                         <a className="btn sm" href={upstreamUrl(item.kind, item.name)} target="_blank" rel="noreferrer noopener">
-                            <IconExternal size={13} />
+                            <IconExternal size={14} />
                             {KIND_LABEL[item.kind]}
                         </a>
                     </div>
-                </div>
-                <div className="item-sub">
-                    {item.note ? <span className="muted">{item.note}</span> : null}
-                    <span title={item.last_success_at ? formatDateTime(item.last_success_at) : undefined}>
-                        Last copy {formatAgo(item.last_success_at, now)}
-                    </span>
-                    <span title={item.last_checked_at ? formatDateTime(item.last_checked_at) : undefined}>
-                        Last check {formatAgo(item.last_checked_at, now)}
-                    </span>
-                </div>
-            </div>
-            <StatusNotice item={item} />
-            <StatGroup label="Copies">
-                <StatTile label={github ? "Snapshots" : "Revisions"} value={formatCount(item.versions)} />
-                <StatTile label={github ? "Release files" : "Model files"} value={formatCount(item.files)} />
-                <StatTile label="Stored" value={formatBytes(item.stored_bytes)} />
-                {item.kind === "github" ? (
-                    <StatTile label="Releases" value={item.releases_kept ? "Kept" : "Not kept"} sub={`${item.releases.length} seen`} />
-                ) : (
-                    <StatTile
-                        label="Newest revision"
-                        value={<span className="mono" style={{ fontSize: "var(--fs-stat)" }}>{item.revisions[0]?.revision.slice(0, 7) ?? "—"}</span>}
-                        sub={item.revisions[0] ? formatAgo(item.revisions[0].first_seen_at, now) : undefined}
+                    <Menu
+                        className="phone-only"
+                        label="Item actions"
+                        items={[
+                            ...(bundle
+                                ? [
+                                      {
+                                          label: "Download bundle",
+                                          icon: <IconDownload size={14} />,
+                                          href: bundle,
+                                          download: true,
+                                          disabled: !hasCopy,
+                                          title: hasCopy ? undefined : "No copy yet",
+                                      },
+                                  ]
+                                : []),
+                            {
+                                label: `Open on ${KIND_LABEL[item.kind]}`,
+                                icon: <IconExternal size={14} />,
+                                href: upstreamUrl(item.kind, item.name),
+                                external: true,
+                            },
+                        ]}
                     />
-                )}
-            </StatGroup>
+                </div>
+            </header>
+            <StatusBanner item={item} />
         </>
     );
 }
 
-function StatusNotice({ item }: { item: ItemDetail }) {
-    const now = useNow();
+function StatusBanner({ item }: { item: ItemDetail }) {
     const since = item.availability_changed_at;
     if (item.availability === "taken_down" || item.availability === "gone") {
         const takenDown = item.availability === "taken_down";
         return (
-            <div className="notice" role="status">
-                {takenDown ? <IconBan size={15} /> : <IconXCircle size={15} />}
+            <div className={takenDown ? "banner danger" : "banner gone"} role="status">
+                <StatusIcon tone={takenDown ? "danger" : "gone"} size={16} />
                 <div>
                     <strong>{takenDown ? "Taken down" : "Gone"}</strong>
-                    {since ? <span title={formatDateTime(since)}> {formatAgo(since, now)}</span> : null}.{" "}
-                    {item.availability_detail ? <LinkedText text={item.availability_detail} /> : null}
+                    {since ? (
+                        <>
+                            {" "}
+                            <When at={since} />
+                        </>
+                    ) : null}
+                    {item.availability_detail ? (
+                        <>
+                            {" · "}
+                            <LinkedText text={item.availability_detail} />
+                        </>
+                    ) : null}
                 </div>
             </div>
         );
     }
     if (item.consecutive_failures > 0) {
         return (
-            <div className="notice warning" role="status">
-                <IconAlertTriangle size={15} />
+            <div className="banner warning" role="status">
+                <StatusIcon tone="warning" size={16} />
                 <div>
-                    <strong>
-                        {item.consecutive_failures} {item.consecutive_failures === 1 ? "failure" : "failures in a row"}
-                    </strong>
-                    {item.last_error ? <div className="error-text">{item.last_error}</div> : null}
+                    <strong>{item.consecutive_failures === 1 ? "The last check failed" : `${item.consecutive_failures} checks failed in a row`}</strong>
+                    {item.last_checked_at ? (
+                        <>
+                            {" · last "}
+                            <When at={item.last_checked_at} />
+                        </>
+                    ) : null}
+                    {item.last_error ? <div className="banner-detail mono">{item.last_error}</div> : null}
                 </div>
             </div>
         );
     }
     return null;
+}
+
+function ItemSkeleton() {
+    return (
+        <div aria-busy="true">
+            <div className="item-header">
+                <div className="item-title">
+                    <Skeleton width={18} height={18} />
+                    <Skeleton width={220} height={20} />
+                </div>
+                <p className="item-meta">
+                    <Skeleton width={360} height={12} />
+                </p>
+            </div>
+            <div className="tabs">
+                <div className="tabs-inner">
+                    {[44, 64, 76, 64, 66].map((width, index) => (
+                        <span className="tab" key={index}>
+                            <Skeleton width={width} height={12} />
+                        </span>
+                    ))}
+                </div>
+            </div>
+            <div className="tab-body">
+                <div className="list">
+                    <SkeletonList rows={8} />
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function NotWatched({ kind, name }: { kind: Kind; name: string }) {
+    return (
+        <div className="not-found">
+            <KindIcon kind={kind} size={20} />
+            <h1>Not watched</h1>
+            <p className="mono muted">{name}</p>
+            <div className="not-found-actions">
+                <Link className="btn primary" href={`/watchlist?add=${encodeURIComponent(`${kind}:${name}`)}`}>
+                    Add to watchlist
+                </Link>
+                <Link className="btn" href="/">
+                    Back to overview
+                </Link>
+            </div>
+        </div>
+    );
 }

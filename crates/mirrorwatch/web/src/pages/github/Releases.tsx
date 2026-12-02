@@ -1,85 +1,80 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { blobUrl } from "../../api/client";
-import { IconDownload } from "../../components/icons";
-import { Section, Tag } from "../../components/ui";
-import { formatBytes, formatDate, formatDateTime, formatSaving } from "../../lib/format";
+import type { Release } from "../../api/types";
+import { DownloadRow } from "../../components/DownloadRow";
+import { Badge, Empty } from "../../components/ui";
+import { formatDay, formatFull } from "../../lib/format";
+import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
 export function ReleasesTab({ item }: { item: GithubDetail }) {
-    if (item.releases.length === 0) {
-        return <p className="card empty">{item.releases_kept ? "No releases" : "Releases not kept"}</p>;
-    }
+    if (item.releases.length === 0) return <Empty>{item.releases_kept ? "No releases" : "Releases aren't kept for this repository"}</Empty>;
     return (
-        <>
-            {item.releases.map((release) => (
-                <Section key={release.id} title={release.name || release.tag_name} card>
-                    <div className="release-head">
-                        <span className="mono">{release.tag_name}</span>
-                        {release.prerelease ? <Tag tone="warning">pre-release</Tag> : null}
-                        {release.draft ? <Tag tone="info">draft</Tag> : null}
-                        {release.published_at ? (
-                            <span className="when" title={formatDateTime(release.published_at)}>
-                                {formatDate(release.published_at)}
-                            </span>
-                        ) : null}
-                    </div>
-                    {release.body ? <div className="release-body">{release.body}</div> : null}
-                    <div className="release-assets table-scroll">
-                        {release.assets.length === 0 ? (
-                            <p className="empty">No assets</p>
-                        ) : (
-                            <table className="table files">
-                                <colgroup>
-                                    <col />
-                                    <col className="col-size" />
-                                    <col className="col-size" />
-                                    <col className="col-zstd" />
-                                    <col className="col-actions" />
-                                </colgroup>
-                                <thead>
-                                    <tr>
-                                        <th scope="col">Asset</th>
-                                        <th scope="col" className="numeric">
-                                            Size
-                                        </th>
-                                        <th scope="col" className="numeric hide-narrow">
-                                            Stored
-                                        </th>
-                                        <th scope="col" className="hide-narrow">
-                                            zstd
-                                        </th>
-                                        <th scope="col">
-                                            <span className="visually-hidden">Download</span>
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {release.assets.map((asset) => {
-                                        const saving = formatSaving(asset.size, asset.stored_size, asset.compressed);
-                                        return (
-                                            <tr key={asset.id}>
-                                                <td className="wrap" title={`sha256 ${asset.sha256}`}>
-                                                    {asset.name}
-                                                </td>
-                                                <td className="numeric">{formatBytes(asset.size)}</td>
-                                                <td className="numeric hide-narrow muted">{formatBytes(asset.stored_size)}</td>
-                                                <td className="hide-narrow">
-                                                    {saving ? <span className="tone-ok">{saving}</span> : <span className="faint">as is</span>}
-                                                </td>
-                                                <td className="numeric">
-                                                    <a className="download" href={blobUrl(asset.sha256, asset.name)} download={asset.name}>
-                                                        <IconDownload size={13} />
-                                                        <span className="visually-hidden">Download {asset.name}</span>
-                                                    </a>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        )}
-                    </div>
-                </Section>
+        <div className="releases">
+            {item.releases.map((release, index) => (
+                <ReleaseCard key={release.id} release={release} latest={index === 0 && !release.prerelease && !release.draft} />
             ))}
-        </>
+        </div>
+    );
+}
+
+/** The release's name, unless it only repeats the tag, such as "nesbox v0.17.0" for v0.17.0. */
+function extraName(release: Release) {
+    const name = release.name?.trim();
+    if (!name || name === release.tag_name || name.endsWith(` ${release.tag_name}`)) return null;
+    return name;
+}
+
+function ReleaseCard({ release, latest }: { release: Release; latest: boolean }) {
+    const now = useNow();
+    const name = extraName(release);
+    return (
+        <article className="card release">
+            <header className="release-head">
+                <h3 className="release-tag mono">{release.tag_name}</h3>
+                {name ? <span className="release-name">{name}</span> : null}
+                {latest ? <Badge tone="ok">latest</Badge> : null}
+                {release.prerelease ? <Badge tone="warning">pre-release</Badge> : null}
+                {release.draft ? <Badge>draft</Badge> : null}
+                {release.published_at ? (
+                    <time className="release-date" dateTime={release.published_at} title={formatFull(release.published_at)}>
+                        {formatDay(release.published_at, now)}
+                    </time>
+                ) : null}
+            </header>
+            {release.body?.trim() ? <Notes text={release.body.trim()} /> : null}
+            {release.assets.length === 0 ? (
+                <p className="empty">No files</p>
+            ) : (
+                <div className="download-list">
+                    {release.assets.map((asset) => (
+                        <DownloadRow key={asset.id} name={asset.name} file={asset} href={blobUrl(asset.sha256, asset.name)} />
+                    ))}
+                </div>
+            )}
+        </article>
+    );
+}
+
+/** Release notes as plain text, cut to four lines until opened. */
+function Notes({ text }: { text: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [open, setOpen] = useState(false);
+    const [overflows, setOverflows] = useState(false);
+    useLayoutEffect(() => {
+        const node = ref.current;
+        if (node) setOverflows(node.scrollHeight > node.clientHeight + 1);
+    }, [text]);
+    return (
+        <div className="release-notes-wrap">
+            <div ref={ref} className={open ? "release-notes open" : "release-notes"}>
+                {text}
+            </div>
+            {overflows || open ? (
+                <button type="button" className="link-button" onClick={() => setOpen(!open)} aria-expanded={open}>
+                    {open ? "Show less" : "Show more"}
+                </button>
+            ) : null}
+        </div>
     );
 }

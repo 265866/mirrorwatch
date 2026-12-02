@@ -16,21 +16,14 @@ export function formatCount(value: number) {
     return value.toLocaleString("en-US");
 }
 
-export function formatAgo(iso: string | null, now: number) {
-    if (!iso) return "never";
-    const seconds = Math.round((now - Date.parse(iso)) / 1000);
-    const future = seconds < 0;
-    const abs = Math.abs(seconds);
-    let text: string;
-    if (abs < 45) text = `${abs} s`;
-    else if (abs < 60 * 60) text = `${Math.round(abs / 60)} min`;
-    else if (abs < 60 * 60 * 36) text = `${Math.round(abs / 3600)} h`;
-    else if (abs < 60 * 60 * 24 * 60) text = `${Math.round(abs / 86400)} d`;
-    else return formatDate(iso);
-    return future ? `in ${text}` : `${text} ago`;
+export function plural(count: number, one: string, many = `${one}s`) {
+    return `${formatCount(count)} ${count === 1 ? one : many}`;
 }
 
-const dateTime = new Intl.DateTimeFormat("en-US", {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const monthDayTime = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const monthDayYearTime = new Intl.DateTimeFormat("en-US", {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -38,14 +31,59 @@ const dateTime = new Intl.DateTimeFormat("en-US", {
     minute: "2-digit",
     hourCycle: "h23",
 });
-const dateOnly = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
+const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const monthDayYear = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
+const timeSeconds = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const full = new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+});
 
-export function formatDateTime(iso: string) {
-    return dateTime.format(new Date(iso));
+function sameYear(date: Date, now: number) {
+    return date.getFullYear() === new Date(now).getFullYear();
 }
 
-export function formatDate(iso: string) {
-    return dateOnly.format(new Date(iso));
+function relative(ms: number) {
+    const seconds = Math.round(Math.abs(ms) / 1000);
+    if (seconds < 60) return `${seconds} s`;
+    if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+    return `${Math.round(seconds / 3600)} h`;
+}
+
+/**
+ * The one time format: "5 h ago" or "in 40 min" within a day, otherwise "Dec 1, 17:42", with
+ * the year only when it isn't this one. `formatFull` gives the tooltip.
+ */
+export function formatWhen(iso: string, now: number) {
+    const date = new Date(iso);
+    const delta = now - date.getTime();
+    if (Math.abs(delta) < DAY_MS) return delta >= 0 ? `${relative(delta)} ago` : `in ${relative(delta)}`;
+    return (sameYear(date, now) ? monthDayTime : monthDayYearTime).format(date);
+}
+
+/** A date without a time, such as a release's: "Dec 1", or "Dec 1, 2025" in another year. */
+export function formatDay(iso: string, now: number) {
+    const date = new Date(iso);
+    return (sameYear(date, now) ? monthDay : monthDayYear).format(date);
+}
+
+/** The full local timestamp, for a `title`. */
+export function formatFull(iso: string) {
+    return full.format(new Date(iso));
+}
+
+/** `formatWhen` with seconds, for telling apart snapshots taken in the same minute. */
+export function formatWhenPrecise(iso: string, now: number) {
+    const date = new Date(iso);
+    if (Math.abs(now - date.getTime()) < DAY_MS) return timeSeconds.format(date);
+    return `${(sameYear(date, now) ? monthDay : monthDayYear).format(date)}, ${timeSeconds.format(date)}`;
 }
 
 export function formatDuration(fromIso: string, toIso: string) {
@@ -71,8 +109,23 @@ export function refKind(ref: string): "branch" | "tag" | "other" {
     return "other";
 }
 
-/** How much compression saved, such as `-38%`, or null when the file is stored as is. */
+const naturalCompare = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
+
+/** The default branch, other branches by name, then tags newest version first (v0.18 > v0.10 > v0.9). */
+export function compareRefs(a: string, b: string, defaultBranch: string | null) {
+    const rank = (ref: string) => (ref === defaultBranch ? 0 : refKind(ref) === "branch" ? 1 : refKind(ref) === "tag" ? 2 : 3);
+    const byRank = rank(a) - rank(b);
+    if (byRank !== 0) return byRank;
+    if (refKind(a) === "tag") return naturalCompare(refName(b), refName(a));
+    return naturalCompare(refName(a), refName(b));
+}
+
+/** How much compression saved, such as `−38%`, or null when the file is stored as is. */
 export function formatSaving(size: number, storedSize: number, compressed: boolean) {
     if (!compressed || size === 0) return null;
     return `−${Math.round((1 - storedSize / size) * 100)}%`;
+}
+
+export function baseName(path: string) {
+    return path.split("/").pop() ?? path;
 }

@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { get } from "../api/client";
+import { ApiError, get } from "../api/client";
 
 export interface Read<T> {
     data: T | null;
     error: string | null;
+    /** The HTTP status of the failed read, such as 404, or 0 when the service couldn't be reached. */
+    errorStatus: number | null;
     loading: boolean;
     updatedAt: number | null;
     reload: () => void;
+}
+
+interface State<T> {
+    path: string | null;
+    data: T | null;
+    error: string | null;
+    errorStatus: number | null;
+    updatedAt: number | null;
+}
+
+/** Retrying can only help a failure that isn't the service saying no, such as a 404. */
+export function retryable(status: number | null) {
+    return status === null || status === 0 || status >= 500;
 }
 
 /**
@@ -14,19 +29,14 @@ export interface Read<T> {
  * With `pollMs`, it reads again on that interval while the tab is visible.
  */
 export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
-    const [state, setState] = useState<{ path: string | null; data: T | null; error: string | null; updatedAt: number | null }>({
-        path,
-        data: null,
-        error: null,
-        updatedAt: null,
-    });
+    const [state, setState] = useState<State<T>>({ path, data: null, error: null, errorStatus: null, updatedAt: null });
     const [loading, setLoading] = useState(path !== null);
     const [tick, setTick] = useState(0);
     const reload = useCallback(() => setTick((value) => value + 1), []);
 
     useEffect(() => {
         if (path === null) {
-            setState({ path, data: null, error: null, updatedAt: null });
+            setState({ path, data: null, error: null, errorStatus: null, updatedAt: null });
             setLoading(false);
             return;
         }
@@ -34,16 +44,17 @@ export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
         setLoading(true);
         get<T>(path, controller.signal).then(
             (data) => {
-                setState({ path, data, error: null, updatedAt: Date.now() });
+                setState({ path, data, error: null, errorStatus: null, updatedAt: Date.now() });
                 setLoading(false);
             },
             (error: unknown) => {
                 if (controller.signal.aborted) return;
                 const message = error instanceof Error ? error.message : String(error);
+                const errorStatus = error instanceof ApiError ? error.status : null;
                 setState((previous) =>
                     previous.path === path
-                        ? { ...previous, error: message }
-                        : { path, data: null, error: message, updatedAt: null },
+                        ? { ...previous, error: message, errorStatus }
+                        : { path, data: null, error: message, errorStatus, updatedAt: null },
                 );
                 setLoading(false);
             },
@@ -63,6 +74,7 @@ export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
     return {
         data: current ? state.data : null,
         error: current ? state.error : null,
+        errorStatus: current ? state.errorStatus : null,
         loading: loading || !current,
         updatedAt: current ? state.updatedAt : null,
         reload,
@@ -74,6 +86,7 @@ export function useAction() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const mounted = useRef(true);
+    const running = useRef(false);
     useEffect(() => {
         mounted.current = true;
         return () => {
@@ -81,6 +94,9 @@ export function useAction() {
         };
     }, []);
     const run = useCallback(async (action: () => Promise<unknown>) => {
+        // A second click before the first answer must not send the request twice.
+        if (running.current) return false;
+        running.current = true;
         setBusy(true);
         setError(null);
         try {
@@ -90,10 +106,12 @@ export function useAction() {
             if (mounted.current) setError(caught instanceof Error ? caught.message : String(caught));
             return false;
         } finally {
+            running.current = false;
             if (mounted.current) setBusy(false);
         }
     }, []);
-    return { busy, error, run, clearError: () => setError(null) };
+    const clearError = useCallback(() => setError(null), []);
+    return { busy, error, run, clearError };
 }
 
 const clockListeners = new Set<() => void>();
