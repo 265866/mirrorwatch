@@ -25,7 +25,7 @@ export function dismissToast(id: number) {
 /** Confirms an action in a small note at the bottom of the window, gone after 4 s. */
 export function toast(message: string, options: { tone?: Tone; action?: Toast["action"] } = {}) {
     const id = nextId++;
-    toasts = [...toasts.slice(-2), { id, message, tone: options.tone ?? null, action: options.action }];
+    toasts = [...toasts.slice(-1), { id, message, tone: options.tone ?? null, action: options.action }];
     emit();
     window.setTimeout(() => dismissToast(id), LIFETIME_MS);
 }

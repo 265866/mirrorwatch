@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { repoApi } from "../../api/client";
 import type { BlobView, Log, TreeEntry } from "../../api/types";
 import { FileView, type LineRange } from "../../components/LazyDiff";
+import { FileRow } from "../../components/DownloadRow";
 import { IconDownload, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
 import { CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
 import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
@@ -215,32 +216,22 @@ function Tree({
     if (!tree.data) return <SkeletonList rows={8} />;
     const entries = [...tree.data].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name));
     return (
-        <div className="tree" role="list">
+        <div className="file-list">
             {path ? (
-                <Link className="tree-row" role="listitem" href={hrefWith({ path: parent(path) || null, file: null })} title="Parent folder">
-                    <IconFolder size={15} className="icon folder" />
-                    <span className="tree-name">..</span>
-                </Link>
+                <FileRow icon={<IconFolder size={15} className="icon folder" />} name=".." href={hrefWith({ path: parent(path) || null, file: null })} title="Parent folder" />
             ) : null}
             {entries.length === 0 ? <p className="empty">Empty folder</p> : null}
             {entries.map((entry) =>
                 entry.type === "commit" ? (
-                    <div className="tree-row static" role="listitem" key={entry.path}>
-                        <IconSubmodule size={15} />
-                        <span className="tree-name muted">{entry.name}</span>
-                        <span className="tree-size">submodule</span>
-                    </div>
+                    <FileRow key={entry.path} icon={<IconSubmodule size={15} />} name={entry.name} size="submodule" />
                 ) : (
-                    <Link
-                        className="tree-row"
-                        role="listitem"
+                    <FileRow
                         key={entry.path}
+                        icon={entry.type === "tree" ? <IconFolder size={15} className="icon folder" /> : <IconFile size={15} />}
+                        name={entry.name}
                         href={entry.type === "tree" ? hrefWith({ path: entry.path, file: null }) : hrefWith({ path: null, file: entry.path })}
-                    >
-                        {entry.type === "tree" ? <IconFolder size={15} className="icon folder" /> : <IconFile size={15} />}
-                        <span className="tree-name">{entry.name}</span>
-                        <span className="tree-size">{entry.size !== null ? formatBytes(entry.size) : ""}</span>
-                    </Link>
+                        size={entry.size !== null ? formatBytes(entry.size) : ""}
+                    />
                 ),
             )}
         </div>

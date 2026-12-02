@@ -1,12 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Kind } from "./api/types";
+import { preloadDiff } from "./components/LazyDiff";
 import { Shell } from "./components/Shell";
 import { useLocation } from "./lib/router";
 import { AlertsPage } from "./pages/Alerts";
 import { ItemPage } from "./pages/Item";
 import { NotFoundPage } from "./pages/NotFound";
 import { OverviewPage } from "./pages/Overview";
+import { SettingsPage } from "./pages/Settings";
 import { WatchlistPage } from "./pages/Watchlist";
 
 function isKind(value: string | undefined): value is Kind {
@@ -27,6 +29,7 @@ function Routes() {
     if (pathname === "/") return <OverviewPage />;
     if (pathname === "/alerts") return <AlertsPage />;
     if (pathname === "/watchlist") return <WatchlistPage />;
+    if (pathname === "/settings") return <SettingsPage />;
     const parts = decodePath(pathname);
     if (parts === null) return <NotFoundPage />;
     const [section, kind, owner, name, ...rest] = parts;
@@ -46,3 +49,4 @@ createRoot(root).render(
         </Shell>
     </StrictMode>,
 );
+preloadDiff();

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
 import type { Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
@@ -10,7 +10,7 @@ import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { CommitRow } from "./Commits";
-import { RefPicker, useSnapshotTime } from "./selection";
+import { ChangeBadge, RefPicker, useSnapshotTime } from "./selection";
 import { Picker, type PickerOption } from "../../components/Picker";
 
 export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
@@ -66,7 +66,7 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                     </a>
                 </div>
             </div>
-            {read.data ? <PatchView patch={read.data.patch} truncated={read.data.truncated} links={links} /> : <SkeletonList rows={10} meta={false} />}
+            {read.data ? <PatchView key={oid} patch={read.data.patch} truncated={read.data.truncated} links={links} /> : <SkeletonList rows={10} meta={false} />}
         </>
     );
 }
@@ -114,7 +114,12 @@ export function CompareTab({ item }: { item: GithubDetail }) {
     const ref = params.get("ref");
     const [editing, setEditing] = useState(false);
     const read = useApi<CompareView>(from && to ? repoApi(item.name).compare(from, to) : null);
-    const showForm = editing || !(from && to);
+    const fallback = useMemo(() => defaultComparison(item), [item]);
+    // With nothing chosen, the tab opens on its best guess, such as the last force-push, at once.
+    useEffect(() => {
+        if (!from && !to && !editing && fallback) go(item, fallback.from, fallback.to, fallback.ref, true);
+    }, [from, to, editing, fallback, item]);
+    const showForm = editing || (!(from && to) && !fallback);
     return (
         <>
             {showForm ? (
@@ -142,7 +147,7 @@ export function CompareTab({ item }: { item: GithubDetail }) {
                 ) : read.data ? (
                     <>
                         <CommitLists item={item} view={read.data} refName={ref ? refName(ref) : null} forced={wasForced(item, ref, from, to)} />
-                        <PatchView patch={read.data.patch} truncated={read.data.truncated} links={diffLinks(item, from, to)} />
+                        <PatchView key={`${from}:${to}`} patch={read.data.patch} truncated={read.data.truncated} links={diffLinks(item, from, to)} />
                     </>
                 ) : (
                     <SkeletonList rows={10} meta={false} />
@@ -200,8 +205,15 @@ function CommitLists({ item, view, refName: name, forced }: { item: GithubDetail
     );
 }
 
-function go(item: GithubDetail, from: string, to: string, ref: string | null) {
-    navigate(withQuery(`${itemHref("github", item.name)}/compare`, { from, to, ref }));
+function go(item: GithubDetail, from: string, to: string, ref: string | null, replace = false) {
+    navigate(withQuery(`${itemHref("github", item.name)}/compare`, { from, to, ref }), { replace });
+}
+
+/** The newest force-push, else the newest change of the default branch, else of any ref. */
+function defaultComparison(item: GithubDetail): { ref: string; from: string; to: string } | null {
+    const changes = item.snapshots.flatMap((snapshot) => snapshot.changes).filter((change) => change.previous_oid && change.oid);
+    const pick = changes.find((change) => change.forced) ?? changes.find((change) => change.ref === item.default_branch) ?? changes[0];
+    return pick && pick.previous_oid && pick.oid ? { ref: pick.ref, from: pick.previous_oid, to: pick.oid } : null;
 }
 
 type Mode = "ref" | "commits";
@@ -290,13 +302,16 @@ function RefForm({
     const snapshotOf = (name: string) => item.snapshots.find((snapshot) => snapshot.name === name);
     const valueOptions: PickerOption<string>[] = [...values].reverse().map((value) => {
         const snapshot = snapshotOf(value.snapshot);
+        const change = snapshot?.changes.find((candidate) => candidate.ref === ref);
         return {
             value: value.oid,
+            text: `${value.oid} ${snapshot ? time(snapshot) : value.takenAt}`,
             label: (
                 <>
                     <span className="hash">{shortOid(value.oid)}</span> {snapshot ? time(snapshot) : value.takenAt}
                 </>
             ),
+            chips: change ? <ChangeBadge change={change} /> : undefined,
         };
     });
     return (

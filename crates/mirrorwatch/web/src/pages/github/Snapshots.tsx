@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
 import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
-import { Badge, CopyButton, Empty } from "../../components/ui";
+import { CopyButton, Empty } from "../../components/ui";
 import { compareRefs, formatFull, plural, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import type { GithubDetail } from "../Item";
-import { changeVerb, useSnapshotTime } from "./selection";
+import { ChangeBadge, changeVerb, useSnapshotTime } from "./selection";
 
 const PAGE = 30;
 
@@ -31,37 +31,41 @@ export function SnapshotsTab({ item }: { item: GithubDetail }) {
     );
 }
 
+/** A snapshot: when | what changed | its id, each row with a chevron. The initial copy starts closed. */
 function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; newest: boolean; initial: boolean }) {
     const [open, setOpen] = useState(!initial);
     const changes = [...snapshot.changes].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
-    const forced = changes.some((change) => change.forced);
     const branches = changes.filter((change) => refKind(change.ref) === "branch").length;
     const tags = changes.filter((change) => refKind(change.ref) === "tag").length;
+    const summary = initial ? `Initial copy · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}` : plural(changes.length, "change");
     return (
-        <li className={forced ? "snapshot forced" : "snapshot"}>
-            <div className="snapshot-when">
-                <span className="snapshot-dot" aria-hidden="true" />
-                <time dateTime={snapshot.taken_at} title={`${formatFull(snapshot.taken_at)} · ${snapshot.name}`}>
+        <li className="snapshot">
+            <button type="button" className="snapshot-when" aria-expanded={open} onClick={() => setOpen(!open)}>
+                <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
+                <time dateTime={snapshot.taken_at} title={formatFull(snapshot.taken_at)}>
                     {time}
                 </time>
-                {newest ? <Badge>newest</Badge> : null}
-                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} />
-            </div>
+                {newest ? <span className="badge">newest</span> : null}
+            </button>
             <div className="snapshot-body">
-                {initial ? (
-                    <button type="button" className="snapshot-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-                        <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                        Initial copy · {plural(branches, "branch", "branches")} · {plural(tags, "tag")}
-                    </button>
-                ) : null}
                 {open ? (
                     <ul className="changes">
                         {changes.map((change) => (
                             <ChangeRow key={change.ref} item={item} change={change} snapshot={snapshot.name} quiet={initial} />
                         ))}
                     </ul>
-                ) : null}
+                ) : (
+                    <button type="button" className="snapshot-summary" onClick={() => setOpen(true)}>
+                        {summary}
+                    </button>
+                )}
             </div>
+            <span className="snapshot-id">
+                <span className="hash hide-phone" title={`Snapshot ${snapshot.name}`}>
+                    {snapshot.name}
+                </span>
+                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} />
+            </span>
         </li>
     );
 }
@@ -100,14 +104,12 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                     </>
                 )}
             </span>
-            <span className="change-tail">
-                {quiet ? null : <Badge tone={verb === "force-pushed" ? "warning" : verb === "deleted" ? "gone" : undefined}>{verb}</Badge>}
-                {change.previous_oid && change.oid ? (
-                    <Link className="btn sm" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
-                        Compare
-                    </Link>
-                ) : null}
-            </span>
+            {quiet ? null : <ChangeBadge change={change} />}
+            {change.previous_oid && change.oid ? (
+                <Link className="change-action" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
+                    Compare →
+                </Link>
+            ) : null}
         </li>
     );
 }

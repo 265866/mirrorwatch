@@ -1,41 +1,47 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { unseenCount, useAlerts } from "../lib/alertsStore";
 import { formatWhen } from "../lib/format";
 import { useOverview } from "../lib/overviewStore";
-import { Link, useLocation } from "../lib/router";
+import { Link, navigate, useLocation } from "../lib/router";
 import { itemStatus } from "../lib/status";
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from "../lib/theme";
 import { dismissToast, useToasts } from "../lib/toast";
 import { useNow } from "../lib/useApi";
-import { IconBell, IconList, IconMark, IconMonitor, IconMoon, IconOverview, IconRefresh, IconSun, IconX } from "./icons";
-import { Segmented, StatusIcon } from "./ui";
+import { IconBell, IconList, IconMark, IconMonitor, IconMoon, IconOverview, IconRefresh, IconSettings, IconSun, IconX } from "./icons";
+import { isShortcut, Segmented, StatusIcon } from "./ui";
 
 const NAV = [
     { href: "/", label: "Overview", icon: IconOverview, match: (path: string) => path === "/" || path.startsWith("/items/") },
     { href: "/alerts", label: "Alerts", icon: IconBell, match: (path: string) => path === "/alerts" },
     { href: "/watchlist", label: "Watchlist", icon: IconList, match: (path: string) => path === "/watchlist" },
+    { href: "/settings", label: "Settings", icon: IconSettings, match: (path: string) => path === "/settings" },
 ];
-
-function useAttentionCount() {
-    const overview = useOverview();
-    return overview.data?.items.filter((item) => itemStatus(item).attention).length ?? 0;
-}
 
 function NavLinks({ className }: { className: string }) {
     const { pathname } = useLocation();
-    const attention = useAttentionCount();
+    const overview = useOverview();
+    const alerts = useAlerts();
+    const attention = overview.data?.items.filter((item) => itemStatus(item).attention).length ?? 0;
+    const unseen = unseenCount(alerts.data, alerts.seen);
     return (
         <>
             {NAV.map((item) => {
                 const active = item.match(pathname);
+                const badge =
+                    item.href === "/" && attention > 0 ? (
+                        <span className="nav-badge" aria-label={`${attention} need attention`}>
+                            {attention}
+                        </span>
+                    ) : item.href === "/alerts" && unseen > 0 && !active ? (
+                        <span className="nav-badge neutral" aria-label={`${unseen} new since your last visit`}>
+                            {unseen}
+                        </span>
+                    ) : null;
                 return (
                     <Link key={item.href} href={item.href} className={className} aria-current={active ? "page" : undefined}>
                         <item.icon size={16} />
                         <span className="nav-label">{item.label}</span>
-                        {item.href === "/" && attention > 0 ? (
-                            <span className="nav-badge" aria-label={`${attention} need attention`}>
-                                {attention}
-                            </span>
-                        ) : null}
+                        {badge}
                     </Link>
                 );
             })}
@@ -51,7 +57,7 @@ const THEME_OPTIONS: { value: ThemeChoice; label: ReactNode; title: string }[] =
 
 export function ThemeSwitch() {
     const choice = useThemeChoice();
-    return <Segmented label="Theme" size="sm" value={choice} options={THEME_OPTIONS} onChange={setThemeChoice} />;
+    return <Segmented label="Theme" value={choice} options={THEME_OPTIONS} onChange={setThemeChoice} />;
 }
 
 function Version() {
@@ -99,7 +105,7 @@ function useFocusOnNavigate() {
         let tries = 0;
         const timer = window.setInterval(() => {
             tries += 1;
-            const heading = document.querySelector<HTMLElement>(".page-head h1, #main h1");
+            const heading = document.querySelector<HTMLElement>(".page-head h1, #main h1, .item-header h1");
             if (heading || tries > 20) {
                 window.clearInterval(timer);
                 (heading ?? document.querySelector<HTMLElement>("#main"))?.focus({ preventScroll: true });
@@ -109,8 +115,97 @@ function useFocusOnNavigate() {
     }, [pathname]);
 }
 
+const SHORTCUTS: [string, string][] = [
+    ["?", "Show these shortcuts"],
+    ["/", "Filter: items, branches and tags"],
+    ["j / k", "Next / previous row"],
+    ["Enter", "Open the focused row"],
+    ["[ / ]", "Previous / next tab"],
+    ["y", "Pin the code view to its commit"],
+    ["g o / g a / g w / g s", "Overview, Alerts, Watchlist, Settings"],
+];
+
+/** Page-wide keys: `?` for the sheet, `/` for the page's filter, `j`/`k` through rows, `g` then a letter to go. */
+function useShortcuts(openSheet: () => void) {
+    useEffect(() => {
+        let pendingG = 0;
+        const onKey = (event: KeyboardEvent) => {
+            if (!isShortcut(event) || document.querySelector("dialog[open]")) return;
+            if (event.key === "?") {
+                event.preventDefault();
+                openSheet();
+            } else if (event.key === "/") {
+                const filter = document.querySelector<HTMLElement>("[data-filter]");
+                if (filter) {
+                    event.preventDefault();
+                    filter.click();
+                    filter.focus();
+                }
+            } else if (event.key === "j" || event.key === "k") {
+                const rows = [...document.querySelectorAll<HTMLElement>("[data-row]")];
+                if (rows.length === 0) return;
+                event.preventDefault();
+                const current = rows.findIndex((row) => row === document.activeElement || row.contains(document.activeElement));
+                const next = current === -1 ? 0 : Math.max(0, Math.min(rows.length - 1, current + (event.key === "j" ? 1 : -1)));
+                rows[next]?.focus();
+                rows[next]?.scrollIntoView({ block: "nearest" });
+            } else if (event.key === "g") {
+                pendingG = Date.now();
+            } else if (Date.now() - pendingG < 1200) {
+                const target = { o: "/", a: "/alerts", w: "/watchlist", s: "/settings" }[event.key];
+                pendingG = 0;
+                if (target) navigate(target);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [openSheet]);
+}
+
+function ShortcutSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const dialog = ref.current;
+        if (!dialog) return;
+        if (open && !dialog.open) dialog.showModal();
+        if (!open && dialog.open) dialog.close();
+    }, [open]);
+    return (
+        <dialog
+            ref={ref}
+            className="dialog shortcuts"
+            aria-labelledby="shortcuts-title"
+            onClose={onClose}
+            onClick={(event) => {
+                if (event.target === ref.current) onClose();
+            }}
+        >
+            <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+            <dl className="shortcut-list">
+                {SHORTCUTS.map(([keys, label]) => (
+                    <div key={keys}>
+                        <dt>
+                            {keys.split(" ").map((key, index) => (key === "/" && keys !== "/" ? <span key={index}> / </span> : <kbd key={index}>{key}</kbd>))}
+                        </dt>
+                        <dd>{label}</dd>
+                    </div>
+                ))}
+            </dl>
+            <div className="dialog-actions">
+                <button type="button" className="btn" onClick={onClose} autoFocus>
+                    Close
+                </button>
+            </div>
+        </dialog>
+    );
+}
+
 export function Shell({ children }: { children: ReactNode }) {
+    const [sheet, setSheet] = useState(false);
+    const openSheet = useRef(() => setSheet(true)).current;
     useFocusOnNavigate();
+    useShortcuts(openSheet);
+    useAlerts();
     return (
         <div className="app">
             <a className="skip-link" href="#main">
@@ -128,6 +223,9 @@ export function Shell({ children }: { children: ReactNode }) {
                 </nav>
                 <div className="sidebar-foot">
                     <Version />
+                    <button type="button" className="link-button" onClick={openSheet} title="Keyboard shortcuts">
+                        <kbd>?</kbd>
+                    </button>
                     <ThemeSwitch />
                 </div>
             </aside>
@@ -136,6 +234,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 <NavLinks className="bottom-item" />
             </nav>
             <Toaster />
+            <ShortcutSheet open={sheet} onClose={() => setSheet(false)} />
         </div>
     );
 }
@@ -152,17 +251,21 @@ interface PageProps {
     updatedAt?: number | null;
     refreshing?: boolean;
     onRefresh?: () => void;
+    /** Buttons in the top bar, before Refresh, such as Run now on a phone. */
+    actions?: ReactNode;
     /** A headline block above the body. */
     head?: ReactNode;
+    /** Caps the page's width: "narrow" for forms, "medium" for a single list. */
+    width?: "narrow" | "medium";
     children: ReactNode;
 }
 
-export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, head, children }: PageProps) {
+export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, actions, head, width, children }: PageProps) {
     useEffect(() => {
         document.title = title === "Overview" ? "mirrorwatch" : `${title} · mirrorwatch`;
     }, [title]);
     return (
-        <div className="page">
+        <div className={width ? `page ${width}` : "page"}>
             <header className="strip">
                 <Link href="/" className="strip-mark phone-only" aria-label="Overview">
                     <IconMark size={14} />
@@ -182,6 +285,7 @@ export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, hea
                 </nav>
                 <div className="strip-end">
                     {updatedAt ? <UpdatedAgo at={updatedAt} /> : null}
+                    {actions}
                     {onRefresh ? (
                         <button
                             type="button"

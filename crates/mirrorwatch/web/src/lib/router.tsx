@@ -56,7 +56,15 @@ function restoreScroll(target: number) {
     attempt();
 }
 
+// A click on a `#fragment` link also fires popstate. Only a change of path or query is a new page;
+// a fragment alone is left to the browser's own scroll to that anchor.
+let lastPage = window.location.pathname + window.location.search;
+
 window.addEventListener("popstate", () => {
+    const page = window.location.pathname + window.location.search;
+    const fragmentOnly = page === lastPage;
+    lastPage = page;
+    if (fragmentOnly) return;
     notify();
     restoreScroll(positions.get(currentKey()) ?? 0);
 });
@@ -80,6 +88,7 @@ export function navigate(to: string, options: { replace?: boolean; scroll?: "top
     positions.set(currentKey(), window.scrollY);
     if (options.replace) window.history.replaceState({ key: currentKey() }, "", to);
     else window.history.pushState({ key: newKey() }, "", to);
+    lastPage = window.location.pathname + window.location.search;
     stopRestoring();
     if ((options.scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
     notify();

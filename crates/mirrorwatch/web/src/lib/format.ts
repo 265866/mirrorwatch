@@ -24,7 +24,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const monthDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const monthDayYear = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
-const clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const clock = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const full = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     year: "numeric",
@@ -55,7 +55,7 @@ export function formatWhen(iso: string, now: number) {
     return (date.getFullYear() === new Date(now).getFullYear() ? monthDay : monthDayYear).format(date);
 }
 
-/** `formatWhen` plus the time of day, only where two things would otherwise read the same. */
+/** `formatWhen` plus the time of day to the second, only where two things would otherwise read the same. */
 export function formatWhenWithClock(iso: string, now: number) {
     return `${formatWhen(iso, now)} · ${clock.format(new Date(iso))}`;
 }

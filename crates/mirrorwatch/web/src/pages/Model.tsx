@@ -90,8 +90,8 @@ function Revision({
                     <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
                     <span className="revision-id">
                         <span className="hash strong">{revision.revision.slice(0, 7)}</span>
-                        {current ? <Badge tone="ok">current</Badge> : null}
-                        {revision.completed_at ? null : <Badge tone="warning">incomplete</Badge>}
+                        {current ? <Badge>current</Badge> : null}
+                        {revision.completed_at ? null : <Badge>incomplete</Badge>}
                     </span>
                     <Meta className="revision-meta">
                         <span>{plural(revision.files.length, "file")}</span>
@@ -100,7 +100,7 @@ function Revision({
                     </Meta>
                 </button>
                 <span className="revision-when">
-                    <When at={revision.first_seen_at} prefix="seen " />
+                    <When at={revision.first_seen_at} prefix="first seen " />
                 </span>
                 <CopyButton value={revision.revision} label="Copy revision id" />
             </div>
@@ -129,7 +129,7 @@ function Revision({
                                                 onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
                                             >
                                                 <IconDiff size={14} />
-                                                <span className="hide-phone">Diff</span>
+                                                Diff
                                             </button>
                                         ) : null}
                                         {viewable(file) ? (
@@ -142,7 +142,7 @@ function Revision({
                                                 onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}
                                             >
                                                 <IconFile size={14} />
-                                                <span className="hide-phone">View</span>
+                                                View
                                             </button>
                                         ) : null}
                                     </>

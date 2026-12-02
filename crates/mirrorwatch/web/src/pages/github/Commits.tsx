@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { repoApi } from "../../api/client";
 import type { Commit, Log } from "../../api/types";
-import { IconX } from "../../components/icons";
+import { IconChevronLeft, IconChevronRight, IconX } from "../../components/icons";
 import { Empty, ErrorState, Meta, SkeletonList } from "../../components/ui";
 import { formatFull, formatWhen, shortOid } from "../../lib/format";
 import { hrefWithParams, Link, useLocation, withQuery } from "../../lib/router";
@@ -54,17 +54,19 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
                 )}
             </section>
             {page && (skip > 0 || page.more) ? (
-                <div className="pager">
-                    <PageLink enabled={skip > 0} href={hrefWithParams({ skip: Math.max(0, skip - PAGE) || null })}>
-                        Newer
-                    </PageLink>
+                <nav className="pager" aria-label="Pages">
                     <span className="num faint">
                         {skip + 1}–{skip + page.commits.length}
                     </span>
+                    <PageLink enabled={skip > 0} href={hrefWithParams({ skip: Math.max(0, skip - PAGE) || null })}>
+                        <IconChevronLeft size={14} />
+                        Newer
+                    </PageLink>
                     <PageLink enabled={page.more} href={hrefWithParams({ skip: skip + page.commits.length })}>
                         Older
+                        <IconChevronRight size={14} />
                     </PageLink>
-                </div>
+                </nav>
             ) : null}
         </>
     );
@@ -88,7 +90,7 @@ function PageLink({ enabled, href, children }: { enabled: boolean; href: string;
 export function CommitRow({ commit, href, badge }: { commit: Commit; href: string; badge?: ReactNode }) {
     const now = useNow();
     return (
-        <Link className="list-row commit-row" href={href}>
+        <Link className="list-row commit-row" href={href} data-row>
             <span className="commit-text">
                 <span className="commit-subject">
                     <span className="commit-subject-text">{commit.subject}</span>

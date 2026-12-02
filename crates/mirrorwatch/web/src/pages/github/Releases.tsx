@@ -33,8 +33,8 @@ function ReleaseCard({ release, latest }: { release: Release; latest: boolean })
             <header className="release-head">
                 <h3 className="release-tag mono">{release.tag_name}</h3>
                 {name ? <span className="release-name">{name}</span> : null}
-                {latest ? <Badge tone="ok">latest</Badge> : null}
-                {release.prerelease ? <Badge tone="warning">pre-release</Badge> : null}
+                {latest ? <Badge>latest</Badge> : null}
+                {release.prerelease ? <Badge>pre-release</Badge> : null}
                 {release.draft ? <Badge>draft</Badge> : null}
                 {release.published_at ? (
                     <time className="release-date" dateTime={release.published_at} title={formatFull(release.published_at)}>

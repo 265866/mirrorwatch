@@ -1,6 +1,7 @@
 import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
 import { Picker, type PickerOption } from "../../components/Picker";
+import { IconRotate } from "../../components/icons";
 import { Badge } from "../../components/ui";
 import { compareRefs, formatWhen, formatWhenWithClock, plural, refKind, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../../lib/router";
@@ -57,6 +58,17 @@ export function changeVerb(change: RefChange): "new" | "deleted" | "force-pushed
     return "moved";
 }
 
+/** What happened to a ref, as a neutral chip; a force-push gets an icon. */
+export function ChangeBadge({ change, withRef }: { change: RefChange; withRef?: boolean }) {
+    const verb = changeVerb(change);
+    return (
+        <Badge title={verb === "force-pushed" ? "Rewritten: the new commit doesn't contain the old one" : undefined}>
+            {verb === "force-pushed" ? <IconRotate size={11} /> : null}
+            {withRef ? `${refName(change.ref)} ${verb}` : verb}
+        </Badge>
+    );
+}
+
 /** A snapshot's changes as small chips: "master force-pushed", "ci-sync deleted", "+1". */
 export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapshot; initial: boolean; limit?: number }) {
     if (initial) {
@@ -69,14 +81,9 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     const shown = sorted.slice(0, limit);
     return (
         <>
-            {shown.map((change) => {
-                const verb = changeVerb(change);
-                return (
-                    <Badge key={change.ref} tone={verb === "force-pushed" ? "warning" : undefined}>
-                        {refName(change.ref)} {verb}
-                    </Badge>
-                );
-            })}
+            {shown.map((change) => (
+                <ChangeBadge key={change.ref} change={change} withRef />
+            ))}
             {sorted.length > shown.length ? <Badge>+{sorted.length - shown.length}</Badge> : null}
         </>
     );
@@ -110,6 +117,7 @@ export function SnapshotPicker({
     const options: PickerOption<string>[] = item.snapshots.map((snapshot, index) => ({
         value: snapshot.name,
         label: time(snapshot),
+        text: `${time(snapshot)} ${snapshot.changes.map((change) => refName(change.ref)).join(" ")}`,
         chips: (
             <>
                 {index === 0 ? <Badge>newest</Badge> : null}
@@ -124,7 +132,8 @@ export function SnapshotPicker({
             value={value}
             options={options}
             onChange={onChange}
-            buttonChips={newest ? <Badge>newest</Badge> : <Badge tone="warning">older snapshot</Badge>}
+            buttonChips={newest ? <Badge>newest</Badge> : <Badge>older snapshot</Badge>}
+            filterable={item.snapshots.length > 8}
         />
     );
 }
@@ -149,10 +158,11 @@ export function RefPicker({
         .map((ref) => ({
             value: ref,
             label: refName(ref),
+            text: refName(ref),
             group: refKind(ref) === "tag" ? "Tags" : "Branches",
             chips: ref === defaultBranch ? <Badge>default</Badge> : undefined,
         }));
-    return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} />;
+    return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} filterable={options.length > 8} filterTarget />;
 }
 
 /** The snapshot and branch-or-tag pickers. Switching keeps the open path; Code checks it exists. */

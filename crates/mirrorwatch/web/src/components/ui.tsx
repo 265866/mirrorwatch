@@ -151,6 +151,18 @@ export function LinkedText({ text }: { text: string }) {
     );
 }
 
+/** An on/off switch with its label, in place of a native checkbox the theme can't style. */
+export function Switch({ checked, onChange, label, form }: { checked: boolean; onChange: (checked: boolean) => void; label: string; form?: string }) {
+    return (
+        <button type="button" role="switch" aria-checked={checked} className="switch" form={form} onClick={() => onChange(!checked)}>
+            <span className="switch-track" aria-hidden="true">
+                <span className="switch-thumb" />
+            </span>
+            <span className="switch-label">{label}</span>
+        </button>
+    );
+}
+
 export function Spinner({ size = 14 }: { size?: number }) {
     return <span className="spinner" style={{ width: size, height: size }} aria-hidden="true" />;
 }
@@ -211,6 +223,8 @@ export interface TabSpec {
     label: string;
     count?: number;
     current: boolean;
+    /** Why the tab has nothing behind it, shown as its tooltip. It stays in place, dimmed. */
+    disabled?: string;
 }
 
 /** True for a plain key press outside a text field, for page shortcuts. */
@@ -226,8 +240,9 @@ export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
             if (!isShortcut(event) || (event.key !== "[" && event.key !== "]")) return;
-            const index = tabs.findIndex((tab) => tab.current);
-            const next = tabs[(index + (event.key === "]" ? 1 : -1) + tabs.length) % tabs.length];
+            const usable = tabs.filter((tab) => !tab.disabled || tab.current);
+            const index = usable.findIndex((tab) => tab.current);
+            const next = usable[(index + (event.key === "]" ? 1 : -1) + usable.length) % usable.length];
             if (next && !next.current) navigate(next.href, { scroll: "keep" });
         };
         window.addEventListener("keydown", onKey);
@@ -236,18 +251,19 @@ export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
     return (
         <nav className="tabs" aria-label={label}>
             <div className="tabs-inner">
-                {tabs.map((tab) => (
-                    <Link
-                        key={tab.href}
-                        href={tab.href}
-                        scroll="keep"
-                        className="tab"
-                        aria-current={tab.current ? "page" : undefined}
-                    >
-                        {tab.label}
-                        {tab.count !== undefined ? <span className="count">{tab.count}</span> : null}
-                    </Link>
-                ))}
+                {tabs.map((tab) =>
+                    tab.disabled && !tab.current ? (
+                        <span key={tab.href} className="tab disabled" aria-disabled="true" title={tab.disabled}>
+                            {tab.label}
+                            {tab.count !== undefined ? <span className="count">{tab.count}</span> : null}
+                        </span>
+                    ) : (
+                        <Link key={tab.href} href={tab.href} scroll="keep" className="tab" aria-current={tab.current ? "page" : undefined} title={tab.disabled}>
+                            {tab.label}
+                            {tab.count !== undefined ? <span className="count">{tab.count}</span> : null}
+                        </Link>
+                    ),
+                )}
             </div>
         </nav>
     );

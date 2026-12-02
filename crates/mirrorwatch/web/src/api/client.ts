@@ -100,5 +100,6 @@ export const api = {
         request<unknown>("PUT", `/api/watchlist/${kind}/${namePath(name)}`, change),
     removeEntry: (kind: Kind, name: string) => request<unknown>("DELETE", `/api/watchlist/${kind}/${namePath(name)}`),
     saveSettings: (settings: Settings) => request<unknown>("PUT", "/api/settings", settings),
+    checkItem: (kind: Kind, name: string) => request<unknown>("POST", `/api/items/${kind}/${namePath(name)}/check`, {}),
 };
 

@@ -124,21 +124,74 @@ export interface DiffLinks {
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
-/** A diff this small opens every file; a bigger one starts with its large or whole-file changes closed. */
-const SMALL_DIFF_LINES = 500;
-const SMALL_DIFF_FILES = 3;
-const BIG_FILE_LINES = 120;
+const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|flake\.lock|mix\.lock|pubspec\.lock|Podfile\.lock)$/;
+/** Up to this many files, every diff opens; past it, the noisy ones start closed. */
+const FEW_FILES = 3;
+const BIG_FILE_LINES = 150;
 
-/** Every file of a unified diff with a summary that jumps to each. */
+/** Starts closed in a diff of more than a few files: deletions, lockfiles, binaries and big changes. */
+function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }, fileCount: number) {
+    if (fileCount <= FEW_FILES) return false;
+    return file.type === "deleted" || LOCKFILE.test(file.name) || isBinary(file) || lines.added + lines.removed > BIG_FILE_LINES;
+}
+
+const FILE_ANCHOR = /^#diff-file-(\d+)$/;
+
+/** Every file of a unified diff with a list that jumps to each, Collapse all and Expand all. */
 export function PatchView({ patch, truncated, links }: { patch: string; truncated: boolean; links?: DiffLinks }) {
     const files = useMemo(() => parsePatchFiles(patch).flatMap((parsed) => parsed.files), [patch]);
     const counts = useMemo(() => files.map(countLines), [files]);
     const totals = counts.reduce((sum, lines) => ({ added: sum.added + lines.added, removed: sum.removed + lines.removed }), { added: 0, removed: 0 });
+    const [open, setOpen] = useState<Set<number>>(() => new Set(files.flatMap((file, index) => (startsClosed(file, counts[index] ?? { added: 0, removed: 0 }, files.length) ? [] : [index]))));
+
+    // A jump link, or a URL that arrives with `#diff-file-7`, opens that file and scrolls to it once it renders.
+    useEffect(() => {
+        const reveal = () => {
+            const match = FILE_ANCHOR.exec(window.location.hash);
+            if (!match) return;
+            const index = Number(match[1]);
+            setOpen((previous) => (previous.has(index) ? previous : new Set(previous).add(index)));
+            window.requestAnimationFrame(() => window.setTimeout(() => document.getElementById(fileId(index))?.scrollIntoView({ block: "start" }), 30));
+        };
+        reveal();
+        window.addEventListener("hashchange", reveal);
+        return () => window.removeEventListener("hashchange", reveal);
+    }, [files]);
+
     if (files.length === 0) return <p className="empty card">No changes</p>;
     const plain = patch.length > HIGHLIGHT_MAX;
-    const small = files.length <= SMALL_DIFF_FILES || totals.added + totals.removed <= SMALL_DIFF_LINES;
+    const toggle = (index: number) =>
+        setOpen((previous) => {
+            const next = new Set(previous);
+            if (next.has(index)) next.delete(index);
+            else next.add(index);
+            return next;
+        });
+    const fileList =
+        files.length > 1 && !plain ? (
+            <nav className="diff-files" aria-label="Files">
+                <ul>
+                    {files.map((file, index) => (
+                        <li key={fileId(index)}>
+                            <a href={`#${fileId(index)}`} className="diff-file-link">
+                                <span className="diff-dot" data-type={file.type} aria-hidden="true" />
+                                <span className="mono">{file.name}</span>
+                                {isBinary(file) ? (
+                                    <span className="faint">binary</span>
+                                ) : (
+                                    <>
+                                        <span className="added num">+{counts[index]?.added ?? 0}</span>
+                                        <span className="removed num">−{counts[index]?.removed ?? 0}</span>
+                                    </>
+                                )}
+                            </a>
+                        </li>
+                    ))}
+                </ul>
+            </nav>
+        ) : null;
     return (
-        <div className="diff">
+        <div className={fileList ? "diff with-files" : "diff"}>
             <div className="diff-summary">
                 <div className="diff-summary-head">
                     <span className="strong">{files.length === 1 ? "1 file" : `${formatCount(files.length)} files`}</span>
@@ -146,41 +199,38 @@ export function PatchView({ patch, truncated, links }: { patch: string; truncate
                     <span className="removed num">−{formatCount(totals.removed)}</span>
                     {truncated ? <span className="tone-warning">cut at 2 MiB</span> : null}
                     {plain ? <span className="faint">plain text: over 128 KiB</span> : null}
+                    {files.length > 1 && !plain ? (
+                        <span className="diff-summary-actions">
+                            <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set(files.map((_, index) => index)))} disabled={open.size === files.length}>
+                                Expand all
+                            </button>
+                            <button type="button" className="btn sm ghost" onClick={() => setOpen(new Set())} disabled={open.size === 0}>
+                                Collapse all
+                            </button>
+                        </span>
+                    ) : null}
                 </div>
-                {files.length > 1 && !plain ? (
-                    <ul className="diff-files">
-                        {files.map((file, index) => (
-                            <li key={fileId(index)}>
-                                <a href={`#${fileId(index)}`} className="diff-file-link">
-                                    <span className="diff-dot" data-type={file.type} aria-hidden="true" />
-                                    <span className="mono">{file.name}</span>
-                                    {isBinary(file) ? (
-                                        <span className="faint">binary</span>
-                                    ) : (
-                                        <>
-                                            <span className="added num">+{counts[index]?.added ?? 0}</span>
-                                            <span className="removed num">−{counts[index]?.removed ?? 0}</span>
-                                        </>
-                                    )}
-                                </a>
-                            </li>
-                        ))}
-                    </ul>
-                ) : null}
+                {fileList}
             </div>
-            {plain ? (
-                <div className="card">
-                    <PlainPatch patch={patch} />
-                </div>
-            ) : (
-                files.map((file, index) => {
-                    const lines = counts[index] ?? { added: 0, removed: 0 };
-                    const whole = file.type === "deleted" || file.type === "new";
-                    const size = lines.added + lines.removed;
-                    const startOpen = small || !(size > BIG_FILE_LINES || (whole && size > 20));
-                    return <DiffFile key={fileId(index)} id={fileId(index)} file={file} lines={lines} startOpen={startOpen} links={links} />;
-                })
-            )}
+            <div className="diff-body">
+                {plain ? (
+                    <div className="card">
+                        <PlainPatch patch={patch} />
+                    </div>
+                ) : (
+                    files.map((file, index) => (
+                        <DiffFile
+                            key={fileId(index)}
+                            id={fileId(index)}
+                            file={file}
+                            lines={counts[index] ?? { added: 0, removed: 0 }}
+                            open={open.has(index)}
+                            onToggle={() => toggle(index)}
+                            links={links}
+                        />
+                    ))
+                )}
+            </div>
         </div>
     );
 }
@@ -194,24 +244,25 @@ function DiffFile({
     id,
     file,
     lines,
-    startOpen,
+    open,
+    onToggle,
     links,
 }: {
     id: string;
     file: FileDiffMetadata;
     lines: { added: number; removed: number };
-    startOpen: boolean;
+    open: boolean;
+    onToggle: () => void;
     links?: DiffLinks;
 }) {
     const options = useCodeOptions();
     const binary = isBinary(file);
     const deleted = file.type === "deleted";
-    const [open, setOpen] = useState(startOpen);
     const whole = deleted || file.type === "new";
     return (
         <section className="card diff-file" id={id} aria-label={file.name}>
             <div className={open ? "diff-file-head open" : "diff-file-head"}>
-                <button type="button" className="diff-file-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+                <button type="button" className="diff-file-toggle" aria-expanded={open} onClick={onToggle}>
                     <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
                     <span className="diff-file-name mono">
                         {file.prevName && file.prevName !== file.name ? (
@@ -223,7 +274,7 @@ function DiffFile({
                             file.name
                         )}
                     </span>
-                    <Badge tone={deleted ? "danger" : file.type === "new" ? "ok" : undefined}>{STATUS[file.type]}</Badge>
+                    <Badge>{STATUS[file.type]}</Badge>
                     {binary ? <Badge>binary</Badge> : whole ? <span className="faint">{formatCount(lines.added + lines.removed)} lines</span> : null}
                     <span className="diff-file-counts">
                         {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
