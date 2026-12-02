@@ -38,16 +38,20 @@ window.addEventListener(
 );
 
 let restoreTimer = 0;
-function restoreScroll(target: number) {
+function stopRestoring() {
     window.clearInterval(restoreTimer);
+    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.removeEventListener(type, stopRestoring);
+}
+
+/** Scrolls back to `target` as the page fills in, for up to 2 s or until the user scrolls. */
+function restoreScroll(target: number) {
+    stopRestoring();
     const deadline = Date.now() + 2000;
     const attempt = () => {
-        const reachable = document.documentElement.scrollHeight - window.innerHeight >= target;
-        if (reachable || Date.now() > deadline) {
-            window.scrollTo(0, target);
-            window.clearInterval(restoreTimer);
-        }
+        if (Math.abs(window.scrollY - target) > 1) window.scrollTo(0, target);
+        if (Date.now() > deadline) stopRestoring();
     };
+    for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) window.addEventListener(type, stopRestoring, { passive: true });
     restoreTimer = window.setInterval(attempt, 50);
     attempt();
 }
@@ -76,7 +80,7 @@ export function navigate(to: string, options: { replace?: boolean; scroll?: "top
     positions.set(currentKey(), window.scrollY);
     if (options.replace) window.history.replaceState({ key: currentKey() }, "", to);
     else window.history.pushState({ key: newKey() }, "", to);
-    window.clearInterval(restoreTimer);
+    stopRestoring();
     if ((options.scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
     notify();
 }

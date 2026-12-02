@@ -163,8 +163,10 @@ export const IconMore = icon(
         <circle cx="5" cy="12" r="1" />
     </>,
 );
+export const IconChevronDown = icon(<path d="m6 9 6 6 6-6" />);
 export const IconChevronRight = icon(<path d="m9 18 6-6-6-6" />);
 export const IconArrowRight = icon(<path d="M5 12h14M12 5l7 7-7 7" />);
+export const IconArrowLeft = icon(<path d="M19 12H5M12 19l-7-7 7-7" />);
 export const IconPencil = icon(<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5zM15 5l4 4" />);
 export const IconTrash = icon(<path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />);
 export const IconPlus = icon(<path d="M5 12h14M12 5v14" />);

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api/client";
-import type { Kind, Settings, Watchlist, WatchlistEntry } from "../api/types";
+import type { ItemSummary, Kind, Settings, Watchlist, WatchlistEntry } from "../api/types";
 import { IconPencil, IconPlus, IconTrash } from "../components/icons";
-import { Page } from "../components/Shell";
-import { ConfirmDialog, Empty, ErrorState, KindIcon, Segmented, Skeleton, SkeletonList, Spinner } from "../components/ui";
-import { refreshOverview } from "../lib/overviewStore";
+import { Page, ThemeSwitch } from "../components/Shell";
+import { ConfirmDialog, Empty, ErrorState, KindIcon, Pill, Segmented, Skeleton, SkeletonList, Spinner } from "../components/ui";
+import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
-import { itemHref, KIND_LABEL, parseItemKey } from "../lib/status";
+import { itemHref, itemStatus, KIND_LABEL, parseItemKey } from "../lib/status";
 import { toast } from "../lib/toast";
 import { useAction, useApi } from "../lib/useApi";
 
@@ -36,7 +36,7 @@ export function WatchlistPage() {
     };
     return (
         <Page title="Watchlist" updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
-            <h1 className="page-title">
+            <h1 className="page-title" tabIndex={-1}>
                 Watchlist {read.data ? <span className="count">{read.data.entries.length}</span> : null}
             </h1>
             <AddForm
@@ -55,6 +55,10 @@ export function WatchlistPage() {
                     <SkeletonList rows={6} />
                 </div>
             )}
+            <div className="phone-only appearance">
+                <span className="field-label">Theme</span>
+                <ThemeSwitch />
+            </div>
             <h2 className="section-title">Settings</h2>
             {read.data ? (
                 <SettingsForm settings={read.data.settings} onSaved={changed} />
@@ -70,14 +74,17 @@ export function WatchlistPage() {
 function AddForm({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key: string) => void }) {
     const { params } = useLocation();
     const preset = parseItemKey(params.get("add"));
+    // The kind for a bare owner/name. A pasted URL decides its own kind without changing this.
     const [kind, setKind] = useState<Kind>(preset?.kind ?? "github");
     const [input, setInput] = useState(preset?.name ?? "");
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(true);
     const [attempted, setAttempted] = useState(false);
     const action = useAction();
+    const field = useRef<HTMLInputElement>(null);
     const parsed = parseInput(input);
     const effectiveKind = parsed.kind ?? kind;
+    const fromUrl = parsed.kind !== null;
     const valid = NAME_PATTERN.test(parsed.name);
     const duplicate = valid && entries.some((entry) => entryKey(entry) === entryKey({ kind: effectiveKind, name: parsed.name }));
     const problem = !input.trim()
@@ -87,15 +94,15 @@ function AddForm({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (ke
           : duplicate
             ? `${parsed.name} is already on the watchlist`
             : null;
-
-    useEffect(() => {
-        if (parsed.kind && parsed.kind !== kind) setKind(parsed.kind);
-    }, [parsed.kind, kind]);
+    const noun = effectiveKind === "github" ? "repository" : "model";
 
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         setAttempted(true);
-        if (problem) return;
+        if (problem) {
+            field.current?.focus();
+            return;
+        }
         const entry: WatchlistEntry = {
             kind: effectiveKind,
             name: parsed.name,
@@ -105,37 +112,44 @@ function AddForm({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (ke
         if (await action.run(() => api.addEntry(entry))) {
             setInput("");
             setNote("");
+            setKind("github");
+            setReleases(true);
             setAttempted(false);
             if (params.get("add")) navigate("/watchlist", { replace: true });
             toast(`Added ${entry.name} · first copy runs now`, { tone: "ok", action: { label: "Open", href: itemHref(entry.kind, entry.name) } });
             onAdded(entryKey(entry));
+            field.current?.focus();
         }
     };
     const shownProblem = (attempted || duplicate) && input.trim() ? problem : attempted ? problem : null;
     return (
         <form className="card add-form" onSubmit={(event) => void submit(event)} noValidate>
-            <Segmented
-                label="Kind"
-                size="sm"
-                value={kind}
-                options={[
-                    { value: "github", label: "GitHub" },
-                    { value: "huggingface", label: "Hugging Face" },
-                ]}
-                onChange={setKind}
-            />
+            <div className="add-kind">
+                <Segmented
+                    label="Kind for owner/name"
+                    size="sm"
+                    value={kind}
+                    options={[
+                        { value: "github", label: "GitHub" },
+                        { value: "huggingface", label: "Hugging Face" },
+                    ]}
+                    onChange={setKind}
+                />
+                {fromUrl ? <span className="faint">The URL says {KIND_LABEL[effectiveKind]}</span> : null}
+            </div>
             <div className="add-fields">
                 <label className="field grow-2">
-                    <span className="field-label">{kind === "github" ? "Repository" : "Model"}</span>
+                    <span className="field-label">{effectiveKind === "github" ? "Repository" : "Model"}</span>
                     <input
-                        className={shownProblem ? "input mono invalid" : "input mono"}
+                        ref={field}
+                        className={shownProblem ? "input invalid" : "input"}
                         value={input}
                         onChange={(event) => {
                             setInput(event.target.value);
                             setAttempted(false);
                             action.clearError();
                         }}
-                        placeholder={kind === "github" ? "owner/name or github.com URL" : "owner/name or huggingface.co URL"}
+                        placeholder={kind === "github" ? "owner/name or a GitHub URL" : "owner/name or a Hugging Face URL"}
                         spellCheck={false}
                         autoCapitalize="off"
                         autoComplete="off"
@@ -147,15 +161,15 @@ function AddForm({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (ke
                     <span className="field-label">Note</span>
                     <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="optional" />
                 </label>
-                {kind === "github" ? (
+                {effectiveKind === "github" ? (
                     <label className="check">
                         <input type="checkbox" checked={releases} onChange={(event) => setReleases(event.target.checked)} />
                         Keep releases
                     </label>
                 ) : null}
-                <button type="submit" className="btn primary" disabled={action.busy}>
+                <button type="submit" className="btn primary add-button" disabled={action.busy}>
                     {action.busy ? <Spinner /> : <IconPlus size={14} />}
-                    Add
+                    Add {noun}
                 </button>
             </div>
             <p id="add-problem" className="form-error" aria-live="polite">
@@ -170,7 +184,14 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
     const [focusKey, setFocusKey] = useState<string | null>(null);
     const listRef = useRef<HTMLUListElement>(null);
     const remove = useAction();
-    const sorted = [...entries].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+    const overview = useOverview();
+    const summaries = new Map(overview.data?.items.map((item) => [entryKey(item), item]) ?? []);
+    const rank = (entry: WatchlistEntry) => {
+        const summary = summaries.get(entryKey(entry));
+        return summary ? itemStatus(summary).rank : 4;
+    };
+    // The overview's order: what needs attention first, then by name.
+    const sorted = [...entries].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 
     useEffect(() => {
         if (!focusKey) return;
@@ -202,10 +223,17 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
     return (
         <>
             <ul className="list entry-list" ref={listRef} aria-label="Watched items">
+                <li className="list-head entry-head" aria-hidden="true">
+                    <span>Item</span>
+                    <span>Status</span>
+                    <span>Releases</span>
+                    <span />
+                </li>
                 {sorted.map((entry) => (
                     <EntryRow
                         key={entryKey(entry)}
                         entry={entry}
+                        summary={summaries.get(entryKey(entry)) ?? null}
                         highlighted={highlight === entryKey(entry)}
                         onChanged={onChanged}
                         onRemove={() => {
@@ -231,15 +259,18 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
 
 function EntryRow({
     entry,
+    summary,
     highlighted,
     onChanged,
     onRemove,
 }: {
     entry: WatchlistEntry;
+    summary: ItemSummary | null;
     highlighted: boolean;
     onChanged: () => void;
     onRemove: () => void;
 }) {
+    const status = summary ? itemStatus(summary) : null;
     const [editing, setEditing] = useState(false);
     const [note, setNote] = useState("");
     const [releases, setReleases] = useState(false);
@@ -316,8 +347,9 @@ function EntryRow({
             </div>
             {editing ? null : (
                 <>
-                    <span className="entry-releases">
-                        {github ? (entry.releases ? "releases kept" : <span className="faint">releases not kept</span>) : <span className="faint">{KIND_LABEL[entry.kind]}</span>}
+                    <span className="entry-status">{status ? <Pill tone={status.tone}>{status.label}</Pill> : null}</span>
+                    <span className="entry-releases" title={github ? undefined : "Models have no releases"}>
+                        {github ? entry.releases ? "kept" : <span className="faint">not kept</span> : <span className="faint">—</span>}
                     </span>
                     <span className="entry-actions">
                         <button ref={editButton} type="button" className="btn icon sm ghost" onClick={edit} aria-label={`Edit ${entry.name}`} title="Edit">

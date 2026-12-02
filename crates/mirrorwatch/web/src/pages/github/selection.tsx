@@ -1,6 +1,8 @@
 import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
-import { compareRefs, formatWhen, formatWhenPrecise, plural, refKind, refName, shortOid } from "../../lib/format";
+import { Picker, type PickerOption } from "../../components/Picker";
+import { Badge } from "../../components/ui";
+import { compareRefs, formatWhen, formatWhenWithClock, plural, refKind, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../../lib/router";
 import { useApi, useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
@@ -48,97 +50,130 @@ export function useSelection(item: GithubDetail): Selection {
     };
 }
 
-function sameMinute(a: string, b: string) {
-    return Math.floor(Date.parse(a) / 60_000) === Math.floor(Date.parse(b) / 60_000);
-}
-
-/** What a snapshot changed, in a few words: "master force-pushed · ci-sync deleted · +1". */
-export function changeSummary(snapshot: Snapshot, initial: boolean) {
-    if (initial) {
-        const branches = snapshot.changes.filter((change) => refKind(change.ref) === "branch").length;
-        const tags = snapshot.changes.filter((change) => refKind(change.ref) === "tag").length;
-        return `initial copy · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}`;
-    }
-    const words = snapshot.changes.slice(0, 2).map((change) => `${refName(change.ref)} ${changeVerb(change)}`);
-    const more = snapshot.changes.length - words.length;
-    return more > 0 ? `${words.join(" · ")} · +${more}` : words.join(" · ");
-}
-
 export function changeVerb(change: RefChange): "new" | "deleted" | "force-pushed" | "moved" {
     if (change.oid === null) return "deleted";
     if (change.previous_oid === null) return "new";
-    return change.forced ? "force-pushed" : "moved";
+    if (change.forced) return refKind(change.ref) === "tag" ? "moved" : "force-pushed";
+    return "moved";
 }
 
-/** The snapshot's time, with seconds when another snapshot shares its minute. */
+/** A snapshot's changes as small chips: "master force-pushed", "ci-sync deleted", "+1". */
+export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapshot; initial: boolean; limit?: number }) {
+    if (initial) {
+        const branches = snapshot.changes.filter((change) => refKind(change.ref) === "branch").length;
+        const tags = snapshot.changes.filter((change) => refKind(change.ref) === "tag").length;
+        return <Badge>{`initial · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}`}</Badge>;
+    }
+    // Force-pushes first: they are what a snapshot is usually opened for.
+    const sorted = [...snapshot.changes].sort((a, b) => Number(b.forced) - Number(a.forced));
+    const shown = sorted.slice(0, limit);
+    return (
+        <>
+            {shown.map((change) => {
+                const verb = changeVerb(change);
+                return (
+                    <Badge key={change.ref} tone={verb === "force-pushed" ? "warning" : undefined}>
+                        {refName(change.ref)} {verb}
+                    </Badge>
+                );
+            })}
+            {sorted.length > shown.length ? <Badge>+{sorted.length - shown.length}</Badge> : null}
+        </>
+    );
+}
+
+/** Each snapshot's label in the one time format, with the clock only where two would read the same. */
 export function useSnapshotTime(snapshots: Snapshot[]) {
     const now = useNow();
-    return (snapshot: Snapshot) =>
-        snapshots.some((other) => other !== snapshot && sameMinute(other.taken_at, snapshot.taken_at))
-            ? formatWhenPrecise(snapshot.taken_at, now)
-            : formatWhen(snapshot.taken_at, now);
+    const plain = new Map(snapshots.map((snapshot) => [snapshot.name, formatWhen(snapshot.taken_at, now)]));
+    const counts = new Map<string, number>();
+    for (const label of plain.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return (snapshot: Snapshot) => {
+        const label = plain.get(snapshot.name) ?? formatWhen(snapshot.taken_at, now);
+        return (counts.get(label) ?? 0) > 1 ? formatWhenWithClock(snapshot.taken_at, now) : label;
+    };
+}
+
+export function SnapshotPicker({
+    item,
+    value,
+    onChange,
+    label = "Snapshot",
+}: {
+    item: GithubDetail;
+    value: string;
+    onChange: (snapshot: string) => void;
+    label?: string;
+}) {
+    const time = useSnapshotTime(item.snapshots);
+    const oldest = item.snapshots.length - 1;
+    const options: PickerOption<string>[] = item.snapshots.map((snapshot, index) => ({
+        value: snapshot.name,
+        label: time(snapshot),
+        chips: (
+            <>
+                {index === 0 ? <Badge>newest</Badge> : null}
+                <ChangeChips snapshot={snapshot} initial={index === oldest} />
+            </>
+        ),
+    }));
+    const newest = value === item.snapshots[0]?.name;
+    return (
+        <Picker
+            label={label}
+            value={value}
+            options={options}
+            onChange={onChange}
+            buttonChips={newest ? <Badge>newest</Badge> : <Badge tone="warning">older snapshot</Badge>}
+        />
+    );
+}
+
+export function RefPicker({
+    refs,
+    value,
+    defaultBranch,
+    onChange,
+    placeholder,
+    label = "Branch or tag",
+}: {
+    refs: string[];
+    value: string | null;
+    defaultBranch: string | null;
+    onChange: (ref: string) => void;
+    placeholder?: string;
+    label?: string;
+}) {
+    const options: PickerOption<string>[] = [...refs]
+        .sort((a, b) => compareRefs(a, b, defaultBranch))
+        .map((ref) => ({
+            value: ref,
+            label: refName(ref),
+            group: refKind(ref) === "tag" ? "Tags" : "Branches",
+            chips: ref === defaultBranch ? <Badge>default</Badge> : undefined,
+        }));
+    return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} />;
 }
 
 /** The snapshot and branch-or-tag pickers. Switching keeps the open path; Code checks it exists. */
 export function Pickers({ item, selection, resetOnChange = [] }: { item: GithubDetail; selection: Selection; resetOnChange?: string[] }) {
     const { params } = useLocation();
-    const time = useSnapshotTime(item.snapshots);
     const refParam = params.get("ref");
-    const value = selection.pinned ? "" : (selection.ref?.ref ?? "");
-    const sorted = [...(selection.refs ?? [])].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
-    const branches = sorted.filter((ref) => refKind(ref.ref) !== "tag");
-    const tags = sorted.filter((ref) => refKind(ref.ref) === "tag");
     const reset = Object.fromEntries(resetOnChange.map((key) => [key, null]));
-    const oldest = item.snapshots.length - 1;
     return (
         <>
-            <label className="picker">
-                <span className="visually-hidden">Snapshot</span>
-                <select
-                    className="select"
-                    value={selection.snapshot}
-                    onChange={(event) => navigate(hrefWithParams({ snapshot: event.target.value, oid: null, ...reset }))}
-                >
-                    {item.snapshots.map((snapshot, index) => (
-                        <option key={snapshot.name} value={snapshot.name}>
-                            {time(snapshot)}
-                            {index === 0 ? " · newest" : ""} · {changeSummary(snapshot, index === oldest)}
-                        </option>
-                    ))}
-                </select>
-            </label>
-            <label className="picker">
-                <span className="visually-hidden">Branch or tag</span>
-                <select
-                    className="select mono"
-                    value={value}
-                    onChange={(event) => navigate(hrefWithParams({ ref: event.target.value, oid: null, ...reset }))}
-                    disabled={!selection.refs}
-                >
-                    {/* Without an option for "", the select would show the first ref while selecting none. */}
-                    {value === "" ? (
-                        <option value="">{selection.pinned && selection.oid ? shortOid(selection.oid) : refParam ? refName(refParam) : "…"}</option>
-                    ) : null}
-                    {branches.length > 0 ? (
-                        <optgroup label="Branches">
-                            {branches.map((ref) => (
-                                <option key={ref.ref} value={ref.ref}>
-                                    {refName(ref.ref)}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : null}
-                    {tags.length > 0 ? (
-                        <optgroup label="Tags">
-                            {tags.map((ref) => (
-                                <option key={ref.ref} value={ref.ref}>
-                                    {refName(ref.ref)}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ) : null}
-                </select>
-            </label>
+            <SnapshotPicker
+                item={item}
+                value={selection.snapshot}
+                onChange={(snapshot) => navigate(hrefWithParams({ snapshot, oid: null, ...reset }))}
+            />
+            <RefPicker
+                refs={selection.refs?.map((ref) => ref.ref) ?? []}
+                value={selection.pinned ? null : (selection.ref?.ref ?? null)}
+                defaultBranch={item.default_branch}
+                onChange={(ref) => navigate(hrefWithParams({ ref, oid: null, ...reset }))}
+                placeholder={selection.pinned && selection.oid ? shortOid(selection.oid) : refParam ? refName(refParam) : "…"}
+            />
         </>
     );
 }

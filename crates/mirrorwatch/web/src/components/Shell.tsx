@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { formatWhen } from "../lib/format";
 import { useOverview } from "../lib/overviewStore";
 import { Link, useLocation } from "../lib/router";
@@ -49,34 +49,20 @@ const THEME_OPTIONS: { value: ThemeChoice; label: ReactNode; title: string }[] =
     { value: "light", label: <IconSun size={14} />, title: "Light theme" },
 ];
 
-function ThemeSwitch() {
+export function ThemeSwitch() {
     const choice = useThemeChoice();
     return <Segmented label="Theme" size="sm" value={choice} options={THEME_OPTIONS} onChange={setThemeChoice} />;
 }
 
-/** The phone has no sidebar, so one button steps through the three themes. */
-function ThemeCycle() {
-    const choice = useThemeChoice();
-    const index = THEME_OPTIONS.findIndex((option) => option.value === choice);
-    const current = THEME_OPTIONS[index] ?? THEME_OPTIONS[0];
-    const next = THEME_OPTIONS[(index + 1) % THEME_OPTIONS.length] ?? THEME_OPTIONS[0];
-    if (!current || !next) return null;
-    return (
-        <button
-            type="button"
-            className="btn icon ghost phone-only"
-            title={`${current.title}; switch to ${next.title.toLowerCase()}`}
-            aria-label={`${current.title}; switch to ${next.title.toLowerCase()}`}
-            onClick={() => setThemeChoice(next.value)}
-        >
-            {current.label}
-        </button>
-    );
-}
-
 function Version() {
     const version = useOverview().data?.version;
-    return version ? <span className="sidebar-version">mirrorwatch {version}</span> : <span />;
+    return version ? (
+        <span className="sidebar-version" title={`mirrorwatch ${version}`}>
+            v{version}
+        </span>
+    ) : (
+        <span />
+    );
 }
 
 function Toaster() {
@@ -101,7 +87,30 @@ function Toaster() {
     );
 }
 
+/** After a client-side navigation, moves focus to the new page's heading, as a page load would reset it. */
+function useFocusOnNavigate() {
+    const { pathname } = useLocation();
+    const first = useRef(true);
+    useEffect(() => {
+        if (first.current) {
+            first.current = false;
+            return;
+        }
+        let tries = 0;
+        const timer = window.setInterval(() => {
+            tries += 1;
+            const heading = document.querySelector<HTMLElement>(".page-head h1, #main h1");
+            if (heading || tries > 20) {
+                window.clearInterval(timer);
+                (heading ?? document.querySelector<HTMLElement>("#main"))?.focus({ preventScroll: true });
+            }
+        }, 50);
+        return () => window.clearInterval(timer);
+    }, [pathname]);
+}
+
 export function Shell({ children }: { children: ReactNode }) {
+    useFocusOnNavigate();
     return (
         <div className="app">
             <a className="skip-link" href="#main">
@@ -145,17 +154,15 @@ interface PageProps {
     onRefresh?: () => void;
     /** A headline block above the body. */
     head?: ReactNode;
-    /** The "needs you" column: at the right from 1200px, under the head in narrower windows. */
-    rail?: ReactNode;
     children: ReactNode;
 }
 
-export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, head, rail, children }: PageProps) {
+export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, head, children }: PageProps) {
     useEffect(() => {
         document.title = title === "Overview" ? "mirrorwatch" : `${title} · mirrorwatch`;
     }, [title]);
     return (
-        <div className={rail ? "page has-rail" : "page"}>
+        <div className="page">
             <header className="strip">
                 <Link href="/" className="strip-mark phone-only" aria-label="Overview">
                     <IconMark size={14} />
@@ -186,16 +193,10 @@ export function Page({ title, crumbs = [], updatedAt, refreshing, onRefresh, hea
                             <IconRefresh size={14} />
                         </button>
                     ) : null}
-                    <ThemeCycle />
                 </div>
             </header>
             {head ? <div className="page-head">{head}</div> : null}
-            {rail ? (
-                <aside className="rail" aria-label="Needs attention and status">
-                    {rail}
-                </aside>
-            ) : null}
-            <main className="page-body" id="main">
+            <main className="page-body" id="main" tabIndex={-1}>
                 {children}
             </main>
         </div>

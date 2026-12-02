@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Disk, ItemSummary, Overview as OverviewData } from "../api/types";
 import { IconChevronRight, IconPlay } from "../components/icons";
 import { Page } from "../components/Shell";
-import { Empty, ErrorState, KindIcon, LinkedText, Pill, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../components/ui";
-import { formatBytes, formatCount, formatDuration, formatFull, formatWhen, plural } from "../lib/format";
+import { Empty, ErrorState, KindIcon, LinkedText, Meta, Pill, Skeleton, SkeletonList, Spinner, StatusIcon } from "../components/ui";
+import { formatBytes, formatFull, formatWhen, plural, refKind, refName } from "../lib/format";
 import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
-import { Link } from "../lib/router";
-import { itemHref, itemStatus, KIND_LABEL, type Tone } from "../lib/status";
+import { Link, withQuery } from "../lib/router";
+import { itemBytes, itemHref, itemStatus, type Tone } from "../lib/status";
 import { useNow } from "../lib/useApi";
 
 const GB = 1_000_000_000;
@@ -21,7 +21,6 @@ export function OverviewPage() {
             refreshing={overview.loading}
             onRefresh={() => void refreshOverview()}
             head={data ? <Headline data={data} running={overview.passRequested} /> : <HeadlineLoading error={overview.error} />}
-            rail={data ? <Rail data={data} /> : null}
         >
             {data ? (
                 <>
@@ -43,7 +42,7 @@ function HeadlineLoading({ error }: { error: string | null }) {
             <div className="headline">
                 <StatusIcon tone="neutral" size={24} />
                 <div className="headline-text">
-                    <h1>Status unknown</h1>
+                    <h1 tabIndex={-1}>Status unknown</h1>
                     <ErrorState message={error} onRetry={() => void refreshOverview()} />
                 </div>
             </div>
@@ -60,12 +59,7 @@ function HeadlineLoading({ error }: { error: string | null }) {
     );
 }
 
-interface Verdict {
-    tone: Tone;
-    text: string;
-}
-
-function verdict(items: ItemSummary[], diskLow: boolean): Verdict {
+function verdict(items: ItemSummary[], diskLow: boolean): { tone: Tone; text: string } {
     const watched = items.filter((item) => item.watched);
     const attention = watched.filter((item) => itemStatus(item).attention);
     const takenDown = attention.filter((item) => item.availability === "taken_down").length;
@@ -87,7 +81,6 @@ function Headline({ data, running }: { data: OverviewData; running: boolean }) {
     const now = useNow();
     const diskLow = data.disk.free_bytes < data.disk.min_free_gb * GB;
     const { tone, text } = verdict(data.items, diskLow);
-    const stored = data.items.reduce((sum, item) => sum + item.stored_bytes, 0);
     const pass = data.last_pass;
     const passRunning = running || (pass !== null && pass.finished_at === null);
     const watched = data.items.filter((item) => item.watched).length;
@@ -95,21 +88,23 @@ function Headline({ data, running }: { data: OverviewData; running: boolean }) {
         <div className="headline">
             <StatusIcon tone={tone} size={24} />
             <div className="headline-text">
-                <h1>{text}</h1>
-                <p className="headline-sub">
+                <h1 tabIndex={-1}>{text}</h1>
+                <Meta className="headline-sub">
                     <span>{plural(watched, "item")}</span>
-                    <span>{formatBytes(stored)} stored</span>
                     {passRunning ? (
                         <span>pass running</span>
                     ) : pass?.finished_at ? (
-                        <span title={formatFull(pass.finished_at)}>last pass {formatWhen(pass.finished_at, now)}</span>
+                        <span title={`${formatFull(pass.finished_at)} · checked ${plural(pass.items ?? 0, "item")}, ${plural(pass.failures ?? 0, "failure")}`}>
+                            last pass {formatWhen(pass.finished_at, now)}
+                        </span>
                     ) : (
                         <span>no pass yet</span>
                     )}
                     {!passRunning && data.next_pass_at ? (
-                        <span title={formatFull(data.next_pass_at)}>next {formatWhen(data.next_pass_at, now)}</span>
+                        <span title={`${formatFull(data.next_pass_at)} · every ${data.interval_minutes} min`}>next {formatWhen(data.next_pass_at, now)}</span>
                     ) : null}
-                </p>
+                </Meta>
+                <DiskStrip disk={data.disk} low={diskLow} />
             </div>
             <button
                 type="button"
@@ -125,21 +120,44 @@ function Headline({ data, running }: { data: OverviewData; running: boolean }) {
     );
 }
 
+/** One line: what mirrorwatch takes on disk, the free space, and the min_free_gb line. */
+function DiskStrip({ disk, low }: { disk: Disk; low: boolean }) {
+    const total = Math.max(disk.total_bytes, 1);
+    const used = disk.total_bytes - disk.free_bytes;
+    const other = Math.max(0, used - disk.data_bytes);
+    const minFree = disk.min_free_gb * GB;
+    const markerLeft = Math.max(0, Math.min(100, ((disk.total_bytes - minFree) / total) * 100));
+    const summary = `${formatBytes(disk.data_bytes)} mirrorwatch, ${formatBytes(other)} other, ${formatBytes(disk.free_bytes)} free of ${formatBytes(disk.total_bytes)}; alerts below ${disk.min_free_gb} GB free, keeps ${disk.reserve_gb} GB in reserve`;
+    return (
+        <div className={low ? "disk-strip low" : "disk-strip"} title={summary}>
+            <span className="disk-strip-label">
+                <strong>{formatBytes(disk.data_bytes)}</strong> mirrorwatch
+            </span>
+            <span className="disk-bar" role="img" aria-label={summary}>
+                <span className="data" style={{ width: `max(2px, ${(disk.data_bytes / total) * 100}%)` }} />
+                <span className="other" style={{ width: `${(other / total) * 100}%` }} />
+                <span className="marker" style={{ left: `${markerLeft}%` }} />
+            </span>
+            <span className={low ? "tone-danger" : undefined}>
+                {formatBytes(disk.free_bytes)} free of {formatBytes(disk.total_bytes)}
+            </span>
+        </div>
+    );
+}
+
 function ItemsList({ items }: { items: ItemSummary[] }) {
     const [showUnwatched, setShowUnwatched] = useState(false);
     if (items.length === 0) {
         return (
-            <div className="list">
-                <Empty
-                    action={
-                        <Link className="btn sm" href="/watchlist">
-                            Add to watchlist
-                        </Link>
-                    }
-                >
-                    Nothing watched
-                </Empty>
-            </div>
+            <Empty
+                action={
+                    <Link className="btn sm" href="/watchlist">
+                        Add to watchlist
+                    </Link>
+                }
+            >
+                Nothing watched
+            </Empty>
         );
     }
     const sorted = [...items].sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
@@ -151,25 +169,16 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
                 <span>Item</span>
                 <span>Status</span>
                 <span className="hide-phone">Last copy</span>
-                <span className="num hide-narrow" title="Snapshots or revisions">
-                    Versions
+                <span className="num hide-phone" title="Git copy plus kept files, on disk">
+                    Size
                 </span>
-                <span className="num hide-narrow" title="Release or model files">
-                    Files
-                </span>
-                <span className="num hide-phone">Stored</span>
             </div>
             {watched.map((item) => (
                 <ItemRow key={item.key} item={item} />
             ))}
             {unwatched.length > 0 ? (
                 <>
-                    <button
-                        type="button"
-                        className="list-group-toggle"
-                        aria-expanded={showUnwatched}
-                        onClick={() => setShowUnwatched(!showUnwatched)}
-                    >
+                    <button type="button" className="list-group-toggle" aria-expanded={showUnwatched} onClick={() => setShowUnwatched(!showUnwatched)}>
                         <IconChevronRight size={14} className={showUnwatched ? "icon chevron open" : "icon chevron"} />
                         Not watched
                         <span className="count">{unwatched.length}</span>
@@ -181,16 +190,64 @@ function ItemsList({ items }: { items: ItemSummary[] }) {
     );
 }
 
+/** Why a row isn't plain "Up": the takedown notice, the error, or a force-push, linked where it helps. */
+function Reasons({ item }: { item: ItemSummary }) {
+    const now = useNow();
+    const parts: ReactNode[] = [];
+    if (item.availability === "taken_down") {
+        parts.push(
+            <span key="down" className="tone-danger">
+                {item.availability_detail ? <LinkedText text={item.availability_detail} /> : "taken down upstream"}
+            </span>,
+        );
+    } else if (item.availability === "gone") {
+        parts.push(
+            <span key="gone" className="tone-gone">
+                {item.availability_detail ? <LinkedText text={item.availability_detail} /> : "deleted upstream"}
+            </span>,
+        );
+    } else if (item.consecutive_failures > 0 && item.last_error) {
+        parts.push(
+            <span key="error" className="tone-warning" title={item.last_error}>
+                {item.last_error}
+            </span>,
+        );
+    }
+    const rewrite = item.rewritten;
+    if (rewrite) {
+        const base = itemHref(item.kind, item.name);
+        parts.push(
+            <Link
+                key="rewrite"
+                className="reason-link tone-warning"
+                href={withQuery(`${base}/compare`, { ref: rewrite.ref, from: rewrite.from, to: rewrite.to })}
+                title={formatFull(rewrite.at)}
+            >
+                {refName(rewrite.ref)} {refKind(rewrite.ref) === "tag" ? "moved" : "force-pushed"} {formatWhen(rewrite.at, now)}
+            </Link>,
+        );
+    }
+    if (parts.length === 0) return null;
+    return <Meta className="item-reason">{parts}</Meta>;
+}
+
 function ItemRow({ item }: { item: ItemSummary }) {
     const now = useNow();
     const status = itemStatus(item);
+    const href = itemHref(item.kind, item.name);
+    const bytes = itemBytes(item);
     return (
-        <Link href={itemHref(item.kind, item.name)} className="list-row item-row">
+        <div className="list-row item-row">
             <span className="cell-item">
                 <KindIcon kind={item.kind} />
                 <span className="cell-item-text">
-                    <span className="item-name">{item.name}</span>
-                    {item.note ? <span className="item-note">{item.note}</span> : null}
+                    <span className="item-line">
+                        <Link href={href} className="item-name row-link">
+                            {item.name}
+                        </Link>
+                        {item.note ? <span className="item-note">{item.note}</span> : null}
+                    </span>
+                    <Reasons item={item} />
                 </span>
             </span>
             <span className="cell-status">
@@ -199,158 +256,9 @@ function ItemRow({ item }: { item: ItemSummary }) {
             <span className="hide-phone muted" title={item.last_success_at ? formatFull(item.last_success_at) : undefined}>
                 {item.last_success_at ? formatWhen(item.last_success_at, now) : "never"}
             </span>
-            <span className="num hide-narrow">{formatCount(item.versions)}</span>
-            <span className="num hide-narrow">{formatCount(item.files)}</span>
-            <span className="num hide-phone">{item.stored_bytes > 0 ? formatBytes(item.stored_bytes) : <span className="faint">—</span>}</span>
-        </Link>
-    );
-}
-
-function Rail({ data }: { data: OverviewData }) {
-    const attention = data.items.filter((item) => itemStatus(item).attention);
-    return (
-        <>
-            {attention.length > 0 ? <NeedsAttention items={attention} /> : null}
-            <StatusCard data={data} />
-        </>
-    );
-}
-
-function NeedsAttention({ items }: { items: ItemSummary[] }) {
-    const sorted = [...items].sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
-    return (
-        <section className="rail-section" aria-labelledby="needs-attention">
-            <h2 className="rail-title" id="needs-attention">
-                Needs attention <span className="count danger">{items.length}</span>
-            </h2>
-            <ul className="attention-list">
-                {sorted.map((item) => (
-                    <AttentionItem key={item.key} item={item} />
-                ))}
-            </ul>
-        </section>
-    );
-}
-
-function AttentionItem({ item }: { item: ItemSummary }) {
-    const status = itemStatus(item);
-    const down = item.availability === "taken_down" || item.availability === "gone";
-    const since = down ? item.availability_changed_at : item.last_checked_at;
-    return (
-        <li className="attention-item">
-            <StatusIcon tone={status.tone} size={16} />
-            <div className="attention-body">
-                <p className="attention-meta">
-                    <span className={`tone-${status.tone} strong`}>{status.label}</span>
-                    <span>{KIND_LABEL[item.kind]}</span>
-                    {since ? <When at={since} /> : null}
-                </p>
-                <Link className="attention-name" href={itemHref(item.kind, item.name)}>
-                    {item.name}
-                </Link>
-                {down ? (
-                    <p className="attention-detail">
-                        {item.availability_detail ? (
-                            <>
-                                <LinkedText text={item.availability_detail} />{" "}
-                            </>
-                        ) : null}
-                        <span className="faint">
-                            Last copy {item.last_success_at ? <When at={item.last_success_at} /> : "never"}
-                        </span>
-                    </p>
-                ) : item.last_error ? (
-                    <p className="attention-detail mono">{item.last_error}</p>
-                ) : null}
-            </div>
-        </li>
-    );
-}
-
-function StatusCard({ data }: { data: OverviewData }) {
-    const now = useNow();
-    const pass = data.last_pass;
-    const running = pass !== null && pass.finished_at === null;
-    return (
-        <section className="rail-section status-section" aria-labelledby="passes-title">
-            <h2 className="rail-title" id="passes-title">
-                Passes <span className="faint">every {data.interval_minutes} min</span>
-            </h2>
-            <dl className="facts">
-                <dt>Last</dt>
-                <dd>
-                    {pass ? (
-                        running ? (
-                            <span title={formatFull(pass.started_at)}>running, started {formatWhen(pass.started_at, now)}</span>
-                        ) : (
-                            <When at={pass.finished_at ?? pass.started_at} />
-                        )
-                    ) : (
-                        <span className="faint">none yet</span>
-                    )}
-                </dd>
-                {pass?.finished_at ? (
-                    <>
-                        <dt>Took</dt>
-                        <dd>{formatDuration(pass.started_at, pass.finished_at)}</dd>
-                        <dt>Checked</dt>
-                        <dd>
-                            {plural(pass.items ?? 0, "item")}
-                            {", "}
-                            <span className={pass.failures ? "tone-warning" : undefined}>{plural(pass.failures ?? 0, "failure")}</span>
-                        </dd>
-                    </>
-                ) : null}
-                <dt>Next</dt>
-                <dd>{data.next_pass_at ? <When at={data.next_pass_at} /> : running ? "after this one" : <span className="faint">—</span>}</dd>
-            </dl>
-            <DiskBlock disk={data.disk} />
-        </section>
-    );
-}
-
-function DiskBlock({ disk }: { disk: Disk }) {
-    const total = Math.max(disk.total_bytes, 1);
-    const used = disk.total_bytes - disk.free_bytes;
-    const other = Math.max(0, used - disk.data_bytes);
-    const minFree = disk.min_free_gb * GB;
-    const low = disk.free_bytes < minFree;
-    const markerLeft = Math.max(0, Math.min(100, ((disk.total_bytes - minFree) / total) * 100));
-    return (
-        <div className="disk" aria-labelledby="disk-title">
-            <div className="disk-head">
-                <h3 id="disk-title" className="rail-subtitle">
-                    Disk
-                </h3>
-                <span className="num">
-                    <strong className={low ? "tone-danger" : undefined}>{formatBytes(disk.free_bytes)}</strong>{" "}
-                    <span className="muted">free of {formatBytes(disk.total_bytes)}</span>
-                </span>
-            </div>
-            <div
-                className={low ? "disk-bar low" : "disk-bar"}
-                role="img"
-                aria-label={`${formatBytes(disk.data_bytes)} mirrorwatch, ${formatBytes(other)} other, ${formatBytes(disk.free_bytes)} free; min free ${disk.min_free_gb} GB`}
-            >
-                <span className="data" style={{ width: `max(2px, ${(disk.data_bytes / total) * 100}%)` }} />
-                <span className="other" style={{ width: `${(other / total) * 100}%` }} />
-                <span className="marker" style={{ left: `${markerLeft}%` }} title={`min_free_gb ${disk.min_free_gb}`} />
-            </div>
-            <div className="disk-legend">
-                <span>
-                    <i className="swatch data" />
-                    mirrorwatch {formatBytes(disk.data_bytes)}
-                </span>
-                <span>
-                    <i className="swatch other" />
-                    other {formatBytes(other)}
-                </span>
-                <span>
-                    <i className="swatch marker" />
-                    min free {disk.min_free_gb} GB
-                </span>
-                <span className="faint">reserve {disk.reserve_gb} GB</span>
-            </div>
+            <span className="num hide-phone" title={`git ${formatBytes(item.git_bytes)} · files ${formatBytes(item.stored_bytes)}`}>
+                {bytes > 0 ? formatBytes(bytes) : <span className="faint">—</span>}
+            </span>
         </div>
     );
 }

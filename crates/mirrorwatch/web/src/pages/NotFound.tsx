@@ -6,7 +6,7 @@ export function NotFoundPage() {
         <Page title="Not found">
             <div className="not-found">
                 <p className="not-found-code mono">404</p>
-                <h1>No page here</h1>
+                <h1 tabIndex={-1}>No page here</h1>
                 <p className="mono muted">{window.location.pathname}</p>
                 <div className="not-found-actions">
                     <Link className="btn primary" href="/">

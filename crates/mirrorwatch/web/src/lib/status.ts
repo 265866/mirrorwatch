@@ -52,3 +52,8 @@ export function parseItemKey(key: string | null): { kind: Kind; name: string } |
     if (!match?.[1] || !match[2]) return null;
     return { kind: match[1] === "github" ? "github" : "huggingface", name: match[2] };
 }
+
+/** What the item takes on disk: its git copy plus its kept release or model files. */
+export function itemBytes(item: ItemSummary) {
+    return item.git_bytes + item.stored_bytes;
+}

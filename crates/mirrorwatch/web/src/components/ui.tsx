@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Kind } from "../api/types";
+import { copyText } from "../lib/clipboard";
 import { formatFull, formatWhen } from "../lib/format";
 import { Link, navigate } from "../lib/router";
 import type { Tone } from "../lib/status";
@@ -83,17 +84,30 @@ export function StatusIcon({ tone, size = 16 }: { tone: Tone; size?: number }) {
     );
 }
 
-export function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
-    return <span className={`pill ${tone}`}>{children}</span>;
-}
-
-/** A quiet text label, such as "new" or "draft". */
-export function Badge({ children, tone, title }: { children: ReactNode; tone?: Tone; title?: string }) {
+/** An item's live status: a badge with a dot. Everything else that labels is a plain `Badge`. */
+export function Pill({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
     return (
-        <span className={tone ? `badge tone-${tone}` : "badge"} title={title}>
+        <span className={`badge ${tone} dot`} title={title}>
             {children}
         </span>
     );
+}
+
+/** A short label in a tinted chip, such as "new", "latest" or "force-pushed". */
+export function Badge({ children, tone = "neutral", title }: { children: ReactNode; tone?: Tone; title?: string }) {
+    return (
+        <span className={`badge ${tone}`} title={title}>
+            {children}
+        </span>
+    );
+}
+
+/**
+ * Facts in a row, such as "2 snapshots · 12 release files · 9 MB". The dots sit in the gaps and the
+ * row clips its left edge, so a wrapped line never starts or ends with one.
+ */
+export function Meta({ children, className }: { children: ReactNode; className?: string }) {
+    return <span className={className ? `meta ${className}` : "meta"}>{children}</span>;
 }
 
 export function KindIcon({ kind, size = 16 }: { kind: Kind; size?: number }) {
@@ -197,7 +211,6 @@ export interface TabSpec {
     label: string;
     count?: number;
     current: boolean;
-    disabled?: boolean;
 }
 
 /** True for a plain key press outside a text field, for page shortcuts. */
@@ -213,9 +226,8 @@ export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
             if (!isShortcut(event) || (event.key !== "[" && event.key !== "]")) return;
-            const usable = tabs.filter((tab) => !tab.disabled || tab.current);
-            const index = usable.findIndex((tab) => tab.current);
-            const next = usable[(index + (event.key === "]" ? 1 : -1) + usable.length) % usable.length];
+            const index = tabs.findIndex((tab) => tab.current);
+            const next = tabs[(index + (event.key === "]" ? 1 : -1) + tabs.length) % tabs.length];
             if (next && !next.current) navigate(next.href, { scroll: "keep" });
         };
         window.addEventListener("keydown", onKey);
@@ -229,7 +241,7 @@ export function Tabs({ tabs, label }: { tabs: TabSpec[]; label: string }) {
                         key={tab.href}
                         href={tab.href}
                         scroll="keep"
-                        className={tab.disabled ? "tab disabled" : "tab"}
+                        className="tab"
                         aria-current={tab.current ? "page" : undefined}
                     >
                         {tab.label}
@@ -249,12 +261,8 @@ export function CopyButton({ value, label, className = "btn icon sm ghost" }: { 
         return () => window.clearTimeout(timer);
     }, [copied]);
     const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-        } catch {
-            toast("Couldn't copy: the browser blocked the clipboard", { tone: "warning" });
-        }
+        if (await copyText(value)) setCopied(true);
+        else toast("Couldn't copy: the browser blocked the clipboard", { tone: "warning" });
     };
     return (
         <button type="button" className={className} title={label} aria-label={label} onClick={() => void copy()}>

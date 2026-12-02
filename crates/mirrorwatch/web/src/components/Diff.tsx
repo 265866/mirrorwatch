@@ -3,7 +3,9 @@ import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCount } from "../lib/format";
 import { useTheme } from "../lib/theme";
-import { IconChevronRight } from "./icons";
+import { Link } from "../lib/router";
+import { IconChevronRight, IconFile } from "./icons";
+import { Badge } from "./ui";
 
 export interface LineRange {
     start: number;
@@ -113,13 +115,28 @@ function fileId(index: number) {
     return `diff-file-${index}`;
 }
 
-/** Every file of a unified diff with a summary that jumps to each; whole-file adds and deletes start closed. */
-export function PatchView({ patch, truncated }: { patch: string; truncated: boolean }) {
+/** Where a diff's files can be opened: the code view and the raw file, on either side of the change. */
+export interface DiffLinks {
+    /** The code view of `path` after the change, or before it for a deleted file. */
+    view: (path: string, deleted: boolean) => string;
+    /** The raw bytes of `path`, for an image preview. */
+    raw: (path: string, deleted: boolean) => string;
+}
+
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
+/** A diff this small opens every file; a bigger one starts with its large or whole-file changes closed. */
+const SMALL_DIFF_LINES = 500;
+const SMALL_DIFF_FILES = 3;
+const BIG_FILE_LINES = 120;
+
+/** Every file of a unified diff with a summary that jumps to each. */
+export function PatchView({ patch, truncated, links }: { patch: string; truncated: boolean; links?: DiffLinks }) {
     const files = useMemo(() => parsePatchFiles(patch).flatMap((parsed) => parsed.files), [patch]);
     const counts = useMemo(() => files.map(countLines), [files]);
     const totals = counts.reduce((sum, lines) => ({ added: sum.added + lines.added, removed: sum.removed + lines.removed }), { added: 0, removed: 0 });
     if (files.length === 0) return <p className="empty card">No changes</p>;
     const plain = patch.length > HIGHLIGHT_MAX;
+    const small = files.length <= SMALL_DIFF_FILES || totals.added + totals.removed <= SMALL_DIFF_LINES;
     return (
         <div className="diff">
             <div className="diff-summary">
@@ -137,8 +154,14 @@ export function PatchView({ patch, truncated }: { patch: string; truncated: bool
                                 <a href={`#${fileId(index)}`} className="diff-file-link">
                                     <span className="diff-dot" data-type={file.type} aria-hidden="true" />
                                     <span className="mono">{file.name}</span>
-                                    <span className="added num">+{counts[index]?.added ?? 0}</span>
-                                    <span className="removed num">−{counts[index]?.removed ?? 0}</span>
+                                    {isBinary(file) ? (
+                                        <span className="faint">binary</span>
+                                    ) : (
+                                        <>
+                                            <span className="added num">+{counts[index]?.added ?? 0}</span>
+                                            <span className="removed num">−{counts[index]?.removed ?? 0}</span>
+                                        </>
+                                    )}
                                 </a>
                             </li>
                         ))}
@@ -150,44 +173,93 @@ export function PatchView({ patch, truncated }: { patch: string; truncated: bool
                     <PlainPatch patch={patch} />
                 </div>
             ) : (
-                files.map((file, index) => <DiffFile key={fileId(index)} id={fileId(index)} file={file} lines={counts[index] ?? { added: 0, removed: 0 }} />)
+                files.map((file, index) => {
+                    const lines = counts[index] ?? { added: 0, removed: 0 };
+                    const whole = file.type === "deleted" || file.type === "new";
+                    const size = lines.added + lines.removed;
+                    const startOpen = small || !(size > BIG_FILE_LINES || (whole && size > 20));
+                    return <DiffFile key={fileId(index)} id={fileId(index)} file={file} lines={lines} startOpen={startOpen} links={links} />;
+                })
             )}
         </div>
     );
 }
 
-function DiffFile({ id, file, lines }: { id: string; file: FileDiffMetadata; lines: { added: number; removed: number } }) {
+/** A file git calls binary: no hunks, and not a plain rename. */
+function isBinary(file: FileDiffMetadata) {
+    return file.hunks.length === 0 && file.type !== "rename-pure";
+}
+
+function DiffFile({
+    id,
+    file,
+    lines,
+    startOpen,
+    links,
+}: {
+    id: string;
+    file: FileDiffMetadata;
+    lines: { added: number; removed: number };
+    startOpen: boolean;
+    links?: DiffLinks;
+}) {
     const options = useCodeOptions();
-    const whole = file.type === "deleted" || file.type === "new";
-    const [open, setOpen] = useState(!whole);
-    const status = STATUS[file.type];
+    const binary = isBinary(file);
+    const deleted = file.type === "deleted";
+    const [open, setOpen] = useState(startOpen);
+    const whole = deleted || file.type === "new";
     return (
         <section className="card diff-file" id={id} aria-label={file.name}>
-            <button type="button" className="diff-file-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-                <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                <span className="diff-file-name mono">
-                    {file.prevName && file.prevName !== file.name ? (
-                        <>
-                            <span className="faint">{file.prevName} → </span>
-                            {file.name}
-                        </>
-                    ) : (
-                        file.name
-                    )}
-                </span>
-                <span className="badge diff-status" data-type={file.type}>{status}</span>
-                {whole ? <span className="faint">{formatCount(lines.added + lines.removed)} lines</span> : null}
-                <span className="diff-file-counts">
-                    {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
-                    {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
-                </span>
-            </button>
+            <div className={open ? "diff-file-head open" : "diff-file-head"}>
+                <button type="button" className="diff-file-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+                    <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
+                    <span className="diff-file-name mono">
+                        {file.prevName && file.prevName !== file.name ? (
+                            <>
+                                <span className="faint">{file.prevName} → </span>
+                                {file.name}
+                            </>
+                        ) : (
+                            file.name
+                        )}
+                    </span>
+                    <Badge tone={deleted ? "danger" : file.type === "new" ? "ok" : undefined}>{STATUS[file.type]}</Badge>
+                    {binary ? <Badge>binary</Badge> : whole ? <span className="faint">{formatCount(lines.added + lines.removed)} lines</span> : null}
+                    <span className="diff-file-counts">
+                        {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
+                        {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
+                    </span>
+                </button>
+                {links ? (
+                    <Link className="btn icon sm ghost" href={links.view(file.name, deleted)} title={deleted ? "View the file before this change" : "View the file at this commit"} aria-label={`View ${file.name}`}>
+                        <IconFile size={14} />
+                    </Link>
+                ) : null}
+            </div>
             {open ? (
-                <div className="code-host">
-                    <FileDiff fileDiff={file} options={{ ...options, diffStyle: "unified", disableFileHeader: true }} />
-                </div>
+                binary ? (
+                    <BinaryPreview file={file} links={links} />
+                ) : (
+                    <div className="code-host">
+                        <FileDiff fileDiff={file} options={{ ...options, diffStyle: "unified", disableFileHeader: true }} />
+                    </div>
+                )
             ) : null}
         </section>
+    );
+}
+
+/** An image shows itself from the raw file; any other binary file says so. */
+function BinaryPreview({ file, links }: { file: FileDiffMetadata; links?: DiffLinks }) {
+    const deleted = file.type === "deleted";
+    if (!links || !IMAGE.test(file.name)) return <p className="empty">Binary file</p>;
+    const raw = links.raw(file.name, deleted);
+    return (
+        <div className="binary-preview">
+            <a href={raw} target="_blank" rel="noreferrer noopener" title="Open the image">
+                <img src={raw} alt={file.name} loading="lazy" />
+            </a>
+        </div>
     );
 }
 

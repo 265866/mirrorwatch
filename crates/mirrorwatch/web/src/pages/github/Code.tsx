@@ -9,7 +9,7 @@ import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../li
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
-import { Pickers, useSelection, type Selection } from "./selection";
+import { Pickers, useSelection } from "./selection";
 
 function parent(path: string) {
     return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -187,7 +187,7 @@ function LastCommit({ name, oid, path }: { name: string; oid: string; path: stri
             <span className="last-commit-author">{commit.author}</span>
             <span className="last-commit-subject">{commit.subject}</span>
             <span className="last-commit-end">
-                <span className="mono faint">{shortOid(commit.oid)}</span>
+                <span className="hash">{shortOid(commit.oid)}</span>
                 <When at={commit.authored_at} />
             </span>
         </Link>

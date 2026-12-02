@@ -3,7 +3,7 @@ import { blobUrl } from "../../api/client";
 import type { Release } from "../../api/types";
 import { DownloadRow } from "../../components/DownloadRow";
 import { Badge, Empty } from "../../components/ui";
-import { formatDay, formatFull } from "../../lib/format";
+import { formatFull, formatWhen } from "../../lib/format";
 import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
@@ -38,7 +38,7 @@ function ReleaseCard({ release, latest }: { release: Release; latest: boolean })
                 {release.draft ? <Badge>draft</Badge> : null}
                 {release.published_at ? (
                     <time className="release-date" dateTime={release.published_at} title={formatFull(release.published_at)}>
-                        {formatDay(release.published_at, now)}
+                        {formatWhen(release.published_at, now)}
                     </time>
                 ) : null}
             </header>

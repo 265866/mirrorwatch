@@ -2,11 +2,11 @@ import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
 import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
 import { Badge, CopyButton, Empty } from "../../components/ui";
-import { compareRefs, formatFull, refKind, refName, shortOid } from "../../lib/format";
+import { compareRefs, formatFull, plural, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import type { GithubDetail } from "../Item";
-import { changeSummary, changeVerb, useSnapshotTime } from "./selection";
+import { changeVerb, useSnapshotTime } from "./selection";
 
 const PAGE = 30;
 
@@ -18,14 +18,7 @@ export function SnapshotsTab({ item }: { item: GithubDetail }) {
     return (
         <ol className="timeline">
             {item.snapshots.slice(0, shown).map((snapshot, index) => (
-                <SnapshotEntry
-                    key={snapshot.name}
-                    item={item}
-                    snapshot={snapshot}
-                    time={time(snapshot)}
-                    newest={index === 0}
-                    initial={snapshot === oldest}
-                />
+                <SnapshotEntry key={snapshot.name} item={item} snapshot={snapshot} time={time(snapshot)} newest={index === 0} initial={snapshot === oldest} />
             ))}
             {item.snapshots.length > shown ? (
                 <li className="timeline-more">
@@ -38,22 +31,12 @@ export function SnapshotsTab({ item }: { item: GithubDetail }) {
     );
 }
 
-function SnapshotEntry({
-    item,
-    snapshot,
-    time,
-    newest,
-    initial,
-}: {
-    item: GithubDetail;
-    snapshot: Snapshot;
-    time: string;
-    newest: boolean;
-    initial: boolean;
-}) {
+function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; newest: boolean; initial: boolean }) {
     const [open, setOpen] = useState(!initial);
     const changes = [...snapshot.changes].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
     const forced = changes.some((change) => change.forced);
+    const branches = changes.filter((change) => refKind(change.ref) === "branch").length;
+    const tags = changes.filter((change) => refKind(change.ref) === "tag").length;
     return (
         <li className={forced ? "snapshot forced" : "snapshot"}>
             <div className="snapshot-when">
@@ -62,13 +45,13 @@ function SnapshotEntry({
                     {time}
                 </time>
                 {newest ? <Badge>newest</Badge> : null}
-                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} className="btn icon sm ghost reveal" />
+                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} />
             </div>
             <div className="snapshot-body">
                 {initial ? (
                     <button type="button" className="snapshot-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
                         <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                        {changeSummary(snapshot, true).replace(/^initial copy/, "Initial copy")}
+                        Initial copy · {plural(branches, "branch", "branches")} · {plural(tags, "tag")}
                     </button>
                 ) : null}
                 {open ? (
@@ -88,11 +71,7 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
     const verb = changeVerb(change);
     const deleted = verb === "deleted";
     const tag = refKind(change.ref) === "tag";
-    const browse = deleted
-        ? change.previous_oid
-            ? withQuery(base, { oid: change.previous_oid })
-            : null
-        : withQuery(base, { snapshot, ref: change.ref });
+    const browse = deleted ? (change.previous_oid ? withQuery(base, { oid: change.previous_oid }) : null) : withQuery(base, { snapshot, ref: change.ref });
     const label = (
         <>
             {tag ? <IconTag size={13} /> : <IconBranch size={13} />}
@@ -108,7 +87,7 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
             ) : (
                 <span className="change-ref">{label}</span>
             )}
-            <span className="change-oids mono">
+            <span className="change-oids hash">
                 {verb === "new" ? (
                     <span>{shortOid(change.oid ?? "")}</span>
                 ) : deleted ? (
@@ -121,17 +100,14 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                     </>
                 )}
             </span>
-            {quiet ? null : (
-                <Badge tone={verb === "force-pushed" ? "warning" : undefined}>{verb}</Badge>
-            )}
-            {change.previous_oid && change.oid ? (
-                <Link
-                    className="change-action link"
-                    href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}
-                >
-                    Compare
-                </Link>
-            ) : null}
+            <span className="change-tail">
+                {quiet ? null : <Badge tone={verb === "force-pushed" ? "warning" : verb === "deleted" ? "gone" : undefined}>{verb}</Badge>}
+                {change.previous_oid && change.oid ? (
+                    <Link className="btn sm" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
+                        Compare
+                    </Link>
+                ) : null}
+            </span>
         </li>
     );
 }

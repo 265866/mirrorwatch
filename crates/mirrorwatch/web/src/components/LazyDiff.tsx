@@ -1,7 +1,7 @@
 import { lazy, Suspense, type ComponentProps } from "react";
 import { SkeletonList } from "./ui";
 
-export type { LineRange } from "./Diff";
+export type { DiffLinks, LineRange } from "./Diff";
 
 // The diff renderer and Shiki are most of the bundle; only code and diff views load them.
 const loadDiff = () => import("./Diff");

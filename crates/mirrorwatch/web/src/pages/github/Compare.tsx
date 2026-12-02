@@ -1,21 +1,26 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
 import type { Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
-import { PatchView } from "../../components/LazyDiff";
-import { IconArrowRight, IconDownload, IconFolder } from "../../components/icons";
-import { CopyButton, Empty, ErrorState, Segmented, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../../components/ui";
+import { PatchView, type DiffLinks } from "../../components/LazyDiff";
+import { IconArrowLeft, IconArrowRight, IconDownload, IconFolder, IconHistory } from "../../components/icons";
+import { CopyButton, Empty, ErrorState, Meta, Segmented, Skeleton, SkeletonList, Spinner, StatusIcon, When } from "../../components/ui";
 import { compareRefs, plural, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { CommitRow } from "./Commits";
-import { useSnapshotTime } from "./selection";
+import { RefPicker, useSnapshotTime } from "./selection";
+import { Picker, type PickerOption } from "../../components/Picker";
 
 export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
     const read = useApi<Patch>(oid ? repoApi(item.name).commit(oid) : null);
     const base = itemHref("github", item.name);
     const commit = read.data?.commit;
+    const { params } = useLocation();
+    const path = params.get("path");
+    const parent = commit?.parents[0] ?? null;
+    const links = diffLinks(item, parent, oid);
     if (read.error && !read.data) return <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />;
     return (
         <>
@@ -23,26 +28,14 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                 {read.data ? (
                     <>
                         <h2 className="commit-head-subject">{commit?.subject ?? shortOid(oid)}</h2>
-                        <p className="commit-head-meta">
-                            {commit ? (
-                                <>
-                                    <span>{commit.author}</span>
-                                    <When at={commit.authored_at} />
-                                </>
-                            ) : null}
+                        <Meta className="commit-head-meta">
+                            {commit ? <span>{commit.author}</span> : null}
+                            {commit ? <When at={commit.authored_at} /> : null}
                             <span className="oid">
-                                <span className="mono">{shortOid(oid)}</span>
+                                <span className="hash">{shortOid(oid)}</span>
                                 <CopyButton value={oid} label="Copy full commit id" />
                             </span>
-                            {commit?.parents.map((parent) => (
-                                <span key={parent}>
-                                    parent{" "}
-                                    <Link className="mono link" href={`${base}/commit/${parent}`}>
-                                        {shortOid(parent)}
-                                    </Link>
-                                </span>
-                            ))}
-                        </p>
+                        </Meta>
                     </>
                 ) : (
                     <>
@@ -51,6 +44,18 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                     </>
                 )}
                 <div className="commit-head-actions">
+                    {path ? (
+                        <Link className="btn sm" href={withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}>
+                            <IconHistory size={14} />
+                            History of <span className="mono">{path}</span>
+                        </Link>
+                    ) : null}
+                    {commit?.parents.map((parentOid, index) => (
+                        <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })} title={`Parent commit ${parentOid}`}>
+                            <IconArrowLeft size={14} />
+                            {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"} <span className="hash">{shortOid(parentOid)}</span>
+                        </Link>
+                    ))}
                     <Link className="btn sm" href={withQuery(base, { oid })}>
                         <IconFolder size={14} />
                         Browse files
@@ -61,9 +66,19 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                     </a>
                 </div>
             </div>
-            {read.data ? <PatchView patch={read.data.patch} truncated={read.data.truncated} /> : <SkeletonList rows={10} meta={false} />}
+            {read.data ? <PatchView patch={read.data.patch} truncated={read.data.truncated} links={links} /> : <SkeletonList rows={10} meta={false} />}
         </>
     );
+}
+
+/** Opens a diff's files at the commit after the change, or before it for a deleted file. */
+function diffLinks(item: GithubDetail, before: string | null, after: string): DiffLinks {
+    const base = itemHref("github", item.name);
+    const at = (deleted: boolean) => (deleted && before ? before : after);
+    return {
+        view: (path, deleted) => withQuery(base, { oid: at(deleted), file: path }),
+        raw: (path, deleted) => repoApi(item.name).raw(at(deleted), path),
+    };
 }
 
 interface RefValue {
@@ -127,7 +142,7 @@ export function CompareTab({ item }: { item: GithubDetail }) {
                 ) : read.data ? (
                     <>
                         <CommitLists item={item} view={read.data} refName={ref ? refName(ref) : null} forced={wasForced(item, ref, from, to)} />
-                        <PatchView patch={read.data.patch} truncated={read.data.truncated} />
+                        <PatchView patch={read.data.patch} truncated={read.data.truncated} links={diffLinks(item, from, to)} />
                     </>
                 ) : (
                     <SkeletonList rows={10} meta={false} />
@@ -273,38 +288,31 @@ function RefForm({
         }
     };
     const snapshotOf = (name: string) => item.snapshots.find((snapshot) => snapshot.name === name);
-    const option = (value: RefValue) => {
+    const valueOptions: PickerOption<string>[] = [...values].reverse().map((value) => {
         const snapshot = snapshotOf(value.snapshot);
-        return (
-            <option key={value.snapshot} value={value.oid}>
-                {shortOid(value.oid)} · {snapshot ? time(snapshot) : value.takenAt}
-            </option>
-        );
-    };
+        return {
+            value: value.oid,
+            label: (
+                <>
+                    <span className="hash">{shortOid(value.oid)}</span> {snapshot ? time(snapshot) : value.takenAt}
+                </>
+            ),
+        };
+    });
     return (
         <form className="form-row" onSubmit={submit}>
-            <label className="field">
+            <div className="field">
                 <span className="field-label">Branch or tag</span>
-                <select className="select mono" value={ref} onChange={(event) => changeRef(event.target.value)}>
-                    {refs.map((name) => (
-                        <option key={name} value={name}>
-                            {refName(name)}
-                        </option>
-                    ))}
-                </select>
-            </label>
-            <label className="field">
+                <RefPicker refs={refs} value={ref} defaultBranch={item.default_branch} onChange={changeRef} />
+            </div>
+            <div className="field">
                 <span className="field-label">From</span>
-                <select className="select mono" value={fromOid} onChange={(event) => setFromOid(event.target.value)}>
-                    {[...values].reverse().map(option)}
-                </select>
-            </label>
-            <label className="field">
+                <Picker label="From" value={fromOid} options={valueOptions} onChange={setFromOid} />
+            </div>
+            <div className="field">
                 <span className="field-label">To</span>
-                <select className="select mono" value={toOid} onChange={(event) => setToOid(event.target.value)}>
-                    {[...values].reverse().map(option)}
-                </select>
-            </label>
+                <Picker label="To" value={toOid} options={valueOptions} onChange={setToOid} />
+            </div>
             <button type="submit" className="btn primary" disabled={!fromOid || !toOid || fromOid === toOid} title={fromOid === toOid ? "Pick two different values" : undefined}>
                 Compare
             </button>

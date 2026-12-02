@@ -4,7 +4,7 @@ import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
 import { FileView, TextDiff } from "../components/LazyDiff";
 import { IconChevronRight, IconDiff, IconFile } from "../components/icons";
-import { Badge, CopyButton, Empty, ErrorState, SkeletonList, When } from "../components/ui";
+import { Badge, CopyButton, Empty, ErrorState, Meta, SkeletonList, When } from "../components/ui";
 import { baseName, formatBytes, plural } from "../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";
@@ -88,14 +88,16 @@ function Revision({
                     }}
                 >
                     <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                    <span className="mono strong">{revision.revision.slice(0, 7)}</span>
-                    {current ? <Badge tone="ok">current</Badge> : null}
-                    {revision.completed_at ? null : <Badge tone="warning">incomplete</Badge>}
-                    <span className="revision-meta">
-                        <span>{plural(revision.files.length, "file")}</span>
-                        <span>{formatBytes(total)}</span>
-                        {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
+                    <span className="revision-id">
+                        <span className="hash strong">{revision.revision.slice(0, 7)}</span>
+                        {current ? <Badge tone="ok">current</Badge> : null}
+                        {revision.completed_at ? null : <Badge tone="warning">incomplete</Badge>}
                     </span>
+                    <Meta className="revision-meta">
+                        <span>{plural(revision.files.length, "file")}</span>
+                        <span title="The files' full size; the overview counts what they take on disk">{formatBytes(total)} files total</span>
+                        {previous ? <span>{changed.length === 0 ? "no file changed" : `${plural(changed.length, "file")} changed`}</span> : null}
+                    </Meta>
                 </button>
                 <span className="revision-when">
                     <When at={revision.first_seen_at} prefix="seen " />
@@ -120,7 +122,8 @@ function Revision({
                                         {diffable ? (
                                             <button
                                                 type="button"
-                                                className={showing === "diff" ? "btn sm active" : "btn sm"}
+                                                className={showing === "diff" ? "btn sm ghost active" : "btn sm ghost"}
+                                                aria-label="Diff with the previous revision"
                                                 aria-pressed={showing === "diff"}
                                                 title="Diff with the previous revision"
                                                 onClick={() => setOpenFile(showing === "diff" ? null : { rev: revision.revision, path: file.path, diff: true })}
@@ -132,7 +135,8 @@ function Revision({
                                         {viewable(file) ? (
                                             <button
                                                 type="button"
-                                                className={showing === "text" ? "btn sm active" : "btn sm"}
+                                                className={showing === "text" ? "btn sm ghost active" : "btn sm ghost"}
+                                                aria-label="View the file"
                                                 aria-pressed={showing === "text"}
                                                 title="View the file"
                                                 onClick={() => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false })}

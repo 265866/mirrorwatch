@@ -3,10 +3,10 @@ import { itemPath, repoApi } from "../api/client";
 import type { ItemDetail, Kind } from "../api/types";
 import { IconDownload, IconExternal } from "../components/icons";
 import { Page } from "../components/Shell";
-import { Empty, ErrorState, KindIcon, LinkedText, Menu, Pill, Skeleton, SkeletonList, StatusIcon, Tabs, When } from "../components/ui";
+import { Badge, Empty, ErrorState, KindIcon, LinkedText, Menu, Meta, Pill, Skeleton, SkeletonList, StatusIcon, Tabs, When } from "../components/ui";
 import { formatBytes, plural } from "../lib/format";
-import { Link } from "../lib/router";
-import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
+import { Link, useLocation, withQuery } from "../lib/router";
+import { itemBytes, itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
 import { useApi } from "../lib/useApi";
 import { CodeTab } from "./github/Code";
 import { CommitsTab } from "./github/Commits";
@@ -20,6 +20,7 @@ export type ModelDetail = Extract<ItemDetail, { kind: "huggingface" }>;
 
 /** `/items/{kind}/{owner}/{name}` and, for a repository, a tab after it. Code is the default tab. */
 export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest: string[] }) {
+    const { params } = useLocation();
     const read = useApi<ItemDetail>(itemPath(kind, name));
     const item = read.data;
     const crumbs = [{ href: "/", label: "Overview" }];
@@ -36,26 +37,34 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
     }
     return page(
         <>
-            <Header item={item} />
+            <Header item={item} compact={isDeep(item.kind, rest[0] ?? "code", params)} />
             {read.error ? <ErrorState message={`Showing the last read: ${read.error}`} status={read.errorStatus} onRetry={read.reload} /> : null}
             {item.kind === "github" ? <GithubBody item={item} rest={rest} /> : <ModelBody item={item} />}
         </>,
     );
 }
 
+/** A view inside a tab, such as an open file or a commit: the header shrinks to its title line. */
+function isDeep(kind: Kind, tab: string, params: URLSearchParams) {
+    if (kind !== "github") return params.has("file");
+    return tab === "commit" || (tab === "code" && params.has("file")) || (tab === "compare" && params.has("from")) || (tab === "commits" && params.has("path"));
+}
+
 function GithubBody({ item, rest }: { item: GithubDetail; rest: string[] }) {
     const base = itemHref("github", item.name);
     const tab = rest[0] ?? "code";
-    const empty = item.snapshots.length === 0;
+    const { params } = useLocation();
+    // From a commit, Commits goes back to the list it came from, filter included.
+    const commitsHref = tab === "commit" ? withQuery(`${base}/commits`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path: params.get("path") }) : `${base}/commits`;
     return (
         <>
             <Tabs
                 label="Repository"
                 tabs={[
-                    { href: base, label: "Code", current: tab === "code", disabled: empty },
-                    { href: `${base}/commits`, label: "Commits", current: tab === "commits" || tab === "commit", disabled: empty },
+                    { href: base, label: "Code", current: tab === "code" },
+                    { href: commitsHref, label: "Commits", current: tab === "commits" || tab === "commit" },
                     { href: `${base}/snapshots`, label: "Snapshots", count: item.snapshots.length, current: tab === "snapshots" },
-                    { href: `${base}/compare`, label: "Compare", current: tab === "compare", disabled: empty },
+                    { href: `${base}/compare`, label: "Compare", current: tab === "compare" },
                     { href: `${base}/releases`, label: "Releases", count: item.releases.length, current: tab === "releases" },
                 ]}
             />
@@ -97,7 +106,7 @@ function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest:
     }
 }
 
-function Header({ item }: { item: ItemDetail }) {
+function Header({ item, compact }: { item: ItemDetail; compact: boolean }) {
     const status = itemStatus(item);
     const github = item.kind === "github";
     const hasCopy = item.versions > 0;
@@ -110,7 +119,14 @@ function Header({ item }: { item: ItemDetail }) {
         facts.push(plural(item.revisions.length, "revision"));
         facts.push(plural(item.files, "file"));
     }
-    if (item.stored_bytes > 0) facts.push(formatBytes(item.stored_bytes));
+    const bytes = itemBytes(item);
+    if (bytes > 0) {
+        facts.push(
+            <span key="size" title={github ? `git ${formatBytes(item.git_bytes)} · release files ${formatBytes(item.stored_bytes)}` : "The kept files, compressed"}>
+                {formatBytes(bytes)} on disk
+            </span>,
+        );
+    }
     facts.push(item.last_success_at ? <When key="copy" at={item.last_success_at} prefix="last copy " /> : "no copy yet");
 
     return (
@@ -118,16 +134,22 @@ function Header({ item }: { item: ItemDetail }) {
             <header className="item-header">
                 <div className="item-title">
                     <KindIcon kind={item.kind} size={18} />
-                    <h1>{item.name}</h1>
-                    <Pill tone={item.watched ? status.tone : "neutral"}>{status.label}</Pill>
-                    {!item.watched ? <span className="badge">not watched</span> : null}
+                    <h1 tabIndex={-1}>{item.name}</h1>
+                    <Pill tone={item.watched ? status.tone : "neutral"} title={item.availability_detail ?? item.last_error ?? undefined}>
+                        {status.label}
+                    </Pill>
+                    {!item.watched ? <Badge>not watched</Badge> : null}
                 </div>
-                <p className="item-meta">
-                    {item.note ? <span className="item-meta-note">{item.note}</span> : null}
-                    {facts.map((fact, index) => (
-                        <span key={index}>{fact}</span>
-                    ))}
-                </p>
+                {compact ? null : (
+                    <div className="item-meta">
+                        {item.note ? <p className="item-meta-note">{item.note}</p> : null}
+                        <Meta>
+                            {facts.map((fact, index) => (
+                                <span key={index}>{fact}</span>
+                            ))}
+                        </Meta>
+                    </div>
+                )}
                 <div className="item-actions">
                     <div className="desktop-only item-actions-row">
                         {bundle ? (
@@ -174,7 +196,7 @@ function Header({ item }: { item: ItemDetail }) {
                     />
                 </div>
             </header>
-            <StatusBanner item={item} />
+            {compact ? null : <StatusBanner item={item} />}
         </>
     );
 }
@@ -186,21 +208,14 @@ function StatusBanner({ item }: { item: ItemDetail }) {
         return (
             <div className={takenDown ? "banner danger" : "banner gone"} role="status">
                 <StatusIcon tone={takenDown ? "danger" : "gone"} size={16} />
-                <div>
-                    <strong>{takenDown ? "Taken down" : "Gone"}</strong>
+                <Meta>
+                    <span className="banner-text">{item.availability_detail ? <LinkedText text={item.availability_detail} /> : takenDown ? "Taken down upstream" : "Deleted upstream"}</span>
                     {since ? (
-                        <>
-                            {" "}
+                        <span className="muted">
                             <When at={since} />
-                        </>
+                        </span>
                     ) : null}
-                    {item.availability_detail ? (
-                        <>
-                            {" · "}
-                            <LinkedText text={item.availability_detail} />
-                        </>
-                    ) : null}
-                </div>
+                </Meta>
             </div>
         );
     }
@@ -216,7 +231,7 @@ function StatusBanner({ item }: { item: ItemDetail }) {
                             <When at={item.last_checked_at} />
                         </>
                     ) : null}
-                    {item.last_error ? <div className="banner-detail mono">{item.last_error}</div> : null}
+                    {item.last_error ? <div className="banner-detail">{item.last_error}</div> : null}
                 </div>
             </div>
         );
@@ -258,7 +273,7 @@ function NotWatched({ kind, name }: { kind: Kind; name: string }) {
     return (
         <div className="not-found">
             <KindIcon kind={kind} size={20} />
-            <h1>Not watched</h1>
+            <h1 tabIndex={-1}>Not watched</h1>
             <p className="mono muted">{name}</p>
             <div className="not-found-actions">
                 <Link className="btn primary" href={`/watchlist?add=${encodeURIComponent(`${kind}:${name}`)}`}>

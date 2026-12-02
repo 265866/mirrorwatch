@@ -5,7 +5,10 @@ import { IconDownload, IconFile, IconFileArchive } from "./icons";
 
 const ARCHIVE = /\.(zip|tar|gz|tgz|xz|bz2|zst|7z|rar|deb|rpm|dmg|msi|exe|appimage|safetensors|bin|gguf|pt|onnx)$/i;
 
-/** One stored file: icon, name, "1.4 MB · stored 163 B (zstd −88%)", and a Download button that stays visible. */
+/**
+ * One stored file. The whole row downloads it; the size is the one fact shown, with the stored
+ * size and hash in its tooltip. `actions` sit above the row link, such as View and Diff.
+ */
 export function DownloadRow({
     name,
     file,
@@ -16,32 +19,28 @@ export function DownloadRow({
     name: string;
     file: StoredFile;
     href: string;
-    /** Buttons before Download, such as View. */
     actions?: ReactNode;
     /** Shown under the row, such as an open file. */
     children?: ReactNode;
 }) {
     const saving = formatSaving(file.size, file.stored_size, file.compressed);
     const download = name.split("/").pop() ?? name;
+    const details = [formatBytes(file.size), saving ?? "stored as is", `sha256 ${file.sha256}`].join(" · ");
     return (
         <div className="download-item">
             <div className="download-row">
-                <span className="download-icon">{ARCHIVE.test(name) ? <IconFileArchive size={16} /> : <IconFile size={16} />}</span>
-                <span className="download-text">
-                    <span className="download-name" title={`sha256 ${file.sha256}`}>
-                        {name}
-                    </span>
-                    <span className="download-meta">
-                        {formatBytes(file.size)}
-                        {saving ? ` · stored ${formatBytes(file.stored_size)} (zstd ${saving})` : null}
-                    </span>
+                <span className="download-icon" aria-hidden="true">
+                    {ARCHIVE.test(name) ? <IconFileArchive size={16} /> : <IconFile size={16} />}
                 </span>
-                <span className="download-actions">
-                    {actions}
-                    <a className="btn sm" href={href} download={download} aria-label={`Download ${name}`} title={`Download ${name}`}>
-                        <IconDownload size={14} />
-                        <span className="hide-phone">Download</span>
+                <span className="download-text">
+                    <a className="download-name row-link" href={href} download={download} title={details}>
+                        {name}
                     </a>
+                    <span className="download-meta">{formatBytes(file.size)}</span>
+                </span>
+                {actions ? <span className="download-actions">{actions}</span> : null}
+                <span className="download-go" aria-hidden="true">
+                    <IconDownload size={15} />
                 </span>
             </div>
             {children}

@@ -24,6 +24,20 @@ export function retryable(status: number | null) {
     return status === null || status === 0 || status >= 500;
 }
 
+// The last good answer per path, so going Back shows the page at once (and at its old height,
+// which scroll restoring needs) while it reads again.
+const CACHE_LIMIT = 200;
+const cache = new Map<string, unknown>();
+
+function remember(path: string, data: unknown) {
+    cache.delete(path);
+    cache.set(path, data);
+    if (cache.size > CACHE_LIMIT) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+    }
+}
+
 /**
  * Reads `path` and keeps the last good answer when a later read fails. A null path reads nothing.
  * With `pollMs`, it reads again on that interval while the tab is visible.
@@ -44,6 +58,7 @@ export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
         setLoading(true);
         get<T>(path, controller.signal).then(
             (data) => {
+                remember(path, data);
                 setState({ path, data, error: null, errorStatus: null, updatedAt: Date.now() });
                 setLoading(false);
             },
@@ -71,8 +86,9 @@ export function useApi<T>(path: string | null, pollMs?: number): Read<T> {
     }, [pollMs, path, reload]);
 
     const current = state.path === path;
+    const cached = path !== null ? ((cache.get(path) as T | undefined) ?? null) : null;
     return {
-        data: current ? state.data : null,
+        data: (current ? state.data : null) ?? cached,
         error: current ? state.error : null,
         errorStatus: current ? state.errorStatus : null,
         loading: loading || !current,

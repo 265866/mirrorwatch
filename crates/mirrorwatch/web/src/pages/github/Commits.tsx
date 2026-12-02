@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 import { repoApi } from "../../api/client";
 import type { Commit, Log } from "../../api/types";
 import { IconX } from "../../components/icons";
-import { Empty, ErrorState, SkeletonList } from "../../components/ui";
+import { Empty, ErrorState, Meta, SkeletonList } from "../../components/ui";
 import { formatFull, formatWhen, shortOid } from "../../lib/format";
-import { hrefWithParams, Link, useLocation } from "../../lib/router";
+import { hrefWithParams, Link, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { useApi, useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
@@ -44,7 +44,13 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
                 ) : page.commits.length === 0 ? (
                     <Empty>{path ? `No commits changed ${path}` : "No commits"}</Empty>
                 ) : (
-                    page.commits.map((commit) => <CommitRow key={commit.oid} commit={commit} href={`${base}/commit/${commit.oid}`} />)
+                    page.commits.map((commit) => (
+                        <CommitRow
+                            key={commit.oid}
+                            commit={commit}
+                            href={withQuery(`${base}/commit/${commit.oid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}
+                        />
+                    ))
                 )}
             </section>
             {page && (skip > 0 || page.more) ? (
@@ -85,14 +91,16 @@ export function CommitRow({ commit, href, badge }: { commit: Commit; href: strin
         <Link className="list-row commit-row" href={href}>
             <span className="commit-text">
                 <span className="commit-subject">
-                    {commit.subject}
+                    <span className="commit-subject-text">{commit.subject}</span>
                     {badge}
                 </span>
-                <span className="commit-meta">
-                    {commit.author} · <span className="mono">{shortOid(commit.oid)}</span>
-                </span>
+                <Meta className="commit-meta">
+                    <span>{commit.author}</span>
+                    <span className="hash">{shortOid(commit.oid)}</span>
+                    <span className="phone-inline">{formatWhen(commit.authored_at, now)}</span>
+                </Meta>
             </span>
-            <time className="commit-when" dateTime={commit.authored_at} title={formatFull(commit.authored_at)}>
+            <time className="commit-when hide-phone" dateTime={commit.authored_at} title={formatFull(commit.authored_at)}>
                 {formatWhen(commit.authored_at, now)}
             </time>
         </Link>
