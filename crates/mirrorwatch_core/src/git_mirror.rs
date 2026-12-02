@@ -86,7 +86,7 @@ impl GitMirror {
     /// A `git` command in `git_dir`, which reads no system or user git settings, never prompts,
     /// gives up on a stalled connection, and sends the token only to the git host, in the
     /// environment rather than the arguments.
-    fn git(&self, git_dir: &Path) -> Command {
+    pub(crate) fn git(&self, git_dir: &Path) -> Command {
         use base64::Engine as _;
 
         let mut settings = vec![

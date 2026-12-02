@@ -192,6 +192,11 @@ fn to_sql(size: u64) -> Result<i64> {
 }
 
 impl Database {
+    /// The pool, for the dashboard's read-only queries.
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     /// Opens `path`, creating it when it doesn't exist, and brings its schema up to date.
     ///
     /// # Errors

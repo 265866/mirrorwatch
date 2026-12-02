@@ -9,12 +9,16 @@ use std::{env, io};
 use futures::future;
 use mirrorwatch_core::secrets::Secrets;
 use mirrorwatch_core::service;
+use mirrorwatch_core::web_settings::WebSettings;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{self, SignalKind};
 use tracing_subscriber::EnvFilter;
 
 /// Where the configuration is read from unless `MIRRORWATCH_CONFIG` says otherwise.
 const DEFAULT_CONFIG: &str = "/config/mirrorwatch.toml";
+
+/// Where the dashboard listens unless `MIRRORWATCH_LISTEN` says otherwise.
+const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
 fn main() -> anyhow::Result<ExitCode> {
     use std::io::Write as _;
@@ -45,6 +49,28 @@ fn config_path() -> PathBuf {
     env::var_os("MIRRORWATCH_CONFIG").map_or_else(|| PathBuf::from(DEFAULT_CONFIG), PathBuf::from)
 }
 
+/// The dashboard's settings from `MIRRORWATCH_LISTEN` (default `127.0.0.1:8080`),
+/// `MIRRORWATCH_WEB_DIR` (the built web UI) and `MIRRORWATCH_ALLOWED_HOSTS` (comma-separated
+/// host names to answer besides addresses and Tailscale names).
+fn web_settings() -> anyhow::Result<WebSettings> {
+    use anyhow::Context as _;
+
+    let listen = env::var("MIRRORWATCH_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_owned());
+    let allowed = env::var("MIRRORWATCH_ALLOWED_HOSTS").unwrap_or_default();
+    Ok(WebSettings {
+        listen: listen
+            .parse()
+            .with_context(|| format!("MIRRORWATCH_LISTEN {listen:?} isn't an address and port"))?,
+        web_dir: env::var_os("MIRRORWATCH_WEB_DIR").map(PathBuf::from),
+        allowed_hosts: allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
 /// Runs the service until SIGTERM or SIGINT.
 fn run() -> anyhow::Result<ExitCode> {
     tracing_subscriber::fmt()
@@ -61,7 +87,13 @@ fn run() -> anyhow::Result<ExitCode> {
         let shutdown = async {
             future::select(pin!(terminate.recv()), pin!(interrupt.recv())).await;
         };
-        service::run(&config_path(), Secrets::from_env(), shutdown).await
+        service::run(
+            &config_path(),
+            Secrets::from_env(),
+            web_settings()?,
+            shutdown,
+        )
+        .await
     })?;
     Ok(ExitCode::SUCCESS)
 }

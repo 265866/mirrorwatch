@@ -1,0 +1,921 @@
+//! The dashboard's HTTP server: the JSON API under `/api`, downloads, and the built web UI.
+//! `crates/mirrorwatch/web/src/api/types.ts` describes every route and body.
+
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Component, Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Result;
+use async_compression::tokio::bufread::ZstdDecoder;
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router, routing};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::fs::File;
+use tokio::io::{AsyncRead, BufReader};
+use tokio::sync::Notify;
+use tokio_util::io::ReaderStream;
+
+use crate::archiver::DATA_BYTES_FLAG;
+use crate::blob_store::BlobStore;
+use crate::config::Config;
+use crate::config_file::{ConfigFile, EntryFields, Settings};
+use crate::dashboard_query::{
+    DashboardQuery, ItemSummary, PassView, ReleaseView, RevisionView, SnapshotView,
+};
+use crate::database::Database;
+use crate::disk_space;
+use crate::git_mirror::GitMirror;
+use crate::git_reader::{self, GitReader};
+use crate::repo_name::RepoName;
+use crate::sha256_digest::Sha256Digest;
+use crate::watched_item::WatchedItem;
+
+/// The flag the service keeps the next pass's start time in.
+pub const NEXT_PASS_FLAG: &str = "next_pass_at";
+
+/// The header every request that changes something carries. A cross-site form or `fetch`
+/// can't send it without a CORS preflight, which the server never answers.
+const CSRF_HEADER: &str = "x-mirrorwatch";
+
+/// What the handlers share.
+#[derive(Debug)]
+pub struct WebState {
+    query: DashboardQuery,
+    reader: GitReader,
+    blobs: BlobStore,
+    config: ConfigFile,
+    data_dir: PathBuf,
+    web_dir: Option<PathBuf>,
+    allowed_hosts: Vec<String>,
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the pass loop waits on the same Notify")
+    )]
+    wake: Arc<Notify>,
+}
+
+/// What the server needs to start.
+#[derive(Debug)]
+pub struct WebOptions {
+    /// The configuration file the dashboard edits.
+    pub config_path: PathBuf,
+    /// The settings in effect, for the data directory and the git host.
+    pub config: Config,
+    /// The built web UI, or `None` to serve only the API.
+    pub web_dir: Option<PathBuf>,
+    /// Host names the server answers besides IP addresses, `localhost`, one-label names and
+    /// Tailscale's `*.ts.net`.
+    pub allowed_hosts: Vec<String>,
+    /// Notified to start a pass now.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the pass loop waits on the same Notify")
+    )]
+    pub wake: Arc<Notify>,
+}
+
+/// The routes, ready to serve.
+pub fn router(database: &Database, options: WebOptions) -> Router {
+    let mirror = GitMirror::new(
+        &options.config.data_dir,
+        &options.config.endpoints.github_git,
+        None,
+    );
+    let state = Arc::new(WebState {
+        query: DashboardQuery::new(database),
+        reader: GitReader::new(mirror),
+        blobs: BlobStore::new(&options.config.data_dir, options.config.zstd_level),
+        config: ConfigFile::new(&options.config_path),
+        data_dir: options.config.data_dir,
+        web_dir: options.web_dir,
+        allowed_hosts: options.allowed_hosts,
+        wake: options.wake,
+    });
+    let item = "/api/items/github/{owner}/{name}";
+    Router::new()
+        .route("/api/overview", routing::get(overview))
+        .route(
+            "/api/items/{kind}/{owner}/{name}",
+            routing::get(item_detail),
+        )
+        .route(&format!("{item}/refs"), routing::get(refs))
+        .route(&format!("{item}/tree"), routing::get(tree))
+        .route(&format!("{item}/blob"), routing::get(blob))
+        .route(&format!("{item}/raw"), routing::get(raw))
+        .route(&format!("{item}/archive"), routing::get(archive))
+        .route(&format!("{item}/bundle"), routing::get(bundle))
+        .route(&format!("{item}/log"), routing::get(log))
+        .route(&format!("{item}/commit"), routing::get(commit))
+        .route(&format!("{item}/compare"), routing::get(compare))
+        .route("/api/blobs/{sha256}", routing::get(stored_file))
+        .route("/api/alerts", routing::get(alerts))
+        .route("/api/passes", routing::get(passes).post(start_pass))
+        .route("/api/watchlist", routing::get(watchlist).post(add_entry))
+        .route(
+            "/api/watchlist/{kind}/{owner}/{name}",
+            routing::put(update_entry).delete(remove_entry),
+        )
+        .route("/api/settings", routing::put(set_settings))
+        .route("/api/{*rest}", routing::any(no_route))
+        .fallback(routing::get(web_ui))
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+#[cfg_attr(
+    dylint_lib = "trellis_lints",
+    expect(
+        shared_ownership,
+        reason = "axum hands each handler its own clone of the state"
+    )
+)]
+type Shared = State<Arc<WebState>>;
+
+/// An error answer: `{ "error": message }`.
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: &str) -> Self {
+        Self {
+            status,
+            message: message.to_owned(),
+        }
+    }
+
+    fn bad_request(error: &anyhow::Error) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+    }
+
+    /// A 500 for a failure the client couldn't have avoided, logged since it shouldn't happen.
+    fn internal(error: &anyhow::Error) -> Self {
+        tracing::error!(error = format!("{error:#}"), "an API request failed");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}"))
+    }
+
+    fn not_found(error: &anyhow::Error) -> Self {
+        Self::new(StatusCode::NOT_FOUND, &format!("{error:#}"))
+    }
+}
+
+#[cfg_attr(
+    dylint_lib = "trellis_lints",
+    expect(
+        from_without_constructor,
+        reason = "an error type: handlers build it from `anyhow::Error` only through `?`"
+    )
+)]
+impl From<anyhow::Error> for ApiError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::internal(&error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+/// Refuses requests for a host name that could be a DNS-rebinding page, and requests that
+/// change something without the CSRF header and a JSON body.
+async fn guard(State(state): Shared, request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    if !host.is_some_and(|host| host_allowed(host, &state.allowed_hosts)) {
+        return ApiError::new(StatusCode::FORBIDDEN, "this host name isn't allowed")
+            .into_response();
+    }
+    let method = request.method();
+    if method != Method::GET && method != Method::HEAD {
+        let headers = request.headers();
+        let marked = headers.get(CSRF_HEADER).is_some_and(|value| value == "1");
+        let json_body = method == Method::DELETE
+            || headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("application/json"));
+        if !marked || !json_body {
+            return ApiError::new(
+                StatusCode::FORBIDDEN,
+                "send X-Mirrorwatch: 1 and a JSON body to change anything",
+            )
+            .into_response();
+        }
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response
+}
+
+/// Whether the `Host` header names this server: an IP address, `localhost`, a one-label name
+/// such as a `MagicDNS` short name, a Tailscale `*.ts.net` name, or one of `allowed`. A page on
+/// another domain that rebinds its DNS to this address still sends its own name.
+fn host_allowed(host: &str, allowed: &[String]) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        return rest
+            .split_once(']')
+            .is_some_and(|(ip, _)| ip.parse::<IpAddr>().is_ok());
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, port)| {
+            if port.bytes().all(|byte| byte.is_ascii_digit()) {
+                name
+            } else {
+                host
+            }
+        })
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    name.parse::<IpAddr>().is_ok()
+        || name == "localhost"
+        || (!name.is_empty() && !name.contains('.'))
+        || name.ends_with(".ts.net")
+        || allowed
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(&name))
+}
+
+async fn no_route() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "no such API route")
+}
+
+#[derive(Debug, Serialize)]
+struct Disk {
+    free_bytes: u64,
+    total_bytes: u64,
+    data_bytes: u64,
+    min_free_gb: u64,
+    reserve_gb: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct Overview {
+    items: Vec<ItemSummary>,
+    disk: Disk,
+    last_pass: Option<PassView>,
+    next_pass_at: Option<String>,
+    interval_minutes: u32,
+}
+
+async fn overview(State(state): Shared) -> ApiResult<Json<Overview>> {
+    let config = state.config.load().ok();
+    let data_bytes = state
+        .query
+        .flag(DATA_BYTES_FLAG)
+        .await?
+        .and_then(|value| value.parse().ok());
+    Ok(Json(Overview {
+        items: state.query.items().await?,
+        disk: Disk {
+            free_bytes: disk_space::free_bytes(&state.data_dir)?,
+            total_bytes: disk_space::total_bytes(&state.data_dir)?,
+            data_bytes: data_bytes.unwrap_or(0),
+            min_free_gb: config.as_ref().map_or(0, |config| config.min_free_gb),
+            reserve_gb: config.as_ref().map_or(0, |config| config.reserve_gb),
+        },
+        last_pass: state.query.passes().await?.into_iter().next(),
+        next_pass_at: state.query.flag(NEXT_PASS_FLAG).await?,
+        interval_minutes: config.as_ref().map_or(0, |config| config.interval_minutes),
+    }))
+}
+
+/// The `{kind}/{owner}/{name}` of an item route.
+#[derive(Debug, Deserialize)]
+struct ItemPath {
+    kind: String,
+    owner: String,
+    name: String,
+}
+
+/// The `{owner}/{name}` of a GitHub repository route.
+#[derive(Debug, Deserialize)]
+struct RepoPath {
+    owner: String,
+    name: String,
+}
+
+fn watched_item(kind: &str, owner: &str, name: &str) -> ApiResult<WatchedItem> {
+    let repo = RepoName::try_new(&format!("{owner}/{name}"))
+        .map_err(|error| ApiError::bad_request(&error))?;
+    match kind {
+        "github" => Ok(WatchedItem::GitHub(repo)),
+        "huggingface" => Ok(WatchedItem::HuggingFace(repo)),
+        other => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            &format!("no kind {other:?}"),
+        )),
+    }
+}
+
+/// The summary of `item`, or 404 when mirrorwatch never watched it.
+async fn known(state: &WebState, item: &WatchedItem) -> ApiResult<ItemSummary> {
+    state
+        .query
+        .item(&item.key())
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, &format!("{item} isn't watched")))
+}
+
+/// A GitHub repository mirrorwatch watched.
+async fn known_repo(state: &WebState, path: &RepoPath) -> ApiResult<RepoName> {
+    let item = watched_item("github", &path.owner, &path.name)?;
+    known(state, &item).await?;
+    Ok(item.repo().clone())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ItemDetail {
+    GitHub {
+        #[serde(flatten)]
+        summary: ItemSummary,
+        releases_kept: bool,
+        snapshots: Vec<SnapshotView>,
+        releases: Vec<ReleaseView>,
+    },
+    HuggingFace {
+        #[serde(flatten)]
+        summary: ItemSummary,
+        revisions: Vec<RevisionView>,
+    },
+}
+
+async fn item_detail(
+    State(state): Shared,
+    Path(path): Path<ItemPath>,
+) -> ApiResult<Json<ItemDetail>> {
+    let item = watched_item(&path.kind, &path.owner, &path.name)?;
+    let summary = known(&state, &item).await?;
+    let key = item.key();
+    Ok(Json(match item {
+        WatchedItem::GitHub(_) => {
+            let releases_kept = state.config.load().ok().is_none_or(|config| {
+                config
+                    .entries()
+                    .into_iter()
+                    .find(|entry| entry.item.key() == key)
+                    .is_none_or(|entry| entry.releases)
+            });
+            ItemDetail::GitHub {
+                summary,
+                releases_kept,
+                snapshots: state.query.snapshots(&key).await?,
+                releases: state.query.releases(&key).await?,
+            }
+        }
+        WatchedItem::HuggingFace(_) => ItemDetail::HuggingFace {
+            summary,
+            revisions: state.query.revisions(&key).await?,
+        },
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RefsQuery {
+    snapshot: Option<String>,
+}
+
+async fn refs(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<RefsQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    let key = WatchedItem::GitHub(repo).key();
+    let refs = state.query.refs_at(&key, query.snapshot.as_deref()).await?;
+    Ok(Json(
+        serde_json::to_value(refs).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct FileQuery {
+    oid: String,
+    #[serde(default)]
+    path: String,
+}
+
+async fn tree(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, &query.path)?;
+    let entries = state
+        .reader
+        .tree(&repo, &query.oid, &query.path)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(Json(
+        serde_json::to_value(entries).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn blob(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<FileQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, &query.path)?;
+    let view = state
+        .reader
+        .blob(&repo, &query.oid, &query.path)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(Json(
+        serde_json::to_value(view).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn raw(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<FileQuery>,
+) -> ApiResult<Response> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, &query.path)?;
+    let stdout = state
+        .reader
+        .raw(&repo, &query.oid, &query.path)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    let name = query.path.rsplit('/').next().unwrap_or("file");
+    Ok(download(stdout, name, Disposition::Attachment))
+}
+
+#[derive(Debug, Deserialize)]
+struct OidQuery {
+    oid: String,
+}
+
+async fn archive(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<OidQuery>,
+) -> ApiResult<Response> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, "")?;
+    let stdout = state
+        .reader
+        .archive(&repo, &query.oid)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    let short = query.oid.get(..12).unwrap_or(&query.oid);
+    Ok(download(
+        stdout,
+        &format!("{}-{short}.tar.gz", repo.name()),
+        Disposition::Attachment,
+    ))
+}
+
+async fn bundle(State(state): Shared, Path(path): Path<RepoPath>) -> ApiResult<Response> {
+    let repo = known_repo(&state, &path).await?;
+    let stdout = state
+        .reader
+        .bundle(&repo)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(download(
+        stdout,
+        &format!("{}-{}.bundle", repo.owner(), repo.name()),
+        Disposition::Attachment,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct LogQuery {
+    oid: String,
+    #[serde(default)]
+    skip: usize,
+}
+
+async fn log(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, "")?;
+    let log = state
+        .reader
+        .log(&repo, &query.oid, query.skip)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(Json(
+        serde_json::to_value(log).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn commit(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<OidQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.oid, "")?;
+    let diff = state
+        .reader
+        .commit(&repo, &query.oid)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(Json(
+        serde_json::to_value(diff).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct CompareQuery {
+    from: String,
+    to: String,
+}
+
+async fn compare(
+    State(state): Shared,
+    Path(path): Path<RepoPath>,
+    Query(query): Query<CompareQuery>,
+) -> ApiResult<Json<Value>> {
+    let repo = known_repo(&state, &path).await?;
+    checked(&query.from, "")?;
+    checked(&query.to, "")?;
+    let diff = state
+        .reader
+        .compare(&repo, &query.from, &query.to)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
+    Ok(Json(
+        serde_json::to_value(diff).map_err(anyhow::Error::from)?,
+    ))
+}
+
+/// Answers 400 for a malformed object id or path, before git sees either.
+fn checked(oid: &str, path: &str) -> ApiResult<()> {
+    git_reader::checked_oid(oid).map_err(|error| ApiError::bad_request(&error))?;
+    git_reader::checked_path(path).map_err(|error| ApiError::bad_request(&error))?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct BlobPath {
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BlobQuery {
+    name: Option<String>,
+    inline: Option<String>,
+}
+
+async fn stored_file(
+    State(state): Shared,
+    Path(path): Path<BlobPath>,
+    Query(query): Query<BlobQuery>,
+) -> ApiResult<Response> {
+    let digest =
+        Sha256Digest::from_hex(&path.sha256).map_err(|error| ApiError::bad_request(&error))?;
+    let missing = || ApiError::new(StatusCode::NOT_FOUND, &format!("no stored file {digest}"));
+    if !state.query.blob_known(digest).await? {
+        return Err(missing());
+    }
+    let stored = state.blobs.find(digest).ok_or_else(missing)?;
+    let file = File::open(&stored.path)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let name = query.name.unwrap_or_else(|| digest.to_string());
+    let disposition = if query.inline.is_some() {
+        Disposition::InlineText
+    } else {
+        Disposition::Attachment
+    };
+    Ok(if stored.compressed {
+        download(ZstdDecoder::new(BufReader::new(file)), &name, disposition)
+    } else {
+        download(file, &name, disposition)
+    })
+}
+
+/// How a download is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    /// Saved as a file.
+    Attachment,
+    /// Shown as plain text, never run as HTML.
+    InlineText,
+}
+
+/// A streamed body with headers that save it as `name`, or show it as plain text.
+fn download(
+    reader: impl AsyncRead + Send + 'static,
+    name: &str,
+    disposition: Disposition,
+) -> Response {
+    let mut response = Response::new(Body::from_stream(ReaderStream::new(reader)));
+    let headers = response.headers_mut();
+    let (content_type, mode) = match disposition {
+        Disposition::Attachment => ("application/octet-stream", "attachment"),
+        Disposition::InlineText => ("text/plain; charset=utf-8", "inline"),
+    };
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    let value = format!(
+        "{mode}; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii_name(name),
+        encoded_name(name)
+    );
+    if let Ok(value) = HeaderValue::from_str(&value) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+/// `name` with anything outside printable ASCII, and quotes and slashes, replaced by `_`.
+fn ascii_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '/') || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The bytes `filename*` escapes: everything but letters, digits and `-._`.
+const FILE_NAME: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_');
+
+/// `name` percent-encoded for `filename*`.
+fn encoded_name(name: &str) -> String {
+    percent_encoding::utf8_percent_encode(name.rsplit('/').next().unwrap_or(name), FILE_NAME)
+        .to_string()
+}
+
+async fn alerts(State(state): Shared) -> ApiResult<Json<Value>> {
+    let alerts = state.query.alerts().await?;
+    Ok(Json(
+        serde_json::to_value(alerts).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn passes(State(state): Shared) -> ApiResult<Json<Value>> {
+    let passes = state.query.passes().await?;
+    Ok(Json(
+        serde_json::to_value(passes).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn start_pass(State(state): Shared) -> StatusCode {
+    state.wake.notify_one();
+    StatusCode::ACCEPTED
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct WatchlistEntry {
+    kind: String,
+    name: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default = "default_releases")]
+    releases: bool,
+}
+
+fn default_releases() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SettingsBody {
+    interval_minutes: u32,
+    min_free_gb: u64,
+    reserve_gb: u64,
+    zstd_level: i32,
+}
+
+#[derive(Debug, Serialize)]
+struct Watchlist {
+    entries: Vec<WatchlistEntry>,
+    settings: SettingsBody,
+}
+
+async fn watchlist(State(state): Shared) -> ApiResult<Json<Watchlist>> {
+    let config = state
+        .config
+        .load()
+        .map_err(|error| ApiError::new(StatusCode::CONFLICT, &format!("{error:#}")))?;
+    let entries: Vec<WatchlistEntry> = config
+        .entries()
+        .into_iter()
+        .map(|entry| WatchlistEntry {
+            kind: entry.item.kind().to_owned(),
+            name: entry.item.repo().to_string(),
+            note: entry.note,
+            releases: entry.releases,
+        })
+        .collect();
+    Ok(Json(Watchlist {
+        entries,
+        settings: SettingsBody {
+            interval_minutes: config.interval_minutes,
+            min_free_gb: config.min_free_gb,
+            reserve_gb: config.reserve_gb,
+            zstd_level: config.zstd_level,
+        },
+    }))
+}
+
+/// Maps a refused edit to 400: the file stays as it was.
+fn refused(error: &anyhow::Error) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+}
+
+async fn add_entry(State(state): Shared, Json(entry): Json<WatchlistEntry>) -> ApiResult<Response> {
+    let (owner, name) = entry.name.split_once('/').unwrap_or((&entry.name, ""));
+    let item = watched_item(&entry.kind, owner, name)?;
+    state
+        .config
+        .add(
+            &item,
+            EntryFields {
+                note: entry.note.as_deref(),
+                releases: entry.releases,
+            },
+        )
+        .map_err(|error| refused(&error))?;
+    state.wake.notify_one();
+    Ok((StatusCode::CREATED, Json(entry)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct EntryChange {
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default = "default_releases")]
+    releases: bool,
+}
+
+async fn update_entry(
+    State(state): Shared,
+    Path(path): Path<ItemPath>,
+    Json(change): Json<EntryChange>,
+) -> ApiResult<StatusCode> {
+    let item = watched_item(&path.kind, &path.owner, &path.name)?;
+    state
+        .config
+        .update(
+            &item,
+            EntryFields {
+                note: change.note.as_deref(),
+                releases: change.releases,
+            },
+        )
+        .map_err(|error| refused(&error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_entry(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<StatusCode> {
+    let item = watched_item(&path.kind, &path.owner, &path.name)?;
+    state
+        .config
+        .remove(&item)
+        .map_err(|error| refused(&error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_settings(
+    State(state): Shared,
+    Json(body): Json<SettingsBody>,
+) -> ApiResult<StatusCode> {
+    let settings = Settings {
+        interval_minutes: body.interval_minutes,
+        min_free_gb: body.min_free_gb,
+        reserve_gb: body.reserve_gb,
+        zstd_level: body.zstd_level,
+    };
+    state
+        .config
+        .set_settings(settings)
+        .map_err(|error| refused(&error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Serves the built web UI: the file the path names, or `index.html` for any other path, so
+/// the UI's own routes load on a reload.
+async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
+    let Some(root) = &state.web_dir else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "this build serves no web UI",
+        ));
+    };
+    let wanted = web_file(root, request.uri().path());
+    let (path, cache) = match wanted.filter(|path| path.is_file()) {
+        Some(path) => (path, "public, max-age=3600"),
+        None => (root.join("index.html"), "no-cache"),
+    };
+    let bytes = fs::read(&path)
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "the web UI isn't built"))?;
+    let mut response = Response::new(Body::from(bytes));
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(content_type(&path)),
+    );
+    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    Ok(response)
+}
+
+/// The file under `root` that `uri_path` names, or `None` when it would leave `root`.
+fn web_file(root: &FsPath, uri_path: &str) -> Option<PathBuf> {
+    let relative = PathBuf::from(uri_path.trim_start_matches('/'));
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+fn content_type(path: &FsPath) -> &'static str {
+    match path.extension().and_then(|extension| extension.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("wasm") => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_that_rebinding_could_send_are_refused() {
+        let allowed = ["mirrors.example".to_owned()];
+        for host in [
+            "100.64.0.7:3006",
+            "[fd7a:115c::1]:3006",
+            "localhost:8080",
+            "myhost",
+            "myhost.tail1234.ts.net",
+            "mirrors.example",
+        ] {
+            assert!(host_allowed(host, &allowed), "{host} should be allowed");
+        }
+        for host in [
+            "evil.example.com",
+            "evil.example.com:3006",
+            "ts.net.evil.com",
+            "",
+        ] {
+            assert!(!host_allowed(host, &allowed), "{host:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn web_files_stay_under_the_root() {
+        let root = FsPath::new("/srv/web");
+        assert_eq!(
+            web_file(root, "/assets/app.js"),
+            Some(PathBuf::from("/srv/web/assets/app.js")),
+            "a file"
+        );
+        assert_eq!(web_file(root, "/../etc/passwd"), None, "climbing out");
+    }
+
+    #[test]
+    fn download_names_are_safe_in_the_header() {
+        assert_eq!(
+            ascii_name("a\"b/c\\d é.bin"),
+            "a_b_c_d _.bin",
+            "quotes, slashes and non-ASCII"
+        );
+        assert_eq!(encoded_name("é x.bin"), "%C3%A9%20x.bin", "percent-encoded");
+    }
+}

@@ -1,14 +1,17 @@
-//! The long-running service: a pass over the watchlist every interval, a heartbeat, and the
-//! health check the container runs.
+//! The long-running service: a pass over the watchlist every interval or when the dashboard
+//! asks, the dashboard, a heartbeat, and the health check the container runs.
 
 use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use futures::future::{self, Either};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio::time;
 
 use crate::archiver::Archiver;
@@ -17,6 +20,8 @@ use crate::database::Database;
 use crate::heartbeat::Heartbeat;
 use crate::secrets::Secrets;
 use crate::timestamp::Timestamp;
+use crate::web_api::{self, NEXT_PASS_FLAG, WebOptions};
+use crate::web_settings::WebSettings;
 
 /// How often the heartbeat is written.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
@@ -27,36 +32,56 @@ const HEALTHY_WITHIN: Duration = Duration::from_secs(120);
 /// The flag that holds the configuration error that last alerted.
 const CONFIG_ERROR_FLAG: &str = "config_error";
 
-/// Runs passes over the watchlist in `config_path` until `shutdown` completes. The file is read
-/// again before each pass, so an edit takes effect at the next one; an edit that breaks it
-/// alerts once, and passes go on with the last good settings.
+/// Runs passes over the watchlist in `config_path`, and the dashboard, until `shutdown`
+/// completes. The file is read again before each pass, so an edit takes effect at the next one;
+/// an edit that breaks it alerts once, and passes go on with the last good settings.
 ///
 /// # Errors
 ///
-/// Fails when the configuration is invalid at start, or the data directory or the database
-/// can't be opened.
+/// Fails when the configuration is invalid at start, the data directory or the database can't
+/// be opened, or the dashboard can't listen.
 pub async fn run(
     config_path: &Path,
     secrets: Secrets,
+    web: WebSettings,
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     let config = Config::load(config_path)?;
     fs::create_dir_all(&config.data_dir)?;
     let database = Database::open(&config.data_dir.join("mirrorwatch.db")).await?;
     let heartbeat = Heartbeat::from_env();
+    let wake = Arc::new(Notify::new());
+    let router = web_api::router(
+        &database,
+        WebOptions {
+            config_path: config_path.to_owned(),
+            config: config.clone(),
+            web_dir: web.web_dir,
+            allowed_hosts: web.allowed_hosts,
+            wake: wake.clone(),
+        },
+    );
+    let listener = TcpListener::bind(web.listen).await?;
     tracing::info!(
         items = config.entries().len(),
         interval_minutes = config.interval_minutes,
         github_token = secrets.github_token.is_some(),
         huggingface_token = secrets.huggingface_token.is_some(),
         discord = secrets.discord_webhook_url.is_some(),
+        dashboard = %web.listen,
         "starting"
     );
-    let work = pin!(passes(config_path, config, &secrets, &database));
+    let work = pin!(passes(config_path, config, &secrets, &database, &wake));
     let beats = pin!(beat_forever(&heartbeat));
+    let serve = pin!(async { Ok(axum::serve(listener, router).await?) });
     let shutdown = pin!(shutdown);
-    match future::select(future::select(work, beats), shutdown).await {
-        Either::Left((Either::Left((result, _)) | Either::Right((result, _)), _)) => result,
+    let running = future::select(future::select(work, beats), serve);
+    match future::select(running, shutdown).await {
+        Either::Left((
+            Either::Left((Either::Left((result, _)) | Either::Right((result, _)), _))
+            | Either::Right((result, _)),
+            _,
+        )) => result,
         Either::Right(((), _)) => {
             tracing::info!("stopping");
             Ok(())
@@ -69,9 +94,11 @@ async fn passes(
     mut config: Config,
     secrets: &Secrets,
     database: &Database,
+    wake: &Notify,
 ) -> Result<()> {
     loop {
         config = reload(config_path, config, database).await?;
+        database.set_flag(NEXT_PASS_FLAG, None).await?;
         let started = Instant::now();
         let archiver = Archiver::try_new(config.clone(), secrets, database.clone())?;
         match archiver.run_pass().await {
@@ -83,7 +110,16 @@ async fn passes(
             ),
             Err(error) => tracing::error!(error = format!("{error:#}"), "the pass failed"),
         }
-        time::sleep(config.interval().saturating_sub(started.elapsed())).await;
+        let wait = config.interval().saturating_sub(started.elapsed());
+        let next = Timestamp::from_unix(
+            Timestamp::now()
+                .unix()
+                .saturating_add(i64::try_from(wait.as_secs()).unwrap_or(0)),
+        )?;
+        database
+            .set_flag(NEXT_PASS_FLAG, Some(&next.rfc3339()))
+            .await?;
+        future::select(pin!(time::sleep(wait)), pin!(wake.notified())).await;
     }
 }
 

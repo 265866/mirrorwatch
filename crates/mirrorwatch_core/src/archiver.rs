@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use reqwest::Client;
+use tokio::task;
 
 use crate::availability::{self, Availability, Observation};
 use crate::blob_store::BlobStore;
@@ -28,6 +29,9 @@ const FAILURES_BEFORE_ALERT: u32 = 3;
 /// How often the releases are read in full, ignoring the `ETag`, which only covers the first
 /// page, so a file added to an older release is found within a day.
 const FULL_RELEASE_SCAN: Duration = Duration::from_hours(24);
+
+/// The flag that holds the bytes under `blobs/` and `git/`, measured each pass.
+pub const DATA_BYTES_FLAG: &str = "data_bytes";
 
 /// The flag that holds whether low disk space has alerted.
 const LOW_DISK_FLAG: &str = "low_disk_alerted";
@@ -550,8 +554,18 @@ impl Archiver {
         Ok(())
     }
 
-    /// Alerts once when free space falls below `min_free_gb`, and once when it recovers.
+    /// Records the bytes the data takes, and alerts once when free space falls below
+    /// `min_free_gb`, and once when it recovers.
     async fn check_disk(&self) -> Result<()> {
+        let data_dir = self.config.data_dir.clone();
+        let data_bytes = task::spawn_blocking(move || {
+            disk_space::directory_bytes(&data_dir.join("blobs"))
+                .saturating_add(disk_space::directory_bytes(&data_dir.join("git")))
+        })
+        .await?;
+        self.database
+            .set_flag(DATA_BYTES_FLAG, Some(&data_bytes.to_string()))
+            .await?;
         let free = disk_space::free_bytes(&self.config.data_dir)?;
         let low = free < self.config.min_free_gb.saturating_mul(GIGABYTE);
         let alerted = self.database.flag(LOW_DISK_FLAG).await?.is_some();

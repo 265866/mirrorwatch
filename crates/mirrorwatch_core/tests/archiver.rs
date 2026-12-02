@@ -21,11 +21,14 @@ use mirrorwatch_core::blob_store::{self, StoredFile};
 use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
 use mirrorwatch_core::secrets::Secrets;
+use mirrorwatch_core::web_api::{self, WebOptions};
+use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
+use tokio::sync::Notify;
 
 /// One canned answer: a status, a JSON body, an `ETag` that makes a matching `If-None-Match`
 /// answer 304, and the Hub's `X-Error-Message`.
@@ -217,6 +220,12 @@ async fn discord(State(fake): State<Shared>, body: Bytes) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// A running dashboard and the configuration file it edits.
+struct Dashboard {
+    address: SocketAddr,
+    config_path: PathBuf,
+}
+
 /// The stand-in server, a scratch directory, and the archiver's settings.
 struct Harness {
     fake: Shared,
@@ -254,7 +263,11 @@ impl Harness {
     }
 
     fn config(&self, watchlist: &str) -> Config {
-        let text = format!(
+        Config::parse(&self.config_text(watchlist)).expect("the test configuration parses")
+    }
+
+    fn config_text(&self, watchlist: &str) -> String {
+        format!(
             "data_dir = \"{data}\"\nmin_free_gb = 0\nreserve_gb = 0\nzstd_level = 3\n\
              [endpoints]\ngithub_api = \"http://{address}/api\"\n\
              github_git = \"file://{upstream}\"\nhuggingface = \"http://{address}/hf\"\n\
@@ -262,8 +275,36 @@ impl Harness {
             data = self.data().display(),
             address = self.address,
             upstream = self.upstream().display(),
-        );
-        Config::parse(&text).expect("the test configuration parses")
+        )
+    }
+
+    /// Serves the dashboard over the harness's data, with its configuration in a file the
+    /// dashboard can edit.
+    async fn dashboard(&self, watchlist: &str, web_dir: Option<PathBuf>) -> Dashboard {
+        let config_dir = self.dir.path().join("config");
+        fs::create_dir_all(&config_dir).expect("the config directory");
+        let config_path = config_dir.join("mirrorwatch.toml");
+        fs::write(&config_path, self.config_text(watchlist)).expect("the config file");
+        let config = self.config(watchlist);
+        fs::create_dir_all(&config.data_dir).expect("the data directory");
+        let database = Database::open(&config.data_dir.join("mirrorwatch.db"))
+            .await
+            .expect("the database opens");
+        let options = WebOptions {
+            config_path: config_path.clone(),
+            config,
+            web_dir,
+            allowed_hosts: Vec::new(),
+            wake: Arc::new(Notify::new()),
+        };
+        let router = web_api::router(&database, options);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let address = listener.local_addr().expect("the bound address");
+        tokio::spawn(axum::serve(listener, router).into_future());
+        Dashboard {
+            address,
+            config_path,
+        }
     }
 
     async fn pass(&self, watchlist: &str) -> Database {
@@ -1136,6 +1177,311 @@ fn a_rejected_hugging_face_token_fails_instead_of_calling_models_gone() {
             state.availability,
             Availability::Gone,
             "401 with and without the token is gone"
+        );
+    });
+}
+
+async fn get_json(address: SocketAddr, path: &str) -> Value {
+    let response = reqwest::get(format!("http://{address}{path}"))
+        .await
+        .expect("the request");
+    assert!(
+        response.status().is_success(),
+        "GET {path} answered {}",
+        response.status()
+    );
+    response.json().await.expect("a JSON body")
+}
+
+async fn get_bytes(address: SocketAddr, path: &str) -> Vec<u8> {
+    let response = reqwest::get(format!("http://{address}{path}"))
+        .await
+        .expect("the request");
+    assert!(
+        response.status().is_success(),
+        "GET {path} answered {}",
+        response.status()
+    );
+    response.bytes().await.expect("a body").to_vec()
+}
+
+async fn status_of(address: SocketAddr, path: &str) -> u16 {
+    reqwest::get(format!("http://{address}{path}"))
+        .await
+        .expect("the request")
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn the_dashboard_shows_code_history_and_a_force_push() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        fs::create_dir_all(work.join("src")).expect("a directory");
+        fs::write(work.join("src/lib.rs"), "fn kept() {}\n").expect("a file");
+        git(&work, &["add", "src/lib.rs"]);
+        let first = commit(&work, "README.md", "first version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        git(&work, &["checkout", "--quiet", "--orphan", "rewritten"]);
+        git(&work, &["rm", "--quiet", "-r", "--cached", "src"]);
+        let replacement = commit(&work, "README.md", "history rewritten");
+        git(
+            &work,
+            &["push", "--quiet", "--force", "origin", "rewritten:main"],
+        );
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let repo = "/api/items/github/example-org/tool";
+
+        let overview = get_json(address, "/api/overview").await;
+        assert_eq!(
+            overview["items"][0]["versions"], 2,
+            "two snapshots: {overview}"
+        );
+        assert!(
+            overview["disk"]["total_bytes"].as_u64() > Some(0),
+            "the disk: {overview}"
+        );
+        let detail = get_json(address, repo).await;
+        let snapshots = detail["snapshots"].as_array().expect("snapshots");
+        assert_eq!(
+            snapshots[0]["changes"][0]["oid"],
+            replacement.as_str(),
+            "newest first"
+        );
+        let older = snapshots[1]["name"].as_str().expect("a name");
+        let refs = get_json(address, &format!("{repo}/refs?snapshot={older}")).await;
+        assert_eq!(
+            refs[0]["oid"],
+            first.as_str(),
+            "the branch as it was before the force-push"
+        );
+
+        let tree = get_json(address, &format!("{repo}/tree?oid={first}")).await;
+        let names: Vec<&str> = tree
+            .as_array()
+            .expect("a tree")
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert_eq!(names, ["src", "README.md"], "directories first");
+        let file = get_json(address, &format!("{repo}/blob?oid={first}&path=src/lib.rs")).await;
+        assert_eq!(file["text"], "fn kept() {}\n", "the file's text");
+        let raw = get_bytes(address, &format!("{repo}/raw?oid={first}&path=src/lib.rs")).await;
+        assert_eq!(raw, b"fn kept() {}\n", "the raw download");
+        let archive = get_bytes(address, &format!("{repo}/archive?oid={first}")).await;
+        assert_eq!(
+            archive.get(..2),
+            Some(&[0x1f_u8, 0x8b][..]),
+            "a gzip stream"
+        );
+        let bundle = get_bytes(address, &format!("{repo}/bundle")).await;
+        assert!(
+            bundle.starts_with(b"# v2 git bundle") || bundle.starts_with(b"# v3 git bundle"),
+            "a git bundle"
+        );
+
+        let log = get_json(address, &format!("{repo}/log?oid={first}")).await;
+        assert_eq!(
+            log["commits"].as_array().map(Vec::len),
+            Some(1),
+            "one commit: {log}"
+        );
+        let commit_patch = get_json(address, &format!("{repo}/commit?oid={first}")).await;
+        assert!(
+            commit_patch["patch"]
+                .as_str()
+                .is_some_and(|p| p.contains("+fn kept() {}")),
+            "the root commit's patch"
+        );
+        let compare = get_json(
+            address,
+            &format!("{repo}/compare?from={first}&to={replacement}"),
+        )
+        .await;
+        let patch = compare["patch"].as_str().expect("a patch");
+        assert!(
+            patch.contains("-fn kept() {}"),
+            "the force-push removed src/lib.rs: {patch}"
+        );
+    });
+}
+
+#[test]
+fn the_dashboard_refuses_bad_input_and_unknown_items() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let head = commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let repo = "/api/items/github/example-org/tool";
+
+        assert_eq!(
+            status_of(address, &format!("{repo}/tree?oid=HEAD")).await,
+            400,
+            "a revision expression"
+        );
+        assert_eq!(
+            status_of(address, &format!("{repo}/blob?oid={head}&path=../x")).await,
+            400,
+            "climbing"
+        );
+        assert_eq!(
+            status_of(address, &format!("{repo}/blob?oid={head}&path=missing")).await,
+            404,
+            "no such file"
+        );
+        assert_eq!(
+            status_of(address, "/api/items/github/example-org/other").await,
+            404,
+            "not watched"
+        );
+        assert_eq!(
+            status_of(address, &format!("/api/blobs/{}", "0".repeat(64))).await,
+            404,
+            "not stored"
+        );
+        assert_eq!(
+            status_of(address, "/api/nothing").await,
+            404,
+            "no such route"
+        );
+        assert_eq!(
+            status_of(address, "/").await,
+            404,
+            "no web UI in this build"
+        );
+
+        let client = Client::new();
+        let rebound = client
+            .get(format!("http://{address}/api/overview"))
+            .header("host", "evil.example.com")
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(rebound.status().as_u16(), 403, "a DNS-rebinding host name");
+    });
+}
+
+#[test]
+fn the_watchlist_is_edited_through_the_dashboard() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard {
+            address,
+            config_path,
+        } = harness.dashboard(REPO_LIST, None).await;
+        let client = Client::new();
+        let url = format!("http://{address}/api/watchlist");
+        let entry = json!({"kind": "huggingface", "name": "example-lab/tiny", "note": "small"});
+
+        let forged = client
+            .post(&url)
+            .json(&entry)
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(
+            forged.status().as_u16(),
+            403,
+            "a change without the CSRF header"
+        );
+        let added = client
+            .post(&url)
+            .header("x-mirrorwatch", "1")
+            .json(&entry)
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(added.status().as_u16(), 201, "added");
+        let duplicate = client
+            .post(&url)
+            .header("x-mirrorwatch", "1")
+            .json(&entry)
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(duplicate.status().as_u16(), 400, "already listed");
+
+        let list = get_json(address, "/api/watchlist").await;
+        assert_eq!(
+            list["entries"].as_array().map(Vec::len),
+            Some(2),
+            "both entries: {list}"
+        );
+        let edited = client
+            .put(format!("{url}/github/example-org/tool"))
+            .header("x-mirrorwatch", "1")
+            .json(&json!({"note": "edited", "releases": true}))
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(edited.status().as_u16(), 204, "edited");
+        let removed = client
+            .delete(format!("{url}/huggingface/example-lab/tiny"))
+            .header("x-mirrorwatch", "1")
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(removed.status().as_u16(), 204, "removed");
+        let settings = client
+            .put(format!("http://{address}/api/settings"))
+            .header("x-mirrorwatch", "1")
+            .json(&json!({"interval_minutes": 30, "min_free_gb": 20, "reserve_gb": 5, "zstd_level": 25}))
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(settings.status().as_u16(), 400, "zstd 25 is out of range");
+
+        let config = Config::load(&config_path).expect("the file stays valid");
+        let entries = config.entries();
+        assert_eq!(entries.len(), 1, "only the repository is left");
+        assert_eq!(
+            entries[0].note.as_deref(),
+            Some("edited"),
+            "the note changed"
+        );
+        assert!(entries[0].releases, "releases turned on");
+        assert_eq!(config.zstd_level, 3, "the refused settings weren't written");
+    });
+}
+
+#[test]
+fn the_web_ui_falls_back_to_its_index_for_its_own_routes() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let web = harness.dir.path().join("web");
+        fs::create_dir_all(web.join("assets")).expect("the web directory");
+        fs::write(web.join("index.html"), "<main id=app></main>").expect("the index");
+        fs::write(web.join("assets/app.js"), "console.log(1)").expect("a script");
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, Some(web)).await;
+
+        assert_eq!(
+            get_bytes(address, "/items/github/a/b").await,
+            b"<main id=app></main>",
+            "a UI route"
+        );
+        assert_eq!(
+            get_bytes(address, "/assets/app.js").await,
+            b"console.log(1)",
+            "a built file"
+        );
+        assert_eq!(
+            status_of(address, "/api/nothing").await,
+            404,
+            "the API doesn't fall back"
         );
     });
 }

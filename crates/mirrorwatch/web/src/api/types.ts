@@ -1,0 +1,235 @@
+// The JSON the service's `/api` returns and accepts. `crates/mirrorwatch_core/src/web_api.rs`
+// is the other side; change both together.
+
+export type Kind = "github" | "huggingface";
+export type Availability = "unknown" | "available" | "taken_down" | "gone";
+
+/** One watched item, as the overview and the item page show it. */
+export interface ItemSummary {
+    /** `github:owner/name` or `huggingface:owner/name`. */
+    key: string;
+    kind: Kind;
+    /** `owner/name`. */
+    name: string;
+    note: string | null;
+    /** False once the item leaves the watchlist; its copies stay. */
+    watched: boolean;
+    availability: Availability;
+    /** The reason or notice link a takedown came with. */
+    availability_detail: string | null;
+    availability_changed_at: string | null;
+    last_checked_at: string | null;
+    /** The last check that found the item up and kept what changed. */
+    last_success_at: string | null;
+    consecutive_failures: number;
+    last_error: string | null;
+    /** Git snapshots for a repository, revisions for a model. */
+    versions: number;
+    /** Release files for a repository, model files for a model. */
+    files: number;
+    /** Bytes the item's stored files take on disk, compressed. Git data isn't counted. */
+    stored_bytes: number;
+}
+
+export interface Disk {
+    free_bytes: number;
+    total_bytes: number;
+    /** Bytes under the data directory's `blobs/` and `git/`. */
+    data_bytes: number;
+    min_free_gb: number;
+    reserve_gb: number;
+}
+
+export interface Pass {
+    id: number;
+    started_at: string;
+    finished_at: string | null;
+    items: number | null;
+    failures: number | null;
+}
+
+/** `GET /api/overview` */
+export interface Overview {
+    items: ItemSummary[];
+    disk: Disk;
+    /** The newest pass, which may still be running. */
+    last_pass: Pass | null;
+    /** When the next pass starts, unless one is running or was asked for. */
+    next_pass_at: string | null;
+    interval_minutes: number;
+}
+
+export interface RefChange {
+    /** `refs/heads/main` or `refs/tags/v1.0`. */
+    ref: string;
+    /** The commit or tag it now names, or null when it was deleted upstream. */
+    oid: string | null;
+}
+
+export interface Snapshot {
+    /** Such as `20261201T184646Z`, or with `-001` when two shared a second. */
+    name: string;
+    taken_at: string;
+    changes: RefChange[];
+}
+
+export interface StoredFile {
+    sha256: string;
+    size: number;
+    stored_size: number;
+    compressed: boolean;
+}
+
+export interface ReleaseAsset extends StoredFile {
+    id: number;
+    name: string;
+}
+
+export interface Release {
+    id: number;
+    tag_name: string;
+    name: string | null;
+    body: string | null;
+    draft: boolean;
+    prerelease: boolean;
+    published_at: string | null;
+    assets: ReleaseAsset[];
+}
+
+export interface ModelFile extends StoredFile {
+    path: string;
+}
+
+export interface ModelRevision {
+    revision: string;
+    first_seen_at: string;
+    /** Null while some of its files aren't kept yet. */
+    completed_at: string | null;
+    files: ModelFile[];
+}
+
+/** `GET /api/items/{kind}/{owner}/{name}`. Snapshots and revisions are newest first. */
+export type ItemDetail =
+    | (ItemSummary & {
+          kind: "github";
+          releases_kept: boolean;
+          snapshots: Snapshot[];
+          releases: Release[];
+      })
+    | (ItemSummary & {
+          kind: "huggingface";
+          revisions: ModelRevision[];
+      });
+
+/** A ref as it stood at a snapshot: `GET .../refs?snapshot=<name>`, or the newest without it. */
+export interface RefState {
+    ref: string;
+    oid: string;
+    /** The snapshot that kept this value. */
+    snapshot: string;
+}
+
+/** `GET .../tree?oid=<commit>&path=<dir>`, with `path` empty for the root. */
+export interface TreeEntry {
+    name: string;
+    path: string;
+    type: "tree" | "blob" | "commit";
+    /** Null for a directory or a submodule. */
+    size: number | null;
+}
+
+/** `GET .../blob?oid=<commit>&path=<file>` */
+export interface BlobView {
+    path: string;
+    size: number;
+    /** True when the file holds a NUL byte in its first 8 KiB, so it isn't shown as text. */
+    binary: boolean;
+    /** The text, cut at 1 MiB; null for a binary file. */
+    text: string | null;
+    truncated: boolean;
+}
+
+export interface Commit {
+    oid: string;
+    parents: string[];
+    author: string;
+    authored_at: string;
+    subject: string;
+}
+
+/** `GET .../log?oid=<commit>&skip=<n>`: up to 50 commits, newest first. */
+export interface Log {
+    commits: Commit[];
+    more: boolean;
+}
+
+/**
+ * `GET .../commit?oid=<commit>` gives the commit's own changes against its first parent, and
+ * `GET .../compare?from=<oid>&to=<oid>` the changes between two commits, such as a branch before
+ * and after a force-push. `patch` is unified diff text for `@pierre/diffs`, cut at 2 MiB.
+ */
+export interface Patch {
+    commit: Commit | null;
+    patch: string;
+    truncated: boolean;
+}
+
+export interface WatchlistEntry {
+    kind: Kind;
+    name: string;
+    note: string | null;
+    /** GitHub only. */
+    releases: boolean;
+}
+
+export interface Settings {
+    interval_minutes: number;
+    min_free_gb: number;
+    reserve_gb: number;
+    zstd_level: number;
+}
+
+/** `GET /api/watchlist` */
+export interface Watchlist {
+    entries: WatchlistEntry[];
+    settings: Settings;
+}
+
+export interface Alert {
+    id: number;
+    item_key: string | null;
+    created_at: string;
+    message: string;
+    delivered_at: string | null;
+}
+
+/** Every error answer: `{ "error": "..." }` with a 4xx or 5xx status. */
+export interface ApiError {
+    error: string;
+}
+
+/*
+ * Requests that change something send `Content-Type: application/json` and the header
+ * `X-Mirrorwatch: 1`; the service refuses them otherwise.
+ *
+ * GET    /api/overview
+ * GET    /api/items/{kind}/{owner}/{name}
+ * GET    /api/items/github/{owner}/{name}/refs[?snapshot=]
+ * GET    /api/items/github/{owner}/{name}/tree?oid=&path=
+ * GET    /api/items/github/{owner}/{name}/blob?oid=&path=
+ * GET    /api/items/github/{owner}/{name}/raw?oid=&path=            download one file
+ * GET    /api/items/github/{owner}/{name}/archive?oid=              download a .tar.gz of a commit
+ * GET    /api/items/github/{owner}/{name}/bundle                    download a git bundle of every snapshot
+ * GET    /api/items/github/{owner}/{name}/log?oid=&skip=
+ * GET    /api/items/github/{owner}/{name}/commit?oid=
+ * GET    /api/items/github/{owner}/{name}/compare?from=&to=
+ * GET    /api/blobs/{sha256}?name=<file name>[&inline=1]           a stored release or model file
+ * GET    /api/alerts
+ * GET    /api/passes
+ * POST   /api/passes                                               start a pass now: 202
+ * GET    /api/watchlist
+ * POST   /api/watchlist                  WatchlistEntry             add: 201
+ * PUT    /api/watchlist/{kind}/{owner}/{name}  { note, releases }   edit
+ * DELETE /api/watchlist/{kind}/{owner}/{name}                       stop watching; copies stay
+ * PUT    /api/settings                   Settings
+ */
