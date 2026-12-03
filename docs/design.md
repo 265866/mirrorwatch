@@ -23,12 +23,13 @@ branch, or a revision that came and went between passes, isn't kept.
 ## Architecture
 
 `crates/mirrorwatch` is the binary: `run` (the default) starts the service, `health` is the
-container's healthcheck, `--version` prints the version. Everything else is in
+container's healthcheck, `test-alert` sends one sample card straight to the webhook, and
+`--version` prints the version. Everything else is in
 `crates/mirrorwatch_core`:
 
 | Module | Owns |
 | --- | --- |
-| `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. |
+| `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. `dashboard_url`, when set, must be an `http` or `https` URL. |
 | `secrets` | `GITHUB_TOKEN`, `HF_TOKEN` and `DISCORD_WEBHOOK_URL`, which no log or `Debug` prints. |
 | `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
 | `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
@@ -39,7 +40,8 @@ container's healthcheck, `--version` prints the version. Everything else is in
 | `download`, `blob_store` | Streaming a file to disk while hashing it, and storing it by digest. |
 | `database` | `mirrorwatch.db`: the schema and every query. |
 | `availability` | The availability states and which change alerts. |
-| `discord_webhook` | Posting an alert. |
+| `alert_card` | What an alert says, apart from where it goes, and the card for each event. |
+| `discord_webhook` | Posting an alert as a Discord card, with retries. |
 | `web_api`, `web_settings` | The dashboard's HTTP server: the JSON API, downloads, and the built web UI. |
 | `dashboard_query` | The dashboard's read-only queries over `mirrorwatch.db`. |
 | `git_reader` | Trees, files, history, diffs and downloads read from a mirror, for the dashboard. |
@@ -63,7 +65,9 @@ A pass for a GitHub repository:
    its commits stay in the earlier snapshot. A moved ref is recorded as forced when its new commit
    doesn't contain the old one (`git merge-base --is-ancestor`, on the peeled commits). When git
    can't tell, the sync still succeeds: it logs a warning and leaves `forced` unknown, and the
-   next pass fills it in.
+   next pass fills it in. When a sync records forced moves, one force-push alert covering them
+   all is queued in the same transaction as the ref changes, with the commits each dropped
+   (`git rev-list <old> --not <new>`, counted up to 50).
 4. `git lfs fetch --all` for the changed refs, when one of their `.gitattributes` uses LFS. The
    database records the snapshot first, and marks the LFS fetch owed until it succeeds; an owed
    fetch is retried every pass for all refs, without a new snapshot, and fails the check until it
@@ -98,8 +102,25 @@ the pass ends or the loop is waiting. That check counts failures and alerts as a
 isn't recorded as a pass, so the dashboard's last pass stays the last full one, and it doesn't move
 the next pass, whose time is fixed when the last one ends.
 
-Alerts go into the `alerts` table first and are sent after each item, oldest first. One that
-Discord refuses waits for the next try.
+Alerts go into the `alerts` table first and are sent after each item, oldest first. A network
+error, a 5xx or a 429 is tried again, up to four attempts and a minute of waiting for one alert,
+honoring Discord's `retry_after`. One that still fails waits, with the alerts after it, for the
+next try.
+
+An alert is a card: a severity (critical, warning, recovered or info), a title, a Markdown
+description, and fields whose values stay structured as text, code, links and times. The table
+keeps them in `severity`, `title`, `description` and `fields` (JSON), and a Markdown summary in
+`message`. An alert queued before schema version 5 has only `message`, and is sent as an info card
+whose description is that message. Discord gets each card as one Components V2
+container laid out as the owner's taproot lays out its alerts: the title and description beside
+the logo, a divider, the fields as `**Name** value` lines, and a footer with the alert's time.
+Times become Discord's `<t:…>` markup only there; the dashboard formats them itself. With
+`dashboard_url` set, an item's card ends with a link to its dashboard page, and a force-push
+field links the comparison of the ref before and after.
+
+The dashboard's Alerts page and its badge count alerts newer than a seen marker the service
+keeps, the id of the newest alert seen, in the `flags` table. `PUT /api/alerts/seen` only moves it
+forward, and never past the newest alert, so every device agrees on what's new.
 
 ## Decisions
 
@@ -150,7 +171,17 @@ Discord refuses waits for the next try.
   refused at start.
 - **Alerts on changes only.** An item that stays down, or keeps failing, alerts once. Failures
   alert at the third in a row, so one network error doesn't page anyone. An availability change
-  and its alert are written in one transaction, so a crash can't record one without the other.
+  and its alert are written in one transaction, so a crash can't record one without the other,
+  and so are a sync's ref changes and its force-push alert. A force-push alerts only from the sync
+  that sees it: a move filled in later, as one recorded before `forced` existed, never alerts.
+- **Alerts are stored as cards, not as Discord text.** The dashboard shows the same alerts, and
+  Discord's markup, such as `<t:…>` times, would show there as code. Storing the parts lets each
+  side render its own, and a future channel can too.
+- **The logo is fetched by URL.** Discord reads the avatar and the thumbnail from
+  `crates/mirrorwatch_core/assets/mirrorwatch.png` on `main` at GitHub, so alerts need no upload
+  and work from a server only the tailnet reaches. `crates/mirrorwatch/web/scripts/render-logo.tsx`
+  renders it from the dashboard's `IconMark`, and a test fails when the mark changes without a new
+  render. The file must not move: posted messages keep pointing at it.
 - **One item at a time.** Requests go out one at a time, as GitHub asks. A large model download
   delays the items after it until it finishes, and a stopped download starts over at the next
   pass.

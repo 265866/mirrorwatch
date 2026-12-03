@@ -6,9 +6,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
 
+use crate::alert_card::{AlertCard, Kept};
 use crate::availability::{Availability, Observation};
 use crate::config::Entry;
 use crate::sha256_digest::Sha256Digest;
@@ -129,7 +130,17 @@ ALTER TABLE items ADD COLUMN git_bytes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE items ADD COLUMN failing_since TEXT;
 UPDATE items SET failing_since = last_checked_at WHERE consecutive_failures > 0;
 ",
+    r"
+ALTER TABLE alerts ADD COLUMN severity TEXT
+    CHECK (severity IN ('critical', 'warning', 'recovered', 'info'));
+ALTER TABLE alerts ADD COLUMN title TEXT;
+ALTER TABLE alerts ADD COLUMN description TEXT;
+ALTER TABLE alerts ADD COLUMN fields TEXT;
+",
 ];
+
+/// The flag that holds the id of the newest alert the owner has seen, on any device.
+const ALERTS_SEEN_FLAG: &str = "alerts_seen_through";
 
 /// The connection pool to `mirrorwatch.db`.
 #[derive(Debug, Clone)]
@@ -223,8 +234,23 @@ pub struct BlobRecord {
 pub struct PendingAlert {
     /// Its row.
     pub id: i64,
-    /// What it says.
+    /// The item it's about, or `None` for a service alert.
+    pub item_key: Option<String>,
+    /// When it was queued.
+    pub created_at: Timestamp,
+    /// Its summary, as the `message` column holds it.
     pub message: String,
+    /// Its card. An alert queued before cards existed gets [`AlertCard::legacy`].
+    pub card: AlertCard,
+}
+
+/// The current run of failed checks of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureRun {
+    /// Failed checks in a row.
+    pub count: u32,
+    /// When the first of them ran.
+    pub since: Option<Timestamp>,
 }
 
 /// Stores a size in an `INTEGER` column, which holds a signed 64-bit number.
@@ -358,7 +384,7 @@ impl Database {
         &self,
         key: &str,
         observation: &Observation,
-        alert: Option<&str>,
+        alert: Option<&AlertCard>,
         now: Timestamp,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await?;
@@ -375,8 +401,8 @@ impl Database {
         .bind(now.rfc3339())
         .execute(&mut *transaction)
         .await?;
-        if let Some(message) = alert {
-            insert_alert(&mut transaction, Some(key), message, now).await?;
+        if let Some(card) = alert {
+            insert_alert(&mut transaction, Some(key), card, now).await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -419,7 +445,12 @@ impl Database {
     /// # Errors
     ///
     /// Fails on a database error.
-    pub async fn record_success(&self, key: &str, recovered: &str, now: Timestamp) -> Result<()> {
+    pub async fn record_success(
+        &self,
+        key: &str,
+        recovered: &AlertCard,
+        now: Timestamp,
+    ) -> Result<()> {
         let mut transaction = self.pool.begin().await?;
         let alerted: bool = sqlx::query_scalar("SELECT failure_alerted FROM items WHERE key = ?")
             .bind(key)
@@ -441,30 +472,40 @@ impl Database {
         Ok(())
     }
 
-    /// Records a failed check, and returns how many have failed in a row. The first failure of
-    /// a run sets `failing_since`, and the ones after keep it; any check that doesn't fail clears
-    /// it.
+    /// Records a failed check, and returns the run of failures it continues or starts. The
+    /// first failure of a run sets `failing_since`, and the ones after keep it; any check that
+    /// doesn't fail clears it.
     ///
     /// # Errors
     ///
     /// Fails on a database error.
-    pub async fn record_failure(&self, key: &str, error: &str, now: Timestamp) -> Result<u32> {
-        let failures: i64 = sqlx::query_scalar(
+    pub async fn record_failure(
+        &self,
+        key: &str,
+        error: &str,
+        now: Timestamp,
+    ) -> Result<FailureRun> {
+        let row = sqlx::query(
             "UPDATE items SET consecutive_failures = consecutive_failures + 1, last_error = ?2,
                  last_checked_at = ?3,
                  failing_since = CASE WHEN consecutive_failures = 0 OR failing_since IS NULL
                      THEN ?3 ELSE failing_since END
-             WHERE key = ?1 RETURNING consecutive_failures",
+             WHERE key = ?1 RETURNING consecutive_failures, failing_since",
         )
         .bind(key)
         .bind(error)
         .bind(now.rfc3339())
         .fetch_one(&self.pool)
         .await?;
-        Ok(u32::try_from(failures).unwrap_or(u32::MAX))
+        let failures: i64 = row.try_get("consecutive_failures")?;
+        let since: Option<String> = row.try_get("failing_since")?;
+        Ok(FailureRun {
+            count: u32::try_from(failures).unwrap_or(u32::MAX),
+            since: since.as_deref().map(Timestamp::parse_rfc3339).transpose()?,
+        })
     }
 
-    /// Queues `message` for the current run of failures unless that run already alerted, and
+    /// Queues `card` for the current run of failures unless that run already alerted, and
     /// marks it alerted, in one transaction, so it alerts exactly once.
     ///
     /// # Errors
@@ -473,7 +514,7 @@ impl Database {
     pub async fn alert_failures_once(
         &self,
         key: &str,
-        message: &str,
+        card: &AlertCard,
         now: Timestamp,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await?;
@@ -484,7 +525,7 @@ impl Database {
         .execute(&mut *transaction)
         .await?;
         if marked.rows_affected() == 1 {
-            insert_alert(&mut transaction, Some(key), message, now).await?;
+            insert_alert(&mut transaction, Some(key), card, now).await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -529,8 +570,24 @@ impl Database {
         Ok(())
     }
 
-    /// Records the refs a snapshot changed and, when `owes_lfs`, that a Git LFS fetch is owed
-    /// for them, in one transaction, so a stop between the two can't forget the fetch.
+    /// The snapshot that recorded the ref's current value, or `None` when it was never recorded.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn latest_snapshot(&self, key: &str, ref_name: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT MAX(snapshot) FROM git_ref_changes WHERE item_key = ? AND ref_name = ?",
+        )
+        .bind(key)
+        .bind(ref_name)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Records the refs a snapshot changed, that a Git LFS fetch is owed for them when
+    /// `owes_lfs`, and queues `alert`, such as a force-push's, in one transaction, so a stop
+    /// between them can't forget the fetch or lose the alert.
     ///
     /// # Errors
     ///
@@ -541,6 +598,8 @@ impl Database {
         snapshot: &str,
         changes: &[RefChange],
         owes_lfs: bool,
+        alert: Option<&AlertCard>,
+        now: Timestamp,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await?;
         if owes_lfs {
@@ -561,6 +620,9 @@ impl Database {
             .bind(change.forced)
             .execute(&mut *transaction)
             .await?;
+        }
+        if let Some(card) = alert {
+            insert_alert(&mut transaction, Some(key), card, now).await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -621,6 +683,31 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// What is kept of the item: snapshots and release files of a repository, revisions and
+    /// files of a model.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn kept(&self, key: &str) -> Result<Kept> {
+        let row = sqlx::query(
+            "SELECT
+                 (SELECT COUNT(DISTINCT snapshot) FROM git_ref_changes WHERE item_key = ?1)
+                     + (SELECT COUNT(*) FROM model_revisions WHERE item_key = ?1) AS versions,
+                 (SELECT COUNT(*) FROM release_assets WHERE item_key = ?1)
+                     + (SELECT COUNT(*) FROM model_files WHERE item_key = ?1) AS files",
+        )
+        .bind(key)
+        .fetch_one(&self.pool)
+        .await?;
+        let versions: i64 = row.try_get("versions")?;
+        let files: i64 = row.try_get("files")?;
+        Ok(Kept {
+            versions: u64::try_from(versions)?,
+            files: u64::try_from(files)?,
+        })
     }
 
     /// Records the bytes the item's git mirror takes on disk.
@@ -869,31 +956,70 @@ impl Database {
     pub async fn queue_alert(
         &self,
         key: Option<&str>,
-        message: &str,
+        card: &AlertCard,
         now: Timestamp,
     ) -> Result<()> {
         let mut connection = self.pool.acquire().await?;
-        insert_alert(&mut connection, key, message, now).await
+        insert_alert(&mut connection, key, card, now).await
     }
 
     /// Alerts not delivered yet, oldest first.
     ///
     /// # Errors
     ///
-    /// Fails on a database error.
+    /// Fails on a database error, or a stored card or time the database can't hold.
     pub async fn pending_alerts(&self) -> Result<Vec<PendingAlert>> {
-        let rows =
-            sqlx::query("SELECT id, message FROM alerts WHERE delivered_at IS NULL ORDER BY id")
-                .fetch_all(&self.pool)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT id, item_key, created_at, message, severity, title, description, fields
+             FROM alerts WHERE delivered_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         let mut alerts = Vec::with_capacity(rows.len());
         for row in rows {
+            let item_key: Option<String> = row.try_get("item_key")?;
+            let message: String = row.try_get("message")?;
+            let card = stored_card(&row)?
+                .unwrap_or_else(|| AlertCard::legacy(item_key.as_deref(), &message));
             alerts.push(PendingAlert {
                 id: row.try_get("id")?,
-                message: row.try_get("message")?,
+                created_at: Timestamp::parse_rfc3339(row.try_get("created_at")?)?,
+                item_key,
+                message,
+                card,
             });
         }
         Ok(alerts)
+    }
+
+    /// Moves the newest alert the owner has seen forward to `through`, never back and never past
+    /// the newest alert there is, and returns where it stands.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn mark_alerts_seen(&self, through: i64) -> Result<i64> {
+        let mut transaction = self.pool.begin().await?;
+        let newest: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM alerts")
+            .fetch_one(&mut *transaction)
+            .await?;
+        let seen = read_seen(&mut transaction).await?;
+        let moved = seen.max(through.min(newest));
+        if moved != seen {
+            write_flag(&mut transaction, ALERTS_SEEN_FLAG, Some(&moved.to_string())).await?;
+        }
+        transaction.commit().await?;
+        Ok(moved)
+    }
+
+    /// The id of the newest alert the owner has seen, or 0 when none.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn alerts_seen_through(&self) -> Result<i64> {
+        let mut connection = self.pool.acquire().await?;
+        read_seen(&mut connection).await
     }
 
     /// Marks an alert delivered.
@@ -910,7 +1036,7 @@ impl Database {
         Ok(())
     }
 
-    /// Queues `message` and sets the service-wide flag `name` to `value`, or clears it with
+    /// Queues `card` and sets the service-wide flag `name` to `value`, or clears it with
     /// `None`, in one transaction, so the flag that stops a repeat can't be lost from its alert.
     ///
     /// # Errors
@@ -918,13 +1044,13 @@ impl Database {
     /// Fails on a database error.
     pub async fn alert_and_set_flag(
         &self,
-        message: &str,
+        card: &AlertCard,
         name: &str,
         value: Option<&str>,
         now: Timestamp,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await?;
-        insert_alert(&mut transaction, None, message, now).await?;
+        insert_alert(&mut transaction, None, card, now).await?;
         write_flag(&mut transaction, name, value).await?;
         transaction.commit().await?;
         Ok(())
@@ -989,20 +1115,50 @@ impl Database {
     }
 }
 
-/// Adds an alert to the queue.
+/// Adds an alert to the queue: its card, and the card's summary in `message`, which anything
+/// that reads only that column still understands.
 async fn insert_alert(
     connection: &mut SqliteConnection,
     key: Option<&str>,
-    message: &str,
+    card: &AlertCard,
     now: Timestamp,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO alerts (item_key, created_at, message) VALUES (?, ?, ?)")
-        .bind(key)
-        .bind(now.rfc3339())
-        .bind(message)
-        .execute(&mut *connection)
-        .await?;
+    sqlx::query(
+        "INSERT INTO alerts (item_key, created_at, message, severity, title, description, fields)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(key)
+    .bind(now.rfc3339())
+    .bind(card.summary())
+    .bind(card.severity.as_str())
+    .bind(&card.title)
+    .bind(&card.description)
+    .bind(card.fields_json()?)
+    .execute(&mut *connection)
+    .await?;
     Ok(())
+}
+
+/// The card in an alert row's `severity`, `title`, `description` and `fields`, or `None` for
+/// an alert from before cards.
+pub(crate) fn stored_card(row: &SqliteRow) -> Result<Option<AlertCard>> {
+    let severity: Option<String> = row.try_get("severity")?;
+    let fields: Option<String> = row.try_get("fields")?;
+    AlertCard::from_columns(
+        severity.as_deref(),
+        row.try_get("title")?,
+        row.try_get("description")?,
+        fields.as_deref(),
+    )
+}
+
+/// The seen marker, 0 when unset or unreadable as a number.
+async fn read_seen(connection: &mut SqliteConnection) -> Result<i64> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM flags WHERE name = ?")
+        .bind(ALERTS_SEEN_FLAG)
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(value.and_then(|value| value.parse().ok()).unwrap_or(0))
 }
 
 /// Sets a service-wide flag, or clears it with `None`.

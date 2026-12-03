@@ -236,12 +236,47 @@ export interface Watchlist {
     settings: Settings;
 }
 
+/** How much an alert asks for attention: critical (taken down, gone, low disk), warning (failing, force-pushed, configuration), recovered, or info. */
+export type Severity = "critical" | "warning" | "recovered" | "info";
+
+/** One piece of a field's value. A time is RFC 3339, for the dashboard's own formatter; Discord's `<t:…>` markup never reaches the API. */
+export type AlertPart =
+    | { type: "text"; text: string }
+    | { type: "code"; text: string }
+    | { type: "link"; label: string; url: string }
+    | { type: "time"; at: string };
+
+export interface AlertField {
+    name: string;
+    value: AlertPart[];
+    /** A dashboard page that shows more, such as a force-push's compare view; absent when none. */
+    dashboard?: { label: string; path: string };
+}
+
+/** An alert as the card Discord shows: a title, a Markdown description, then labelled fields. */
+export interface AlertCard {
+    severity: Severity;
+    title: string;
+    /** Markdown, or "". */
+    description: string;
+    fields: AlertField[];
+}
+
 export interface Alert {
     id: number;
     item_key: string | null;
     created_at: string;
+    /** The card as plain Markdown; an alert from before cards has only this. */
     message: string;
     delivered_at: string | null;
+    /** Null for an alert from before cards. */
+    card: AlertCard | null;
+}
+
+/** `GET /api/alerts`: the newest 500, newest first, and the id of the newest alert seen on any device (0 when none). */
+export interface Alerts {
+    alerts: Alert[];
+    seen_through: number;
 }
 
 /** Whether a name exists on a site: "unknown" when the site couldn't be asked (rate limit, network). */
@@ -279,7 +314,9 @@ export interface ApiError {
  * GET    /api/items/huggingface/{owner}/{name}/revisions/{revision}/archive
  *                                                                  download a .tar of the revision's kept files, at their paths
  * GET    /api/lookup?name=<owner/name>                             Lookup
- * GET    /api/alerts
+ * GET    /api/alerts                                               Alerts
+ * PUT    /api/alerts/seen                { through }               move the shared seen marker forward to alert id `through`;
+ *                                                                  never back, never past the newest: { seen_through }
  * GET    /api/passes
  * POST   /api/passes                                               start a pass now: 202
  * POST   /api/items/{kind}/{owner}/{name}/check                    check this one item now: 202;

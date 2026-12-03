@@ -14,6 +14,11 @@ reserve_gb = 10
 # zstd level for stored release and model files, 1 to 19. Files that don't shrink stay as they are.
 zstd_level = 9
 
+# Where you open the dashboard, such as http://100.64.0.1:3006. When set, each alert about an item
+# ends with a link to its page there, and a force-push alert links the comparison of each ref
+# before and after. Off unless set; the dashboard can't change it.
+# dashboard_url = "http://100.64.0.1:3006"
+
 # One block per GitHub repository. mirrorwatch keeps every branch and tag it sees, including
 # history that is later force-pushed away, plus every release file unless `releases = false`.
 [[github]]

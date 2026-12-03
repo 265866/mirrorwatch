@@ -1,6 +1,6 @@
 //! One pass over the watchlist: check each item, keep what changed, and alert on what matters.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::Duration;
 
@@ -8,12 +8,13 @@ use anyhow::{Result, bail};
 use reqwest::Client;
 use tokio::task;
 
-use crate::availability::{self, Availability, Observation};
+use crate::alert_card::{AlertCard, DROPPED_LIMIT, ForcedMove};
+use crate::availability::{self, Availability, Change, Observation};
 use crate::blob_store::BlobStore;
 use crate::check_requests::CheckRequests;
 use crate::config::{Config, Entry};
-use crate::database::{BlobRecord, Database, ItemState, ReleaseRecord};
-use crate::discord_webhook::DiscordWebhook;
+use crate::database::{BlobRecord, Database, ItemState, RefChange, ReleaseRecord};
+use crate::discord_webhook::{Delivery, DiscordWebhook};
 use crate::disk_space;
 use crate::download::{self, GitBlobId};
 use crate::git_mirror::{GitMirror, LfsRefs};
@@ -127,10 +128,9 @@ impl Archiver {
                 &config.endpoints.huggingface,
                 secrets.huggingface_token.clone(),
             ),
-            discord: secrets
-                .discord_webhook_url
-                .clone()
-                .map(|url| DiscordWebhook::new(http, url)),
+            discord: secrets.discord_webhook_url.clone().map(|url| {
+                DiscordWebhook::new(http, url).with_dashboard(config.dashboard_url.clone())
+            }),
             config,
             database,
         })
@@ -210,9 +210,10 @@ impl Archiver {
         let state = self.database.item_state(&key).await?;
         let result = match &entry.item {
             WatchedItem::GitHub(repo) => {
-                self.check_github(&key, repo, entry.releases, &state).await
+                self.check_github(&entry.item, repo, entry.releases, &state)
+                    .await
             }
-            WatchedItem::HuggingFace(model) => self.check_model(&key, model, &state).await,
+            WatchedItem::HuggingFace(model) => self.check_model(&entry.item, model, &state).await,
         };
         if let WatchedItem::GitHub(repo) = &entry.item {
             self.measure_mirror(&key, repo).await?;
@@ -220,7 +221,7 @@ impl Archiver {
         let now = Timestamp::now();
         match result {
             Ok(Checked::Kept) => {
-                let recovered = format!("**{key}** is being kept again.");
+                let recovered = AlertCard::kept_again(&entry.item);
                 self.database.record_success(&key, &recovered, now).await?;
                 Ok(true)
             }
@@ -231,13 +232,10 @@ impl Archiver {
             Err(error) => {
                 let error = format!("{error:#}");
                 tracing::warn!(item = %key, %error, "the check failed");
-                let failures = self.database.record_failure(&key, &error, now).await?;
-                if failures >= FAILURES_BEFORE_ALERT {
-                    let message =
-                        format!("**{key}** failed {failures} checks in a row. Last error: {error}");
-                    self.database
-                        .alert_failures_once(&key, &message, now)
-                        .await?;
+                let run = self.database.record_failure(&key, &error, now).await?;
+                if run.count >= FAILURES_BEFORE_ALERT {
+                    let card = AlertCard::failing(&entry.item, run.count, &error, run.since);
+                    self.database.alert_failures_once(&key, &card, now).await?;
                 }
                 Ok(false)
             }
@@ -248,23 +246,30 @@ impl Archiver {
     /// whether to go on and keep what changed.
     async fn observe(
         &self,
-        key: &str,
+        item: &WatchedItem,
         state: &ItemState,
         observation: &Observation,
     ) -> Result<Checked> {
-        let alert =
-            availability::change_alert(key, state.availability, observation).map(|message| {
-                if observation.availability == Availability::Available {
-                    return message;
-                }
+        let key = item.key();
+        let alert = match availability::change(state.availability, observation.availability) {
+            None => None,
+            Some(Change::Back) => Some(AlertCard::available_again(item)),
+            Some(down) => {
+                let kept = self.database.kept(&key).await?;
                 let last = state
                     .last_success_at
                     .as_deref()
-                    .unwrap_or("never; no copy was kept");
-                format!("{message}\nLast successful copy: {last}")
-            });
+                    .map(Timestamp::parse_rfc3339)
+                    .transpose()?;
+                Some(if down == Change::Gone {
+                    AlertCard::gone(item, kept, last)
+                } else {
+                    AlertCard::taken_down(item, observation.detail.as_deref(), kept, last)
+                })
+            }
+        };
         self.database
-            .observe(key, observation, alert.as_deref(), Timestamp::now())
+            .observe(&key, observation, alert.as_ref(), Timestamp::now())
             .await?;
         Ok(if observation.availability == Availability::Available {
             Checked::Kept
@@ -275,11 +280,12 @@ impl Archiver {
 
     async fn check_github(
         &self,
-        key: &str,
+        item: &WatchedItem,
         repo: &RepoName,
         releases: bool,
         state: &ItemState,
     ) -> Result<Checked> {
+        let key = &item.key();
         let observation = match self.github.repo_status(repo).await? {
             RepoStatus::Available { full_name } => {
                 if !full_name.eq_ignore_ascii_case(&repo.to_string()) {
@@ -308,7 +314,7 @@ impl Archiver {
                 detail: None,
             },
         };
-        if self.observe(key, state, &observation).await? == Checked::Down {
+        if self.observe(item, state, &observation).await? == Checked::Down {
             return Ok(Checked::Down);
         }
         self.ensure_space(0)?;
@@ -321,8 +327,18 @@ impl Archiver {
         let mut lfs_owed = owed_before;
         if let Some(snapshot) = &sync.snapshot {
             let newly_owed = sync.uses_lfs && !owed_before;
+            let alert = self
+                .force_push_alert(key, repo, &known, &sync.changes)
+                .await?;
             self.database
-                .record_ref_changes(key, snapshot, &sync.changes, newly_owed)
+                .record_ref_changes(
+                    key,
+                    snapshot,
+                    &sync.changes,
+                    newly_owed,
+                    alert.as_ref(),
+                    Timestamp::now(),
+                )
                 .await?;
             tracing::info!(item = %key, %snapshot, refs = sync.changes.len(), "kept a snapshot");
             lfs_owed |= newly_owed;
@@ -454,7 +470,13 @@ impl Archiver {
         Ok(())
     }
 
-    async fn check_model(&self, key: &str, model: &RepoName, state: &ItemState) -> Result<Checked> {
+    async fn check_model(
+        &self,
+        item: &WatchedItem,
+        model: &RepoName,
+        state: &ItemState,
+    ) -> Result<Checked> {
+        let key = &item.key();
         let (observation, info) = match self.huggingface.model_status(model).await? {
             ModelStatus::Available(info) => (
                 Observation {
@@ -478,7 +500,7 @@ impl Archiver {
                 None,
             ),
         };
-        let checked = self.observe(key, state, &observation).await?;
+        let checked = self.observe(item, state, &observation).await?;
         let Some(info) = info else {
             return Ok(checked);
         };
@@ -594,6 +616,49 @@ impl Archiver {
         Ok(())
     }
 
+    /// The alert for the refs a sync found forced, or `None` when it found none. Only a ref that
+    /// moved counts: a new or deleted ref is never forced, and a move git couldn't judge stays
+    /// unknown and never alerts, even once a later pass fills it in.
+    async fn force_push_alert(
+        &self,
+        key: &str,
+        repo: &RepoName,
+        known: &BTreeMap<String, String>,
+        changes: &[RefChange],
+    ) -> Result<Option<AlertCard>> {
+        let mut moves = Vec::new();
+        for change in changes {
+            let (Some(true), Some(oid), Some(previous)) =
+                (change.forced, &change.oid, known.get(&change.name))
+            else {
+                continue;
+            };
+            let dropped = match self
+                .git
+                .dropped_commits(repo, previous, oid, DROPPED_LIMIT + 1)
+                .await
+            {
+                Ok(count) => Some(count),
+                Err(error) => {
+                    tracing::warn!(
+                        %repo,
+                        error = format!("{error:#}"),
+                        "couldn't count the commits a force-push dropped"
+                    );
+                    None
+                }
+            };
+            moves.push(ForcedMove {
+                ref_name: change.name.clone(),
+                from: previous.clone(),
+                to: oid.clone(),
+                dropped,
+                kept_in: self.database.latest_snapshot(key, &change.name).await?,
+            });
+        }
+        Ok((!moves.is_empty()).then(|| AlertCard::force_pushed(repo, &moves)))
+    }
+
     /// Fills in `forced` for every recorded move of a ref that doesn't have it yet: those kept
     /// before mirrorwatch recorded it, and those git couldn't judge at the time. Items that are
     /// down or no longer watched are included, since their history still shows. A move git
@@ -639,21 +704,14 @@ impl Archiver {
         let alerted = self.database.flag(LOW_DISK_FLAG).await?.is_some();
         let now = Timestamp::now();
         if low && !alerted {
-            let message = format!(
-                "Free space on the data disk is down to {}, below the {} GB `min_free_gb`.",
-                disk_space::gigabytes(free),
-                self.config.min_free_gb
-            );
+            let card = AlertCard::low_disk(free, self.config.min_free_gb);
             self.database
-                .alert_and_set_flag(&message, LOW_DISK_FLAG, Some(&now.rfc3339()), now)
+                .alert_and_set_flag(&card, LOW_DISK_FLAG, Some(&now.rfc3339()), now)
                 .await?;
         } else if !low && alerted {
-            let message = format!(
-                "Free space on the data disk is back to {}.",
-                disk_space::gigabytes(free)
-            );
+            let card = AlertCard::disk_recovered(free);
             self.database
-                .alert_and_set_flag(&message, LOW_DISK_FLAG, None, now)
+                .alert_and_set_flag(&card, LOW_DISK_FLAG, None, now)
                 .await?;
         }
         Ok(())
@@ -668,8 +726,13 @@ impl Archiver {
     pub async fn deliver_alerts(&self) -> Result<()> {
         for alert in self.database.pending_alerts().await? {
             tracing::warn!(alert = %alert.message, "alert");
+            let delivery = Delivery {
+                card: &alert.card,
+                item_key: alert.item_key.as_deref(),
+                created_at: alert.created_at,
+            };
             if let Some(discord) = &self.discord
-                && let Err(error) = discord.send(&alert.message).await
+                && let Err(error) = discord.send(delivery).await
             {
                 tracing::warn!(
                     error = format!("{error:#}"),

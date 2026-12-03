@@ -1,6 +1,7 @@
-//! The two ways mirrorwatch writes a time: RFC 3339 in the database, and a compact UTC form in
-//! snapshot ref names.
+//! The two ways mirrorwatch writes a time: RFC 3339 in the database and in JSON, and a compact UTC
+//! form in snapshot ref names.
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -66,9 +67,35 @@ impl Timestamp {
     }
 }
 
+impl Serialize for Timestamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.rfc3339())
+    }
+}
+
+impl<'de> Deserialize<'de> for Timestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse_rfc3339(&text).map_err(de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_holds_the_database_form() {
+        let moment = Timestamp::from_unix(1_796_150_806).unwrap();
+        let json = serde_json::to_string(&moment).unwrap();
+        assert_eq!(json, "\"2026-12-01T18:46:46Z\"", "RFC 3339 in a string");
+        let read: Timestamp = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, moment, "it reads back");
+        assert!(
+            serde_json::from_str::<Timestamp>("\"yesterday\"").is_err(),
+            "a string that isn't RFC 3339 fails"
+        );
+    }
 
     #[test]
     fn both_forms_write_utc() {

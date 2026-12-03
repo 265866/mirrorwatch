@@ -13,26 +13,29 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
 use futures::future::{self, Either};
+use mirrorwatch_core::alert_card::AlertCard;
 use mirrorwatch_core::archiver::Archiver;
 use mirrorwatch_core::availability::Availability;
 use mirrorwatch_core::blob_store::{self, BlobStore, StoredFile};
 use mirrorwatch_core::check_requests::CheckRequests;
 use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
+use mirrorwatch_core::discord_webhook::{Delivery, DiscordWebhook};
 use mirrorwatch_core::secrets::Secrets;
 use mirrorwatch_core::service;
 use mirrorwatch_core::sha256_digest::Sha256Digest;
+use mirrorwatch_core::timestamp::Timestamp;
 use mirrorwatch_core::web_api::{self, WebOptions};
 use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{AssertSqlSafe, SqlitePool};
 use tar::Archive;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -75,7 +78,12 @@ struct Fake {
     models: HashMap<String, Reply>,
     files: HashMap<String, Vec<u8>>,
     file_downloads: HashMap<String, u32>,
+    /// The text of each message Discord accepted, as [`card_text`] reads it.
     discord: Vec<String>,
+    /// Every message posted to the webhook, accepted or not.
+    posts: Vec<Posted>,
+    /// Answers for the next posts, in order; once they run out, each post is accepted.
+    discord_replies: Vec<Reply>,
     rejects_tokens: bool,
     repo_requests: u32,
     model_requests: u32,
@@ -227,14 +235,48 @@ async fn model_file(
     }
 }
 
-async fn discord(State(fake): State<Shared>, body: Bytes) -> StatusCode {
+/// A message posted to the stand-in Discord: its JSON body and its query string.
+#[derive(Debug, Clone)]
+struct Posted {
+    body: Value,
+    query: String,
+}
+
+async fn discord(State(fake): State<Shared>, RawQuery(query): RawQuery, body: Bytes) -> Response {
     let body: Value = serde_json::from_slice(&body).expect("the webhook gets JSON");
-    let content = body["content"]
-        .as_str()
-        .expect("the webhook gets content")
-        .to_owned();
-    fake.lock().discord.push(content);
-    StatusCode::NO_CONTENT
+    let mut fake = fake.lock();
+    fake.posts.push(Posted {
+        body: body.clone(),
+        query: query.unwrap_or_default(),
+    });
+    if !fake.discord_replies.is_empty() {
+        let answer = fake.discord_replies.remove(0);
+        return reply(Some(answer), &HeaderMap::new());
+    }
+    fake.discord.push(card_text(&body));
+    axum::Json(json!({"id": "1"})).into_response()
+}
+
+/// Every text a message shows, one per line: its `content`, then each text display of its
+/// components, in order.
+fn card_text(body: &Value) -> String {
+    let mut lines = Vec::new();
+    if let Some(content) = body["content"].as_str() {
+        lines.push(content.to_owned());
+    }
+    collect_text(&body["components"], &mut lines);
+    lines.join("\n")
+}
+
+fn collect_text(components: &Value, lines: &mut Vec<String>) {
+    for component in components.as_array().into_iter().flatten() {
+        if component["type"] == 10
+            && let Some(content) = component["content"].as_str()
+        {
+            lines.push(content.to_owned());
+        }
+        collect_text(&component["components"], lines);
+    }
 }
 
 /// A running dashboard and the configuration file it edits.
@@ -375,7 +417,7 @@ impl Harness {
             .await
             .expect("the database opens");
         let secrets = Secrets {
-            discord_webhook_url: Some(format!("http://{}/discord", self.address)),
+            discord_webhook_url: Some(format!("http://{}/discord?thread_id=7", self.address)),
             huggingface_token: huggingface_token.map(str::to_owned),
             ..Secrets::default()
         };
@@ -2173,6 +2215,12 @@ async fn raw_database(harness: &Harness) -> SqlitePool {
         .expect("the database opens")
 }
 
+/// Takes the alerts table back to the schema before cards, as `user_version` 4 left it.
+const ALERTS_BEFORE_CARDS: &str = "ALTER TABLE alerts DROP COLUMN severity;
+     ALTER TABLE alerts DROP COLUMN title;
+     ALTER TABLE alerts DROP COLUMN description;
+     ALTER TABLE alerts DROP COLUMN fields;";
+
 /// The stored `forced` of each recorded change to `ref_name`, oldest first.
 async fn stored_forced(pool: &SqlitePool, ref_name: &str) -> Vec<Option<bool>> {
     use sqlx::Row as _;
@@ -2258,16 +2306,18 @@ fn a_move_kept_before_forced_was_stored_is_marked_by_the_next_pass() {
         drop(harness.pass(REPO_LIST).await);
 
         let pool = raw_database(&harness).await;
-        sqlx::raw_sql(
-            "DROP INDEX git_ref_changes_forced;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "{ALERTS_BEFORE_CARDS}
+             DROP INDEX git_ref_changes_forced;
              ALTER TABLE git_ref_changes DROP COLUMN forced;
              ALTER TABLE items DROP COLUMN git_bytes;
              ALTER TABLE items DROP COLUMN failing_since;
-             PRAGMA user_version = 2;",
-        )
+             PRAGMA user_version = 2;"
+        )))
         .execute(&pool)
         .await
         .expect("the database goes back to the schema before forced");
+        let sent_before = harness.fake().posts.len();
         drop(Database::open(&harness.data().join("mirrorwatch.db")).await);
         assert_eq!(
             stored_forced(&pool, "refs/heads/main").await,
@@ -2280,6 +2330,12 @@ fn a_move_kept_before_forced_was_stored_is_marked_by_the_next_pass() {
             stored_forced(&pool, "refs/heads/main").await,
             [Some(false), Some(true)],
             "a pass with nothing new upstream fills in the move"
+        );
+        assert_eq!(
+            harness.fake().posts.len(),
+            sent_before,
+            "filling in an old move doesn't alert: {:?}",
+            harness.fake().discord
         );
         let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
         let detail = get_json(address, "/api/items/github/example-org/tool").await;
@@ -3183,11 +3239,12 @@ fn a_failing_item_from_before_failing_since_starts_at_its_last_check() {
         );
         drop(harness.pass(REPO_LIST).await);
         let pool = raw_database(&harness).await;
-        sqlx::raw_sql(
-            "ALTER TABLE items DROP COLUMN failing_since;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "{ALERTS_BEFORE_CARDS}
+             ALTER TABLE items DROP COLUMN failing_since;
              UPDATE items SET last_checked_at = '2026-01-02T03:04:05Z';
-             PRAGMA user_version = 3;",
-        )
+             PRAGMA user_version = 3;"
+        )))
         .execute(&pool)
         .await
         .expect("the database goes back to the schema before failing_since");
@@ -3198,6 +3255,491 @@ fn a_failing_item_from_before_failing_since_starts_at_its_last_check() {
             overview_item(&overview, "github:example-org/tool")["failing_since"],
             "2026-01-02T03:04:05Z",
             "the migration gives a failing item its last check as the start: {overview}"
+        );
+    });
+}
+
+/// The snapshot names the database recorded for the item, oldest first.
+async fn recorded_snapshots(harness: &Harness) -> Vec<String> {
+    let pool = raw_database(harness).await;
+    sqlx::query_scalar("SELECT DISTINCT snapshot FROM git_ref_changes ORDER BY snapshot")
+        .fetch_all(&pool)
+        .await
+        .expect("the snapshots")
+}
+
+#[test]
+fn a_force_push_alerts_once_with_its_refs_and_the_commits_it_dropped() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        let before = commit(&work, "a.txt", "second version");
+        git(&work, &["branch", "feature"]);
+        git(&work, &["push", "--quiet", "origin", "main", "feature"]);
+        harness.pass(REPO_LIST).await;
+        assert!(
+            harness.fake().posts.is_empty(),
+            "the first copy of a repository isn't a force-push"
+        );
+
+        let after = force_push_unrelated(&work, "main", "rewritten");
+        harness.pass(REPO_LIST).await;
+        harness.pass(REPO_LIST).await;
+
+        let posts = harness.fake().posts.clone();
+        assert_eq!(posts.len(), 1, "one alert for one force-push: {posts:?}");
+        let text = harness.fake().discord[0].clone();
+        assert!(
+            text.contains("### example-org/tool was force-pushed"),
+            "the title names the item: {text}"
+        );
+        let field = format!(
+            "**main** `{}` → `{}` · 2 commits dropped",
+            &before[..7],
+            &after[..7]
+        );
+        assert!(
+            text.contains(&field),
+            "a field for the ref, with what it dropped: {text}"
+        );
+        assert!(
+            !text.contains("**feature**"),
+            "a ref that didn't move isn't listed: {text}"
+        );
+        let first_snapshot = recorded_snapshots(&harness).await[0].clone();
+        assert!(
+            text.contains(&first_snapshot),
+            "it names the snapshot that keeps the old history, {first_snapshot}: {text}"
+        );
+        assert!(
+            text.contains("[example-org/tool](https://github.com/example-org/tool)")
+                || text.contains("(https://github.com/example-org/tool)"),
+            "it links the upstream page: {text}"
+        );
+        let card = &posts[0].body;
+        assert_eq!(
+            card["components"][0]["accent_color"], 0xf5_9e_0b,
+            "a warning's amber: {card}"
+        );
+        assert_eq!(
+            posts[0].query, "thread_id=7&wait=true&with_components=true",
+            "the webhook's own query stays, and Components V2's is added"
+        );
+    });
+}
+
+#[test]
+fn fast_forwards_new_and_deleted_refs_do_not_alert() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        git(&work, &["branch", "feature"]);
+        git(&work, &["tag", "-a", "-m", "release one", "v1"]);
+        git(
+            &work,
+            &["push", "--quiet", "origin", "main", "feature", "v1"],
+        );
+        harness.pass(REPO_LIST).await;
+
+        commit(&work, "a.txt", "second version");
+        git(&work, &["branch", "topic"]);
+        git(&work, &["tag", "v2"]);
+        git(&work, &["push", "--quiet", "origin", "main", "topic", "v2"]);
+        git(
+            &work,
+            &["push", "--quiet", "origin", "--delete", "feature", "v1"],
+        );
+        harness.pass(REPO_LIST).await;
+
+        assert_eq!(
+            recorded_snapshots(&harness).await.len(),
+            2,
+            "the second pass kept the changes"
+        );
+        let posts = harness.fake().posts.clone();
+        assert!(
+            posts.is_empty(),
+            "a fast-forward, new refs and deleted refs aren't force-pushes: {posts:?}"
+        );
+    });
+}
+
+#[test]
+fn a_tag_moved_off_its_history_alerts_as_a_moved_tag() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let tagged = commit(&work, "a.txt", "first version");
+        git(&work, &["tag", "v1"]);
+        git(&work, &["push", "--quiet", "origin", "main", "v1"]);
+        harness.pass(REPO_LIST).await;
+
+        git(&work, &["checkout", "--quiet", "--orphan", "elsewhere"]);
+        let moved = commit(&work, "b.txt", "unrelated");
+        git(&work, &["tag", "-f", "v1"]);
+        git(&work, &["push", "--quiet", "--force", "origin", "v1"]);
+        harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 1, "one alert: {sent:?}");
+        assert!(
+            sent[0].contains("### a tag on example-org/tool moved"),
+            "only a tag moved: {}",
+            sent[0]
+        );
+        let field = format!(
+            "**v1** `{}` → `{}` · 1 commit dropped",
+            &tagged[..7],
+            &moved[..7]
+        );
+        assert!(sent[0].contains(&field), "the tag's field: {}", sent[0]);
+    });
+}
+
+#[test]
+fn the_dropped_count_stops_at_fifty() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        imported_commits(&work, "main", 60);
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        harness.pass(REPO_LIST).await;
+        force_push_unrelated(&work, "main", "rewritten");
+        harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 1, "one alert: {sent:?}");
+        assert!(
+            sent[0].contains("· 50+ commits dropped"),
+            "the count is capped: {}",
+            sent[0]
+        );
+    });
+}
+
+#[test]
+fn an_alert_queued_before_cards_still_delivers_as_a_card() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        drop(harness.pass(REPO_LIST).await);
+        let message = "**github:example-org/tool** was taken down. Reason: dmca.";
+        let pool = raw_database(&harness).await;
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "{ALERTS_BEFORE_CARDS}
+             PRAGMA user_version = 4;
+             INSERT INTO alerts (item_key, created_at, message)
+             VALUES ('github:example-org/tool', '2026-12-01T18:46:46Z', '{message}');"
+        )))
+        .execute(&pool)
+        .await
+        .expect("an alert from before cards");
+        harness.pass(REPO_LIST).await;
+
+        let posts = harness.fake().posts.clone();
+        assert_eq!(posts.len(), 1, "the old alert is sent: {posts:?}");
+        let text = harness.fake().discord[0].clone();
+        assert_eq!(
+            text,
+            format!("### example-org/tool\n{message}\n-# mirrorwatch · <t:1796150806:f>"),
+            "a card with the item's name as the title and the old message as the description"
+        );
+        assert_eq!(
+            posts[0].body["components"][0]["accent_color"], 0x3b_82_f6,
+            "with no severity recorded, it's info"
+        );
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let alerts = get_json(address, "/api/alerts").await;
+        let alert = &alerts["alerts"][0];
+        assert_eq!(alert["message"], message, "the message as it was: {alerts}");
+        assert_eq!(
+            alert["card"],
+            Value::Null,
+            "no card for the dashboard: {alerts}"
+        );
+        assert!(
+            alert["delivered_at"].is_string(),
+            "marked delivered: {alerts}"
+        );
+    });
+}
+
+#[test]
+fn a_refused_alert_stays_queued_for_the_next_try() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        let refused = Reply::status(400, json!({"message": "Invalid Form Body", "code": 50035}));
+        harness
+            .fake()
+            .discord_replies
+            .extend([refused.clone(), refused]);
+        for _ in 0..3 {
+            harness.pass(REPO_LIST).await;
+        }
+        assert!(
+            harness.fake().discord.is_empty(),
+            "the failure alert was refused"
+        );
+        assert_eq!(
+            harness.fake().posts.len(),
+            2,
+            "a 400 isn't retried; the pass tries once after the item and once at its end"
+        );
+
+        harness.pass(REPO_LIST).await;
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 1, "the next pass delivers it: {sent:?}");
+        assert!(
+            sent[0].contains("### example-org/tool failed 3 checks in a row"),
+            "the queued card: {}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("**Last error** `"),
+            "the error as code: {}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains("**Failing since** <t:"),
+            "the start of the run as a Discord time: {}",
+            sent[0]
+        );
+    });
+}
+
+/// A webhook that records each wait instead of sleeping, and the waits it recorded.
+struct Recording {
+    webhook: DiscordWebhook,
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the test reads the waits the webhook's callback records"
+        )
+    )]
+    waits: Arc<Mutex<Vec<Duration>>>,
+}
+
+/// A webhook at `url` that records each wait instead of sleeping.
+fn recording_webhook(url: String) -> Recording {
+    let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let recorded = waits.clone();
+    let webhook = DiscordWebhook::new(Client::new(), url).with_wait(Box::new(move |wait| {
+        recorded
+            .lock()
+            .expect("no test panics while holding the lock")
+            .push(wait);
+        Box::pin(future::ready(()))
+    }));
+    Recording { webhook, waits }
+}
+
+fn waits_of(waits: &Mutex<Vec<Duration>>) -> Vec<Duration> {
+    waits
+        .lock()
+        .expect("no test panics while holding the lock")
+        .clone()
+}
+
+#[test]
+fn delivery_retries_server_errors_and_rate_limits() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let card = AlertCard::sample(Timestamp::from_unix(1_796_150_806).expect("a time"));
+        let delivery = Delivery {
+            card: &card,
+            item_key: None,
+            created_at: Timestamp::from_unix(1_796_150_806).expect("a time"),
+        };
+        let url = format!("http://{}/discord", harness.address);
+
+        harness.fake().discord_replies.extend([
+            Reply::status(503, json!({"message": "upstream"})),
+            Reply::status(429, json!({"message": "slow down", "retry_after": 1.5})),
+        ]);
+        let Recording { webhook, waits } = recording_webhook(url.clone());
+        webhook.send(delivery).await.expect("sent on the third try");
+        assert_eq!(
+            waits_of(&waits),
+            [Duration::from_secs(2), Duration::from_millis(1500)],
+            "2 s after a 503, then the wait the 429 asked for"
+        );
+        assert_eq!(harness.fake().posts.len(), 3, "three attempts");
+        assert_eq!(harness.fake().discord.len(), 1, "one delivered");
+
+        harness
+            .fake()
+            .discord_replies
+            .extend((0..4).map(|_| Reply::status(502, json!({"message": "bad gateway"}))));
+        let Recording { webhook, waits } = recording_webhook(url.clone());
+        let error = webhook.send(delivery).await.expect_err("four 502s fail");
+        assert_eq!(
+            waits_of(&waits),
+            [
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(8)
+            ],
+            "doubling waits, then no fifth attempt"
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            "Discord answered 502 Bad Gateway: bad gateway",
+            "the last answer"
+        );
+
+        harness
+            .fake()
+            .discord_replies
+            .extend((0..2).map(|_| Reply::status(429, json!({"retry_after": 40}))));
+        let Recording { webhook, waits } = recording_webhook(url.clone());
+        let error = webhook.send(delivery).await.expect_err("too long a wait");
+        assert_eq!(
+            waits_of(&waits),
+            [Duration::from_secs(40)],
+            "a second 40 s wait would pass a minute in all"
+        );
+        assert!(format!("{error:#}").contains("429"), "{error:#}");
+
+        let closed = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let nobody = closed.local_addr().expect("the bound address");
+        drop(closed);
+        let secret = format!("http://{nobody}/api/webhooks/1/secret-token");
+        let Recording { webhook, waits } = recording_webhook(secret);
+        let error = webhook.send(delivery).await.expect_err("nobody listens");
+        assert_eq!(waits_of(&waits).len(), 3, "a network error is retried");
+        let shown = format!("{error:#}");
+        assert!(
+            shown.starts_with("couldn't reach Discord") && !shown.contains("secret-token"),
+            "the error leaves the webhook URL out: {shown}"
+        );
+    });
+}
+
+/// An answer's status and JSON.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: u16,
+    body: Value,
+}
+
+/// `PUT {path}` with a JSON body and the `headers` named, as [`post_status`] takes them.
+async fn put_json(address: SocketAddr, path: &str, body: &Value, headers: &[&str]) -> Answer {
+    let mut request = Client::new()
+        .put(format!("http://{address}{path}"))
+        .body(body.to_string());
+    for header in headers {
+        request = match *header {
+            "csrf" => request.header("x-mirrorwatch", "1"),
+            "json" => request.header("content-type", "application/json"),
+            other => panic!("no header {other:?}"),
+        };
+    }
+    let response = request.send().await.expect("the request");
+    let status = response.status().as_u16();
+    Answer {
+        status,
+        body: response.json().await.expect("a JSON answer"),
+    }
+}
+
+/// A 200 answer of `body`.
+fn ok(body: Value) -> Answer {
+    Answer { status: 200, body }
+}
+
+#[test]
+fn the_seen_marker_is_shared_and_only_moves_forward() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard { address, .. } = harness.dashboard(REPO_LIST, None).await;
+        let database = Database::open(&harness.data().join("mirrorwatch.db"))
+            .await
+            .expect("the database opens");
+        let now = Timestamp::from_unix(1_796_150_806).expect("a time");
+        for _ in 0..3 {
+            database
+                .queue_alert(None, &AlertCard::sample(now), now)
+                .await
+                .expect("an alert");
+        }
+        let alerts = get_json(address, "/api/alerts").await;
+        assert_eq!(alerts["seen_through"], 0, "nothing seen yet: {alerts}");
+        assert_eq!(
+            alerts["alerts"][0]["card"]["fields"][1]["value"],
+            json!([{"type": "time", "at": "2026-12-01T18:46:46Z"}]),
+            "a time reaches the dashboard as RFC 3339, not Discord markup: {alerts}"
+        );
+        assert_eq!(
+            alerts["alerts"][0]["card"]["severity"], "info",
+            "the severity: {alerts}"
+        );
+
+        let seen = "/api/alerts/seen";
+        let both = ["csrf", "json"];
+        assert_eq!(
+            put_json(address, seen, &json!({"through": 2}), &both).await,
+            ok(json!({"seen_through": 2})),
+            "forward"
+        );
+        assert_eq!(
+            put_json(address, seen, &json!({"through": 1}), &both).await,
+            ok(json!({"seen_through": 2})),
+            "never back"
+        );
+        assert_eq!(
+            put_json(address, seen, &json!({"through": 3}), &["json"])
+                .await
+                .status,
+            403,
+            "refused without the CSRF header"
+        );
+        assert_eq!(
+            get_json(address, "/api/alerts").await["seen_through"],
+            2,
+            "the refused request changed nothing"
+        );
+        assert_eq!(
+            put_json(address, seen, &json!({"through": 99}), &both).await,
+            ok(json!({"seen_through": 3})),
+            "never past the newest alert"
+        );
+        assert_eq!(
+            put_json(address, seen, &json!({"through": -1}), &both)
+                .await
+                .status,
+            422,
+            "a negative id isn't one"
+        );
+        assert_eq!(
+            get_json(address, "/api/alerts").await["seen_through"],
+            3,
+            "every device reads the same marker"
         );
     });
 }

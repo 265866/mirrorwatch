@@ -8,8 +8,9 @@ use std::{env, io};
 
 use futures::future;
 use mirrorwatch_core::secrets::Secrets;
-use mirrorwatch_core::service;
+use mirrorwatch_core::timestamp::Timestamp;
 use mirrorwatch_core::web_settings::WebSettings;
+use mirrorwatch_core::{discord_webhook, service};
 use tokio::runtime::Builder;
 use tokio::signal::unix::{self, SignalKind};
 use tracing_subscriber::EnvFilter;
@@ -28,6 +29,7 @@ fn main() -> anyhow::Result<ExitCode> {
         [] => run(),
         [command] if command == "run" => run(),
         [command] if command == "health" => health(),
+        [command] if command == "test-alert" => test_alert(),
         [flag] if flag == "--version" => {
             let line = mirrorwatch_core::version_line();
             writeln!(io::stdout().lock(), "{line}")?;
@@ -37,7 +39,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let name = env!("CARGO_BIN_NAME");
             writeln!(
                 io::stderr().lock(),
-                "usage: {name} [run | health | --version]"
+                "usage: {name} [run | health | test-alert | --version]"
             )?;
             Ok(ExitCode::from(2))
         }
@@ -108,5 +110,31 @@ fn health() -> anyhow::Result<ExitCode> {
     } else {
         writeln!(io::stderr().lock(), "unhealthy: no recent heartbeat")?;
         Ok(ExitCode::FAILURE)
+    }
+}
+
+/// Sends one sample card straight to `DISCORD_WEBHOOK_URL`, not through the queue, and prints
+/// `sent`, or the error, which never holds the URL. Fails when no webhook is set or Discord
+/// doesn't take the card.
+fn test_alert() -> anyhow::Result<ExitCode> {
+    use std::io::Write as _;
+
+    let Some(url) = Secrets::from_env().discord_webhook_url else {
+        writeln!(io::stderr().lock(), "DISCORD_WEBHOOK_URL isn't set")?;
+        return Ok(ExitCode::FAILURE);
+    };
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    match runtime.block_on(discord_webhook::send_sample(url, Timestamp::now())) {
+        Ok(()) => {
+            writeln!(io::stdout().lock(), "sent")?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            writeln!(
+                io::stderr().lock(),
+                "couldn't send the test alert: {error:#}"
+            )?;
+            Ok(ExitCode::FAILURE)
+        }
     }
 }

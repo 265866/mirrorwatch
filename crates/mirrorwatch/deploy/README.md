@@ -33,7 +33,35 @@ Then edit the two files it created, which a later `install.sh` never overwrites:
    `systemctl --user restart mirrorwatch`.
 2. `~/services/mirrorwatch/config/mirrorwatch.toml`: the watchlist and settings. The service
    reads it again before each pass, so it needs no restart. A mistake in it alerts once, and the
-   service keeps the last version that worked.
+   service keeps the last version that worked. Set `dashboard_url` to the address `install.sh`
+   printed, such as `http://100.64.0.1:3006`, so alerts link the dashboard's pages.
+
+Then send a test alert, which goes straight to the webhook and prints `sent` or why it failed:
+
+```sh
+podman exec mirrorwatch /usr/local/bin/mirrorwatch test-alert
+```
+
+It fails when `DISCORD_WEBHOOK_URL` isn't set; restart the service after setting it, so the
+container has it.
+
+## Alerts
+
+Each alert is one Discord card: the title, a short description, and fields, such as the item's
+page on its site, what mirrorwatch kept, and when. Its color says how much it matters:
+
+| Color | Severity | Alerts |
+| --- | --- | --- |
+| Red | Critical | An item was taken down or is gone; the data disk is low on space. |
+| Amber | Warning | An item failed 3 checks in a row; a branch was force-pushed or a tag moved off its history; `mirrorwatch.toml` can't be used. |
+| Green | Recovered | An item is available or kept again; the disk has space again. |
+| Blue | Info | A test alert, or an alert queued before cards, shown as its old text. |
+
+A force-push alert lists each ref with its old and new commit and how many commits the push
+dropped, and names the snapshot that keeps the old history. With `dashboard_url` set, each ref
+links its comparison on the dashboard. Alerts are queued in the database first, so one Discord
+refuses, or an outage, waits for the next try. The dashboard's Alerts page shows the same cards,
+and what you've seen there is shared by every device.
 
 ## What runs
 

@@ -31,7 +31,8 @@ use crate::check_requests::CheckRequests;
 use crate::config::Config;
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
-    DashboardQuery, ItemSummary, KeptFile, PassView, ReleaseView, RevisionView, SnapshotView,
+    AlertView, DashboardQuery, ItemSummary, KeptFile, PassView, ReleaseView, RevisionView,
+    SnapshotView,
 };
 use crate::database::Database;
 use crate::disk_space;
@@ -179,6 +180,7 @@ pub fn router(database: &Database, options: WebOptions) -> Result<Router> {
         .route("/api/lookup", routing::get(lookup_name))
         .route("/api/blobs/{sha256}", routing::get(stored_file))
         .route("/api/alerts", routing::get(alerts))
+        .route("/api/alerts/seen", routing::put(mark_alerts_seen))
         .route("/api/passes", routing::get(passes).post(start_pass))
         .route("/api/watchlist", routing::get(watchlist).post(add_entry))
         .route(
@@ -915,11 +917,41 @@ fn encoded_name(name: &str) -> String {
     percent_encoding::utf8_percent_encode(name, FILE_NAME).to_string()
 }
 
-async fn alerts(State(state): Shared) -> ApiResult<Json<Value>> {
-    let alerts = state.query.alerts().await?;
-    Ok(Json(
-        serde_json::to_value(alerts).map_err(anyhow::Error::from)?,
-    ))
+#[derive(Debug, Serialize)]
+struct Alerts {
+    alerts: Vec<AlertView>,
+    seen_through: i64,
+}
+
+async fn alerts(State(state): Shared) -> ApiResult<Json<Alerts>> {
+    Ok(Json(Alerts {
+        alerts: state.query.alerts().await?,
+        seen_through: state.database.alerts_seen_through().await?,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeenThrough {
+    through: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct Seen {
+    seen_through: i64,
+}
+
+/// Moves the shared seen marker forward to `through`, so every device's badge agrees. It never
+/// moves back, nor past the newest alert.
+async fn mark_alerts_seen(
+    State(state): Shared,
+    Json(body): Json<SeenThrough>,
+) -> ApiResult<Json<Seen>> {
+    let seen_through = state
+        .database
+        .mark_alerts_seen(i64::from(body.through))
+        .await?;
+    Ok(Json(Seen { seen_through }))
 }
 
 async fn passes(State(state): Shared) -> ApiResult<Json<Value>> {

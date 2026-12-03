@@ -116,5 +116,6 @@ export const api = {
     removeEntry: (kind: Kind, name: string) => request<unknown>("DELETE", `/api/watchlist/${kind}/${namePath(name)}`),
     saveSettings: (settings: Settings) => request<unknown>("PUT", "/api/settings", settings),
     checkItem: (kind: Kind, name: string) => request<unknown>("POST", `/api/items/${kind}/${namePath(name)}/check`, {}),
+    markAlertsSeen: (through: number) => request<{ seen_through: number }>("PUT", "/api/alerts/seen", { through }),
 };
 

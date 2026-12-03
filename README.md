@@ -30,7 +30,8 @@ GitHub's 60 API requests an hour, and without the gated models Hugging Face hold
   against the digest GitHub or Hugging Face lists when it lists one (GitHub doesn't for files
   uploaded before mid-2025), and compressed with zstd when that saves space.
 - **Alerts on Discord.** A takedown alert names the reason and links the DMCA notice GitHub
-  publishes. Each change alerts once, not every pass.
+  publishes. A force-push alert lists each ref it moved and how many commits it dropped. Each
+  change alerts once, not every pass.
 - **Spends little of the sites' limits.** An unchanged repository costs one counted API request
   and a `git ls-remote`. Its releases cost a conditional request, which GitHub doesn't count when
   it comes with a token.
@@ -41,11 +42,15 @@ GitHub's 60 API requests an hour, and without the gated models Hugging Face hold
   and every ref change, release, model revision, stored file, alert and pass, ready for a
   dashboard to read.
 
-A takedown alert, as Discord shows it, for a made-up repository:
+A takedown alert, as the text of the card Discord shows, for a made-up repository:
 
 ```text
-**github:example-org/emulator** was taken down. Reason: dmca. Notice: https://github.com/github/dmca/blob/master/2026/12/2026-12-01-example.md
-Last successful copy: 2026-12-01T17:00:04Z
+example-org/emulator was taken down
+Reason: dmca. Notice: https://github.com/github/dmca/blob/master/2026/12/2026-12-01-example.md
+Site       github.com/example-org/emulator
+Kept       14 snapshots, 6 release files
+Last kept  2 hours ago
+mirrorwatch · December 1, 2026 18:46
 ```
 
 ## Quick start

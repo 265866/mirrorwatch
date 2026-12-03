@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
-import type { Alert } from "../api/types";
+import { useEffect, useState, type ReactNode } from "react";
+import type { Alert, AlertCard, AlertField, AlertPart, Severity } from "../api/types";
 import { IconExternal } from "../components/icons";
+import { Markdown } from "../components/Markdown";
 import { Page } from "../components/Shell";
 import type { ItemSummary } from "../api/types";
 import { cleanError, ReasonText } from "../components/StateReason";
 import { Empty, ErrorState, Meta, Pill, SkeletonList, useTimeLabels, When } from "../components/ui";
-import { alertsSeenAt, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
+import { alertsSeenThrough, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
 import { Link } from "../lib/router";
 import { failureRun, itemHref, parseItemKey, type Tone } from "../lib/status";
@@ -25,7 +26,7 @@ interface Parsed {
 }
 
 /**
- * The service sends alerts as Discord text, such as `**github:a/b** was taken down. Reason: …\nLast
+ * An alert from before cards held only Discord text, such as `**github:a/b** was taken down. Reason: …\nLast
  * successful copy: 2026-12-02T01:42:36Z`. This reads the kind of event and its reason out of it, and
  * falls back to the whole text for wording it doesn't know.
  */
@@ -65,11 +66,11 @@ export function AlertsPage() {
     const items = useOverview().data?.items ?? [];
     // What was read before this visit. Newer alerts stay marked until the next visit or Mark all read;
     // the sidebar badge clears as soon as the page shows them.
-    const [readUntil, setReadUntil] = useState(alertsSeenAt);
+    const [readUntil, setReadUntil] = useState(alertsSeenThrough);
     useEffect(() => {
         if (list) markAlertsSeen();
     }, [list]);
-    const unread = list?.filter((alert) => Date.parse(alert.created_at) > readUntil).length ?? 0;
+    const unread = list?.filter((alert) => alert.id > readUntil).length ?? 0;
     const time = useTimeLabels((list ?? []).map((alert) => alert.created_at));
     return (
         <Page title="Alerts" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
@@ -78,7 +79,7 @@ export function AlertsPage() {
                     Alerts {list ? <span className="count">{list.length}</span> : null}
                 </h1>
                 {unread > 0 ? (
-                    <button type="button" className="btn sm" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => Date.parse(alert.created_at))))}>
+                    <button type="button" className="btn sm" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => alert.id)))}>
                         Mark all read
                     </button>
                 ) : null}
@@ -93,17 +94,122 @@ export function AlertsPage() {
                 <Empty>No alerts yet</Empty>
             ) : (
                 <ul className="list alert-list" aria-label="Alerts">
-                    {list.map((alert) => (
-                        <AlertRow key={alert.id} alert={alert} unread={Date.parse(alert.created_at) > readUntil} items={items} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
-                    ))}
+                    {list.map((alert) =>
+                        alert.card ? (
+                            <CardRow key={alert.id} alert={alert} card={alert.card} unread={alert.id > readUntil} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
+                        ) : (
+                            <AlertRow key={alert.id} alert={alert} unread={alert.id > readUntil} items={items} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
+                        ),
+                    )}
                 </ul>
             )}
         </Page>
     );
 }
 
+const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
+    critical: { label: "Critical", tone: "danger" },
+    warning: { label: "Warning", tone: "warning" },
+    recovered: { label: "Recovered", tone: "ok" },
+    info: { label: "Info", tone: "neutral" },
+};
+
+/** The line every alert starts with: its severity, when, and whether Discord has it yet. */
+function AlertHead({ alert, label, tone, unread, when, whenTitle, children }: { alert: Alert; label: string; tone: Tone; unread: boolean; when: string; whenTitle: string; children?: ReactNode }) {
+    return (
+        <div className="alert-line">
+            <Pill tone={tone}>{label}</Pill>
+            <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
+                {when}
+            </time>
+            {unread ? <span className="visually-hidden">unread</span> : null}
+            {alert.delivered_at ? null : (
+                <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
+                    not sent yet
+                </span>
+            )}
+            {children}
+        </div>
+    );
+}
+
 /**
- * One alert as an event: what happened and when, then the item, the run at that moment, why, and
+ * An alert as the card Discord shows: a severity accent, the title, which opens the item, the
+ * description, then each field as a label and its value.
+ */
+function CardRow({ alert, card, unread, when, whenTitle }: { alert: Alert; card: AlertCard; unread: boolean; when: string; whenTitle: string }) {
+    const item = parseItemKey(alert.item_key);
+    const { label, tone } = SEVERITY[card.severity];
+    return (
+        <li className={`alert alert-card accent-${tone}${unread ? " unread" : ""}`}>
+            {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
+            <div className="alert-body">
+                <AlertHead alert={alert} label={label} tone={tone} unread={unread} when={when} whenTitle={whenTitle} />
+                {item ? (
+                    <Link className="alert-title row-link" href={itemHref(item.kind, item.name)} data-row>
+                        {card.title}
+                    </Link>
+                ) : (
+                    <span className="alert-title">{card.title}</span>
+                )}
+                {card.description.trim() ? (
+                    <div className="alert-description">
+                        <Markdown text={card.description} />
+                    </div>
+                ) : null}
+                {card.fields.length > 0 ? (
+                    <dl className="alert-fields">
+                        {card.fields.map((field, index) => (
+                            <FieldRow key={index} field={field} />
+                        ))}
+                    </dl>
+                ) : null}
+            </div>
+        </li>
+    );
+}
+
+function FieldRow({ field }: { field: AlertField }) {
+    return (
+        <div className="alert-field">
+            <dt>{field.name}</dt>
+            <dd>
+                {field.value.map((part, index) => (
+                    <FieldPart key={index} part={part} />
+                ))}
+                {field.dashboard ? (
+                    <>
+                        {" · "}
+                        <Link className="link" href={field.dashboard.path}>
+                            {field.dashboard.label} →
+                        </Link>
+                    </>
+                ) : null}
+            </dd>
+        </div>
+    );
+}
+
+function FieldPart({ part }: { part: AlertPart }) {
+    switch (part.type) {
+        case "text":
+            return <>{part.text}</>;
+        case "code":
+            return <code>{part.text}</code>;
+        case "link":
+            return (
+                <a className="link" href={part.url} target="_blank" rel="noreferrer noopener" title={part.url}>
+                    {part.label}
+                    <IconExternal size={11} />
+                </a>
+            );
+        case "time":
+            return <When at={part.at} />;
+    }
+}
+
+/**
+ * An alert from before cards, as an event: what happened and when, then the item, the run at that moment, why, and
  * since when. The whole row opens the item; a takedown links its notice. An unread row has a dot
  * in the left gutter, a semibold name and a faint tint.
  */
@@ -119,24 +225,14 @@ function AlertRow({ alert, unread, items, when, whenTitle }: { alert: Alert; unr
         <li className={unread ? "alert unread" : "alert"}>
             {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
             <div className="alert-body">
-                <div className="alert-line">
-                    <Pill tone={parsed.tone}>{parsed.label}</Pill>
-                    <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
-                        {when}
-                    </time>
-                    {unread ? <span className="visually-hidden">unread</span> : null}
-                    {alert.delivered_at ? null : (
-                        <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
-                            not sent yet
-                        </span>
-                    )}
+                <AlertHead alert={alert} label={parsed.label} tone={parsed.tone} unread={unread} when={when} whenTitle={whenTitle}>
                     {notice ? (
                         <a className="link alert-action" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
                             Notice
                             <IconExternal size={11} />
                         </a>
                     ) : null}
-                </div>
+                </AlertHead>
                 <div className="alert-line">
                     {item ? (
                         <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>

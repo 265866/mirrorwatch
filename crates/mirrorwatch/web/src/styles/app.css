@@ -4903,3 +4903,85 @@ button.file-tag:hover {
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Alerts: cards ---------- */
+
+/* An alert as the card Discord shows: a 3 px bar in its severity's status color at the left edge,
+   the title, the description, then the fields as label and value rows. Alerts from before cards
+   keep the event row above. */
+.alert-card {
+    --alert-accent: var(--neutral);
+    box-shadow: inset 3px 0 0 var(--alert-accent);
+}
+
+.alert-card.accent-danger {
+    --alert-accent: var(--danger);
+}
+
+.alert-card.accent-warning {
+    --alert-accent: var(--warning);
+}
+
+.alert-card.accent-ok {
+    --alert-accent: var(--ok);
+}
+
+.alert-title {
+    font-weight: 500;
+    font-size: var(--fs-row);
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.alert-card.unread .alert-title {
+    font-weight: 600;
+}
+
+.alert-description {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+}
+
+/* Links in the card sit above the title's link, which covers the row. */
+.alert-description a,
+.alert-fields a {
+    position: relative;
+    z-index: 1;
+}
+
+.alert-fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px 12px;
+    margin-top: 2px;
+    font-size: var(--fs-meta);
+}
+
+.alert-field {
+    display: contents;
+}
+
+.alert-field dt {
+    color: var(--text-3);
+    white-space: nowrap;
+}
+
+.alert-field dd {
+    min-width: 0;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+}
+
+.alert-field dd .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.alert-field code {
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--neutral-bg);
+}

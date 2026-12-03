@@ -8,7 +8,8 @@ use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
-use crate::database::Database;
+use crate::alert_card::AlertCard;
+use crate::database::{self, Database};
 use crate::sha256_digest::Sha256Digest;
 
 /// The most snapshots an item page lists.
@@ -165,6 +166,7 @@ pub struct AlertView {
     created_at: String,
     message: String,
     delivered_at: Option<String>,
+    card: Option<AlertCard>,
 }
 
 /// A pass over the watchlist.
@@ -558,8 +560,9 @@ impl DashboardQuery {
     /// Fails on a database error.
     pub async fn alerts(&self) -> Result<Vec<AlertView>> {
         let rows = sqlx::query(
-            "SELECT id, item_key, created_at, message, delivered_at FROM alerts
-             ORDER BY id DESC LIMIT ?",
+            "SELECT id, item_key, created_at, message, delivered_at, severity, title,
+                    description, fields
+             FROM alerts ORDER BY id DESC LIMIT ?",
         )
         .bind(ALERT_LIMIT)
         .fetch_all(&self.pool)
@@ -572,6 +575,7 @@ impl DashboardQuery {
                 created_at: row.try_get("created_at")?,
                 message: row.try_get("message")?,
                 delivered_at: row.try_get("delivered_at")?,
+                card: database::stored_card(&row)?,
             });
         }
         Ok(alerts)

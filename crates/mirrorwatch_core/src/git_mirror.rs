@@ -236,6 +236,33 @@ impl GitMirror {
         }
     }
 
+    /// How many commits `previous` has that `oid` lacks, counting no further than `limit`: the
+    /// commits a force-push from one to the other dropped. Each is peeled to a commit first.
+    ///
+    /// # Errors
+    ///
+    /// Fails when either id isn't one, or git can't read either as a commit, as for a tag of a
+    /// tree.
+    pub async fn dropped_commits(
+        &self,
+        repo: &RepoName,
+        previous: &str,
+        oid: &str,
+        limit: usize,
+    ) -> Result<usize> {
+        let previous = format!("{}^{{commit}}", git_reader::checked_oid(previous)?);
+        let oid = format!("{}^{{commit}}", git_reader::checked_oid(oid)?);
+        let listing = run(self.git(&self.repo_path(repo)).args([
+            "rev-list",
+            &format!("--max-count={limit}"),
+            &previous,
+            "--not",
+            &oid,
+        ]))
+        .await?;
+        Ok(listing.lines().count())
+    }
+
     /// Whether a ref that moved from `previous` to `oid` was forced: moved to a commit that
     /// doesn't contain the one before. `None`, with a warning, when git can't tell, so a ref
     /// it can't read never fails a sync; a later pass tries again.

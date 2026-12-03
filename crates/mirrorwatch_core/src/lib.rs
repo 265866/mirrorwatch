@@ -6,6 +6,7 @@
 //! SQLite, and queues an alert when an item is taken down, disappears, comes back, or keeps
 //! failing.
 
+pub mod alert_card;
 pub mod archiver;
 pub mod availability;
 pub mod blob_store;

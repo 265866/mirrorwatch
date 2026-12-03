@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::time;
 
+use crate::alert_card::AlertCard;
 use crate::archiver::Archiver;
 use crate::check_requests::CheckRequests;
 use crate::config::Config;
@@ -174,12 +175,9 @@ async fn reload(path: &Path, current: Config, database: &Database) -> Result<Con
     };
     tracing::error!(error = %problem, "keeping the last good configuration");
     if database.flag(CONFIG_ERROR_FLAG).await?.as_deref() != Some(problem.as_str()) {
-        let message = format!(
-            "The configuration can't be used, so mirrorwatch keeps the last good one: {problem}"
-        );
         database
             .alert_and_set_flag(
-                &message,
+                &AlertCard::config_error(&problem),
                 CONFIG_ERROR_FLAG,
                 Some(&problem),
                 Timestamp::now(),

@@ -53,26 +53,30 @@ pub struct Observation {
     pub detail: Option<String>,
 }
 
-/// The alert a change from `before` to `now` calls for, if any. Only a change alerts, so an
-/// item that stays down alerts once, and an item already down when first checked alerts too.
+/// A change of availability that alerts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The item was taken down.
+    TakenDown,
+    /// The item's site says it doesn't exist.
+    Gone,
+    /// The item is up after being taken down or gone.
+    Back,
+}
+
+/// The change from `before` to `now` that calls for an alert, if any. Only a change alerts, so
+/// an item that stays down alerts once, and an item already down when first checked alerts too.
 #[must_use]
-pub fn change_alert(item: &str, before: Availability, now: &Observation) -> Option<String> {
+pub fn change(before: Availability, now: Availability) -> Option<Change> {
     use Availability::*;
 
-    let detail = now.detail.as_deref();
-    match (before, now.availability) {
+    match (before, now) {
         (TakenDown, TakenDown) | (Gone, Gone) | (_, Unknown) | (Unknown | Available, Available) => {
             None
         }
-        (_, TakenDown) => Some(match detail {
-            Some(detail) => format!("**{item}** was taken down. {detail}"),
-            None => format!("**{item}** was taken down."),
-        }),
-        (_, Gone) => Some(format!(
-            "**{item}** is gone: the site says it doesn't exist. It may have been deleted, made \
-             private, or renamed."
-        )),
-        (TakenDown | Gone, Available) => Some(format!("**{item}** is available again.")),
+        (_, TakenDown) => Some(Change::TakenDown),
+        (_, Gone) => Some(Change::Gone),
+        (TakenDown | Gone, Available) => Some(Change::Back),
     }
 }
 
@@ -80,58 +84,60 @@ pub fn change_alert(item: &str, before: Availability, now: &Observation) -> Opti
 mod tests {
     use super::*;
 
-    fn seen(availability: Availability, detail: Option<&str>) -> Observation {
-        Observation {
-            availability,
-            detail: detail.map(str::to_owned),
-        }
-    }
-
     #[test]
-    fn a_takedown_alerts_once_with_its_notice() {
-        let notice = "Notice: https://github.com/github/dmca/blob/master/2026/12/example.md";
-        let down = seen(Availability::TakenDown, Some(notice));
-        let first = change_alert("github:a/b", Availability::Available, &down).unwrap();
-        assert!(
-            first.contains(notice),
-            "the alert should link the notice: {first}"
+    fn a_takedown_alerts_once() {
+        assert_eq!(
+            change(Availability::Available, Availability::TakenDown),
+            Some(Change::TakenDown),
+            "taken down"
         );
         assert_eq!(
-            change_alert("github:a/b", Availability::TakenDown, &down),
+            change(Availability::TakenDown, Availability::TakenDown),
             None,
             "staying down shouldn't alert again"
+        );
+        assert_eq!(
+            change(Availability::TakenDown, Availability::Gone),
+            Some(Change::Gone),
+            "from taken down to gone"
         );
     }
 
     #[test]
     fn an_item_down_at_its_first_check_alerts() {
-        let down = seen(Availability::Gone, None);
-        assert!(
-            change_alert("github:a/b", Availability::Unknown, &down).is_some(),
+        assert_eq!(
+            change(Availability::Unknown, Availability::Gone),
+            Some(Change::Gone),
             "a newly added item that's already gone should say so"
         );
     }
 
     #[test]
     fn coming_back_alerts_but_staying_up_does_not() {
-        let up = seen(Availability::Available, None);
-        assert!(
-            change_alert("x", Availability::Gone, &up).is_some(),
+        assert_eq!(
+            change(Availability::Gone, Availability::Available),
+            Some(Change::Back),
             "back after a 404"
         );
-        assert!(
-            change_alert("x", Availability::TakenDown, &up).is_some(),
+        assert_eq!(
+            change(Availability::TakenDown, Availability::Available),
+            Some(Change::Back),
             "back after a 451"
         );
         assert_eq!(
-            change_alert("x", Availability::Available, &up),
+            change(Availability::Available, Availability::Available),
             None,
             "still up"
         );
         assert_eq!(
-            change_alert("x", Availability::Unknown, &up),
+            change(Availability::Unknown, Availability::Available),
             None,
             "first check, up"
+        );
+        assert_eq!(
+            change(Availability::Gone, Availability::Unknown),
+            None,
+            "nothing learned"
         );
     }
 

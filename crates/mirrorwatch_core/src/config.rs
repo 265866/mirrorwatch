@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use reqwest::Url;
 use serde::Deserialize;
 
 use crate::repo_name::RepoName;
@@ -31,6 +32,10 @@ pub struct Config {
     /// The zstd level stored files are compressed at, 1 to 19.
     #[serde(default = "default_zstd_level")]
     pub zstd_level: i32,
+    /// Where the dashboard is reached, such as `http://100.64.0.1:3006`, without a trailing
+    /// `/`. When set, alerts about an item link its page there. The dashboard can't edit it.
+    #[serde(default)]
+    pub dashboard_url: Option<String>,
     /// The sites' addresses. Only tests and mirrors change them.
     #[serde(default)]
     pub endpoints: Endpoints,
@@ -139,6 +144,25 @@ fn default_huggingface() -> String {
     "https://huggingface.co".to_owned()
 }
 
+/// Fails unless `url` is an `http` or `https` URL with a host and no query or fragment, which a
+/// link to one of the dashboard's pages can start with.
+fn check_dashboard_url(url: &str) -> Result<()> {
+    let parsed = Url::parse(url).ok();
+    let usable = parsed.is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+    });
+    if !usable {
+        bail!(
+            "dashboard_url must be an http:// or https:// URL, such as http://100.64.0.1:3006, \
+             not {url:?}"
+        );
+    }
+    Ok(())
+}
+
 impl Config {
     /// Reads and checks `mirrorwatch.toml`.
     ///
@@ -167,11 +191,17 @@ impl Config {
         if !(1..=19).contains(&config.zstd_level) {
             bail!("zstd_level must be 1 to 19, not {}", config.zstd_level);
         }
+        if let Some(url) = &config.dashboard_url {
+            check_dashboard_url(url)?;
+        }
         for url in [
             &mut config.endpoints.github_api,
             &mut config.endpoints.github_git,
             &mut config.endpoints.huggingface,
-        ] {
+        ]
+        .into_iter()
+        .chain(config.dashboard_url.as_mut())
+        {
             let trimmed = url.trim_end_matches('/').len();
             url.truncate(trimmed);
         }
@@ -288,10 +318,38 @@ mod tests {
             ),
             ("interval_minutes = 0", "no interval"),
             ("zstd_level = 22", "a zstd level past 19"),
+            (
+                "dashboard_url = \"mw.example.ts.net\"",
+                "a dashboard URL without a scheme",
+            ),
+            (
+                "dashboard_url = \"ftp://mw.example\"",
+                "a dashboard URL that isn't http",
+            ),
+            (
+                "dashboard_url = \"http://mw.example/?a=1\"",
+                "a dashboard URL with a query",
+            ),
+            ("dashboard_url = 3006", "a dashboard URL that isn't text"),
         ];
         for (text, what) in cases {
             assert!(Config::parse(text).is_err(), "{what} should fail");
         }
+    }
+
+    #[test]
+    fn the_dashboard_url_is_optional_and_loses_a_trailing_slash() {
+        assert_eq!(
+            Config::parse("").unwrap().dashboard_url,
+            None,
+            "absent by default"
+        );
+        let config = Config::parse("dashboard_url = \"https://mw.example.ts.net:3006/\"").unwrap();
+        assert_eq!(
+            config.dashboard_url.as_deref(),
+            Some("https://mw.example.ts.net:3006"),
+            "no trailing slash"
+        );
     }
 
     #[test]
