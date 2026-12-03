@@ -42,6 +42,11 @@ GitHub's 60 API requests an hour, and without the gated models Hugging Face hold
   and every ref change, release, model revision, stored file, alert and pass, ready for a
   dashboard to read.
 
+[![The dashboard's overview with invented data: six watched items, one repository taken down by a DMCA notice, one model failing its checks, and the data disk's free space](docs/screenshots/overview-desktop.png)](docs/usage.md#screenshots)
+
+The [screenshots](docs/usage.md#screenshots) show every page of the dashboard, on a desktop and a
+phone, with invented data.
+
 A takedown alert, as the text of the card Discord shows, for a made-up repository:
 
 ```text
@@ -112,6 +117,7 @@ without the kit, see [Container image](docs/install.md), and check the image fir
 
 ## Documentation
 
+- [Use mirrorwatch](docs/usage.md): what each dashboard page shows and does, with screenshots.
 - [Container image](docs/install.md): the image's tags and digest, and a reference `docker run`.
 - [Verify a release](docs/verifying-releases.md): check that a download came from this repository.
 - [Design](docs/design.md): the goals, the architecture, and the decisions behind them.
