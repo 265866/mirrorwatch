@@ -1,7 +1,7 @@
 import { hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { formatBytes, formatCount } from "../lib/format";
+import { formatBytes, formatCount, plural } from "../lib/format";
 import { useTheme } from "../lib/theme";
 import { Link } from "../lib/router";
 import { IconChevronRight, IconFile } from "./icons";
@@ -216,16 +216,13 @@ export interface DiffLinks {
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const LOCKFILE = /(^|\/)(Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|flake\.lock|mix\.lock|pubspec\.lock|Podfile\.lock)$/;
 const BIG_FILE_LINES = 150;
-/** A deleted text file up to this long stays open: it is often why the diff was opened. */
-const OPEN_DELETION_LINES = 500;
 
 /**
- * The same rule on commit and compare pages: lockfiles and binaries start closed behind their
- * "Show" row, as does a deleted file over 500 lines or any other file over 150 changed lines.
+ * The same rule on commit and compare pages: deleted files, lockfiles and binaries start closed
+ * behind their "Show" row, as does any other file over 150 changed lines.
  */
 function startsClosed(file: FileDiffMetadata, lines: { added: number; removed: number }) {
-    if (LOCKFILE.test(file.name) || isBinary(file)) return true;
-    if (file.type === "deleted") return lines.removed > OPEN_DELETION_LINES;
+    if (file.type === "deleted" || LOCKFILE.test(file.name) || isBinary(file)) return true;
     return lines.added + lines.removed > BIG_FILE_LINES;
 }
 
@@ -514,10 +511,16 @@ function DiffFile({
                         <PathName path={file.name} />
                     </span>
                     <Badge>{STATUS[file.type]}</Badge>
-                    {binary ? <Badge>binary</Badge> : whole ? <span className="faint">{formatCount(lines.added + lines.removed)} lines</span> : null}
+                    {binary ? <Badge>binary</Badge> : null}
                     <span className="diff-file-counts">
-                        {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
-                        {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
+                        {binary ? null : whole ? (
+                            <span className={deleted ? "removed num" : "added num"}>{plural(lines.added + lines.removed, "line")}</span>
+                        ) : (
+                            <>
+                                {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
+                                {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
+                            </>
+                        )}
                     </span>
                     {open ? null : <span className="diff-file-show">Show</span>}
                 </button>

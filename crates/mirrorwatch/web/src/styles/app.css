@@ -1877,7 +1877,9 @@ a.last-commit:hover {
 .diff-file-counts {
     margin-left: auto;
     display: flex;
+    flex-shrink: 0;
     gap: 8px;
+    white-space: nowrap;
 }
 
 /* Compare */
