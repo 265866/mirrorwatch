@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { repoApi } from "../../api/client";
 import type { BlobView, Log, TreeEntry } from "../../api/types";
 import { FileView, type LineRange } from "../../components/LazyDiff";
@@ -8,7 +8,7 @@ import { CodeSkeleton, CopyButton, ErrorState, isShortcut, Skeleton, SkeletonLis
 import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useApi } from "../../lib/useApi";
+import { prefetch, useApi, type Read } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { usePageMenu } from "../../lib/pageMenu";
 import { Pickers, useSelection } from "./selection";
@@ -50,6 +50,28 @@ function useLineHash(): [LineRange | null, (range: LineRange | null) => void] {
 interface Notice {
     href: string;
     text: string;
+}
+
+/** What the code card shows: a folder's entries or a file, with the commit it was read at. */
+type Shown = { kind: "tree"; oid: string; path: string; data: TreeEntry[] } | { kind: "blob"; oid: string; path: string; data: BlobView };
+
+/**
+ * The folder or file the URL names, and what to show for it. Until its first answer arrives, the
+ * last one shown stays on screen (`stale`), so opening a folder or file never blanks the card.
+ */
+function useCodeView(name: string, oid: string | null, path: string, file: string | null) {
+    const repo = repoApi(name);
+    const tree = useApi<TreeEntry[]>(oid && !file ? repo.tree(oid, path) : null);
+    const blob = useApi<BlobView>(oid && file ? repo.blob(oid, file) : null);
+    const read: Read<TreeEntry[]> | Read<BlobView> = file ? blob : tree;
+    const current: Shown | null = !oid ? null : file ? (blob.data ? { kind: "blob", oid, path: file, data: blob.data } : null) : tree.data ? { kind: "tree", oid, path, data: tree.data } : null;
+    const [kept, setKept] = useState<Shown | null>(null);
+    if (current && (current.data !== kept?.data || current.path !== kept.path || current.oid !== kept.oid)) setKept(current);
+    // A 404 steps up to the nearest folder (`onMissing`), so it keeps the last view rather than flash an error.
+    const missing = read.errorStatus === 404 && (file !== null || path !== "");
+    const failed = read.error !== null && !read.data && !missing;
+    const shown = current ?? (failed ? null : kept);
+    return { read, shown, stale: current === null && shown !== null, failed, missing };
 }
 
 export function CodeTab({ item }: { item: GithubDetail }) {
@@ -117,6 +139,16 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         [selection.pinned, selection.oid, selection.ref, here],
     );
 
+    const view = useCodeView(item.name, selection.oid, path, file);
+    useEffect(() => {
+        if (view.missing) onMissing(file ?? path);
+    }, [view.missing, file, path, onMissing]);
+    // The commit line of the folder or file being opened is read alongside it, so it is there when the view switches.
+    const logPath = file ?? (path || null);
+    useEffect(() => {
+        if (selection.oid) prefetch(repoApi(item.name).log(selection.oid, 0, logPath));
+    }, [item.name, selection.oid, logPath]);
+
     const repoName = item.name.split("/")[1] ?? item.name;
     const historyHref = withQuery(`${itemHref("github", item.name)}/commits`, {
         snapshot: params.get("snapshot"),
@@ -137,8 +169,41 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         `${historyHref}|${archive ?? ""}|${rawHref ?? ""}`,
     );
 
+    const { shown } = view;
+    // Until the opened file arrives, the folder still shows, with its phone layout.
+    const fileOpen = shown ? shown.kind === "blob" : file !== null;
+    let body: ReactNode;
+    if (!selection.oid) {
+        body = selection.error ? null : (
+            <>
+                <div className="last-commit">
+                    <Skeleton width="40%" />
+                </div>
+                <SkeletonList rows={8} />
+            </>
+        );
+    } else if (shown?.kind === "blob") {
+        body = <Blob name={item.name} oid={shown.oid} path={shown.path} view={shown.data} historyHref={historyHref} />;
+    } else if (shown) {
+        body = (
+            <>
+                <LastCommit name={item.name} oid={shown.oid} path={shown.path} />
+                <Tree entries={shown.data} path={shown.path} hrefWith={hrefWith} />
+            </>
+        );
+    } else if (file) {
+        body = <Blob name={item.name} oid={selection.oid} path={file} view={null} historyHref={historyHref} error={view.failed ? view.read : undefined} />;
+    } else {
+        body = (
+            <>
+                <LastCommit name={item.name} oid={selection.oid} path={path} />
+                {view.failed && view.read.error ? <ErrorState message={view.read.error} status={view.read.errorStatus} onRetry={view.read.reload} /> : <SkeletonList rows={8} />}
+            </>
+        );
+    }
+
     return (
-        <div ref={anchor} className={file ? "tab-stack file-open" : "tab-stack"}>
+        <div ref={anchor} className={fileOpen ? "tab-stack file-open" : "tab-stack"}>
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
                 <Breadcrumbs repo={repoName} path={file ?? path} dirHref={dirHref} copy={!file} />
@@ -162,24 +227,9 @@ export function CodeTab({ item }: { item: GithubDetail }) {
             </div>
             {notice && notice.href === here ? <p className="notice-line">{notice.text}</p> : null}
             {selection.error ? <ErrorState message={selection.error} status={selection.errorStatus} onRetry={selection.retry} /> : null}
-            <div className="code-card">
-                {selection.oid ? (
-                    file ? (
-                        <Blob name={item.name} oid={selection.oid} path={file} onMissing={onMissing} historyHref={historyHref} />
-                    ) : (
-                        <>
-                            <LastCommit name={item.name} oid={selection.oid} path={path} />
-                            <Tree name={item.name} oid={selection.oid} path={path} hrefWith={hrefWith} onMissing={onMissing} />
-                        </>
-                    )
-                ) : selection.error ? null : (
-                    <>
-                        <div className="last-commit">
-                            <Skeleton width="40%" />
-                        </div>
-                        <SkeletonList rows={8} />
-                    </>
-                )}
+            <div className={view.stale ? "code-card stale" : "code-card"} aria-busy={view.stale || undefined}>
+                {view.stale ? <span className="code-progress" aria-hidden="true" /> : null}
+                {body}
             </div>
         </div>
     );
@@ -206,9 +256,17 @@ function Breadcrumbs({ repo, path, dirHref, copy }: { repo: string; path: string
     );
 }
 
+/** The last value that wasn't null, so a line keeps its old text while the next one loads. */
+function useLastValue<T>(value: T | null | undefined): T | null {
+    const [last, setLast] = useState<T | null>(value ?? null);
+    if (value != null && value !== last) setLast(value);
+    return value ?? last;
+}
+
 function LastCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
     const log = useApi<Log>(repoApi(name).log(oid, 0, path || null));
-    const commit = log.data?.commits[0];
+    const latest = log.data?.commits[0];
+    const commit = useLastValue(latest);
     if (log.error) return null;
     if (!commit) {
         return (
@@ -219,7 +277,7 @@ function LastCommit({ name, oid, path }: { name: string; oid: string; path: stri
         );
     }
     return (
-        <Link className="last-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`}>
+        <Link className="last-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} aria-busy={latest === undefined || undefined}>
             <span className="last-commit-author">{commit.author}</span>
             <span className="last-commit-subject">{commit.subject}</span>
             <span className="last-commit-end">
@@ -230,26 +288,8 @@ function LastCommit({ name, oid, path }: { name: string; oid: string; path: stri
     );
 }
 
-function Tree({
-    name,
-    oid,
-    path,
-    hrefWith,
-    onMissing,
-}: {
-    name: string;
-    oid: string;
-    path: string;
-    hrefWith: (patch: Record<string, string | null>) => string;
-    onMissing: (path: string) => void;
-}) {
-    const tree = useApi<TreeEntry[]>(repoApi(name).tree(oid, path));
-    useEffect(() => {
-        if (tree.errorStatus === 404 && path) onMissing(path);
-    }, [tree.errorStatus, path, onMissing]);
-    if (tree.error && !tree.data) return <ErrorState message={tree.error} status={tree.errorStatus} onRetry={tree.reload} />;
-    if (!tree.data) return <SkeletonList rows={8} />;
-    const entries = [...tree.data].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name));
+function Tree({ entries: unsorted, path, hrefWith }: { entries: TreeEntry[]; path: string; hrefWith: (patch: Record<string, string | null>) => string }) {
+    const entries = [...unsorted].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name));
     return (
         <div className="file-list" data-path={path}>
             {path ? (
@@ -276,10 +316,11 @@ function Tree({
 /** The commit that last changed the file, the file bar's second line: who, what, which and when. */
 function FileCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
     const log = useApi<Log>(repoApi(name).log(oid, 0, path));
-    const commit = log.data?.commits[0];
+    const latest = log.data?.commits[0];
+    const commit = useLastValue(latest);
     if (!commit) return <span className="file-commit">{log.error ? null : <Skeleton width={260} />}</span>;
     return (
-        <Link className="file-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} title={`${commit.subject} · ${commit.author}`}>
+        <Link className="file-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} title={`${commit.subject} · ${commit.author}`} aria-busy={latest === undefined || undefined}>
             <span className="file-commit-author">{commit.author}</span>
             <span className="file-commit-subject">{commit.subject}</span>
             <span className="hash">{shortOid(commit.oid)}</span>
@@ -288,13 +329,23 @@ function FileCommit({ name, oid, path }: { name: string; oid: string; path: stri
     );
 }
 
-function Blob({ name, oid, path, onMissing, historyHref }: { name: string; oid: string; path: string; onMissing: (path: string) => void; historyHref: string }) {
-    const blob = useApi<BlobView>(repoApi(name).blob(oid, path));
+/** An open file: its bar, then its code. `view` is null while the first read is on its way, or failed with `error`. */
+function Blob({
+    name,
+    oid,
+    path,
+    view,
+    historyHref,
+    error,
+}: {
+    name: string;
+    oid: string;
+    path: string;
+    view: BlobView | null;
+    historyHref: string;
+    error?: Pick<Read<unknown>, "error" | "errorStatus" | "reload">;
+}) {
     const [lines, setLines] = useLineHash();
-    useEffect(() => {
-        if (blob.errorStatus === 404) onMissing(path);
-    }, [blob.errorStatus, path, onMissing]);
-    const view = blob.data;
     const fileName = baseName(path);
     const dir = parent(path);
     const lineCount = view?.text ? view.text.split("\n").length - (view.text.endsWith("\n") ? 1 : 0) : null;
@@ -330,8 +381,8 @@ function Blob({ name, oid, path, onMissing, historyHref }: { name: string; oid: 
                 </div>
                 <FileCommit name={name} oid={oid} path={path} />
             </div>
-            {blob.error && !view ? (
-                <ErrorState message={blob.error} status={blob.errorStatus} onRetry={blob.reload} />
+            {error?.error ? (
+                <ErrorState message={error.error} status={error.errorStatus} onRetry={error.reload} />
             ) : !view ? (
                 <CodeSkeleton />
             ) : view.binary || view.text === null ? (
