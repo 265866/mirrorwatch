@@ -2,7 +2,7 @@ import { useState } from "react";
 import { blobUrl, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
 import { DownloadRow } from "../components/DownloadRow";
-import { InlinePanel, InlineText, setOpenPanel, useEscapeToClose, useStoredText } from "../components/InlineViewer";
+import { InlineFacts, InlinePanel, InlineText, setOpenPanel, useEscapeToClose, useStoredText } from "../components/InlineViewer";
 import { TextDiff } from "../components/LazyDiff";
 import { IconChevronRight, IconDownload } from "../components/icons";
 import { Badge, CodeSkeleton, CopyButton, Empty, ErrorState, Meta, useTimeLabels } from "../components/ui";
@@ -14,9 +14,13 @@ const VIEWABLE_MAX = 1_000_000;
 const TEXT_EXTENSIONS = /\.(json|md|txt|yaml|yml|py|jinja|toml|cfg|ini|csv|tsv)$/i;
 const TEXT_NAMES = new Set(["README", "LICENSE", "LICENSE.txt", "NOTICE", ".gitattributes", "USE_POLICY"]);
 
-function viewable(file: ModelFile) {
+function textual(file: ModelFile) {
     const base = baseName(file.path);
-    return file.size <= VIEWABLE_MAX && (TEXT_EXTENSIONS.test(base) || TEXT_NAMES.has(base));
+    return TEXT_EXTENSIONS.test(base) || TEXT_NAMES.has(base);
+}
+
+function viewable(file: ModelFile) {
+    return file.size <= VIEWABLE_MAX && textual(file);
 }
 
 /** The open file is in the URL: `?rev=<revision>&file=<path>[&diff=1]`. */
@@ -132,7 +136,12 @@ function Revision({
                                 {changed.map((file, index) => (
                                     <span key={file.path}>
                                         {index > 0 ? ", " : null}
-                                        <button type="button" className="link-inline" onClick={() => openChange(file)} title={canDiff(file) ? "Diff with the previous revision" : "View the file"}>
+                                        <button
+                                            type="button"
+                                            className="link-inline"
+                                            onClick={() => openChange(file)}
+                                            title={canDiff(file) ? "Diff with the previous revision" : viewable(file) ? "View the file" : "Show the file's details"}
+                                        >
                                             {baseName(file.path)}
                                         </button>
                                     </span>
@@ -160,14 +169,15 @@ function Revision({
                         const old = oldOf(file);
                         const diffable = canDiff(file);
                         const isOpen = openFile?.path === file.path;
-                        const showing = isOpen ? (openFile?.diff && diffable ? "diff" : "text") : null;
+                        const showing = isOpen ? (openFile?.diff && diffable ? "diff" : "file") : null;
+                        const text = viewable(file);
                         return (
                             <DownloadRow
                                 key={file.path}
                                 name={file.path}
                                 file={file}
                                 href={blobUrl(file.sha256, baseName(file.path))}
-                                open={viewable(file) ? { onClick: () => setOpenFile(showing === "text" ? null : { rev: revision.revision, path: file.path, diff: false }), pressed: showing === "text" } : undefined}
+                                open={{ onClick: () => setOpenFile(showing === "file" ? null : { rev: revision.revision, path: file.path, diff: false }), pressed: showing === "file", text }}
                                 tag={
                                     changedPaths.has(file.path) ? (
                                         diffable ? (
@@ -188,7 +198,13 @@ function Revision({
                                     ) : null
                                 }
                             >
-                                {showing === "text" ? <InlineText name={file.path} file={file} onClose={closeFile} /> : null}
+                                {showing === "file" ? (
+                                    text ? (
+                                        <InlineText name={file.path} file={file} onClose={closeFile} />
+                                    ) : (
+                                        <InlineFacts name={file.path} file={file} tooLarge={textual(file)} onClose={closeFile} />
+                                    )
+                                ) : null}
                                 {showing === "diff" && old ? <InlineDiff before={old} after={file} /> : null}
                             </DownloadRow>
                         );

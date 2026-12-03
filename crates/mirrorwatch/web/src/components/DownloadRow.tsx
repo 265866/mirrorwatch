@@ -64,9 +64,10 @@ export function FileRow({
 }
 
 /**
- * A stored release or model file. Its name opens it in the inline viewer (`open`) or, for a
- * binary file, downloads it; the download icon always downloads. Size and the icon sit in
- * fixed columns, so they line up from row to row. `tag` follows the name, such as "changed".
+ * A stored release or model file. Its name opens the inline panel under the row: the text for a
+ * text file (`open.text`), otherwise the file's facts. The download icon always downloads. Size and
+ * the icon sit in fixed columns, so they line up from row to row. `tag` follows the name, such as
+ * "changed".
  */
 export function DownloadRow({
     name,
@@ -79,34 +80,33 @@ export function DownloadRow({
     name: string;
     file: StoredFile;
     href: string;
-    open?: { onClick: () => void; pressed: boolean };
+    open: { onClick: () => void; pressed: boolean; text: boolean };
     tag?: ReactNode;
     children?: ReactNode;
 }) {
     const saving = formatSaving(file.size, file.stored_size, file.compressed);
     const download = name.split("/").pop() ?? name;
-    const title = `sha256 ${file.sha256}\n${saving ?? "stored as is"}`;
-    const nameLink =
-        open === undefined ? (
-            <a className="file-name row-link" href={href} download={download} title={`Download ${download}\n${title}`}>
-                {name}
-            </a>
-        ) : (
-            <button type="button" className="file-name row-link" onClick={open.onClick} aria-expanded={open.pressed} title={`View ${download}\n${title}`}>
-                {name}
-            </button>
-        );
+    const action = open.text ? `View ${name}` : `Details of ${name}`;
     return (
         <div className="file-item">
-            <div className={open?.pressed ? "file-row download-row active" : "file-row download-row"}>
+            <div className={open.pressed ? "file-row download-row active" : "file-row download-row"}>
                 <span className="file-icon">{fileIcon(name)}</span>
                 <span className="file-name-cell">
-                    {nameLink}
+                    <button
+                        type="button"
+                        className="file-name row-link"
+                        onClick={open.onClick}
+                        aria-expanded={open.pressed}
+                        aria-label={action}
+                        title={`${action}\nsha256 ${file.sha256}\n${saving ?? "stored as is"}`}
+                    >
+                        {name}
+                    </button>
                     {tag}
                 </span>
                 <span className="file-size">{formatBytes(file.size)}</span>
                 <span className="file-actions">
-                    <a className="btn icon sm ghost" href={href} download={download} aria-label={`Download ${download}`} title={`Download ${download}`}>
+                    <a className="btn icon sm ghost" href={href} download={download} aria-label={`Download ${name}`} title={`Download ${download}`}>
                         <IconDownload size={14} />
                     </a>
                 </span>

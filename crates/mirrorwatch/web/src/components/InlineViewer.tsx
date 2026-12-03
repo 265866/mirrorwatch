@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { blobUrl, getText } from "../api/client";
 import type { StoredFile } from "../api/types";
-import { baseName, formatBytes } from "../lib/format";
+import { baseName, formatBytes, formatCount } from "../lib/format";
 import { hrefWithParams, navigate } from "../lib/router";
 import { FileView } from "./LazyDiff";
 import { IconDownload, IconX } from "./icons";
-import { CodeSkeleton, ErrorState, isShortcut } from "./ui";
+import { CodeSkeleton, CopyButton, ErrorState, isShortcut } from "./ui";
 
 // True while the open panel's history entry is one this page pushed, so closing it can go Back.
 let pushedOpen = false;
@@ -63,14 +63,14 @@ export function useStoredText(file: StoredFile | null, name: string) {
 export function InlinePanel({ name, file, what, onClose, children }: { name: string; file: StoredFile; what: string; onClose: () => void; children: ReactNode }) {
     const download = baseName(name);
     return (
-        <div className="inline-viewer">
+        <div className="inline-viewer" role="region" aria-label={name}>
             <div className="inline-head">
                 <span className="inline-head-name mono">{name}</span>
                 <span className="faint">
                     {what} · {formatBytes(file.size)}
                 </span>
                 <span className="inline-head-end">
-                    <a className="btn sm" href={blobUrl(file.sha256, download)} download={download}>
+                    <a className="btn sm" href={blobUrl(file.sha256, download)} download={download} aria-label={`Download ${name}`} title={`Download ${download}`}>
                         <IconDownload size={14} />
                         Download
                     </a>
@@ -81,6 +81,32 @@ export function InlinePanel({ name, file, what, onClose, children }: { name: str
             </div>
             <div className="inline-body">{children}</div>
         </div>
+    );
+}
+
+/**
+ * A stored file with no text to show, because it is binary or too large: what it is and how it is
+ * kept, with its download in the panel's header.
+ */
+export function InlineFacts({ name, file, tooLarge, onClose }: { name: string; file: StoredFile; tooLarge: boolean; onClose: () => void }) {
+    const saved = file.compressed && file.size > 0 ? Math.min(99, Math.round((1 - file.stored_size / file.size) * 100)) : null;
+    return (
+        <InlinePanel name={name} file={file} what={tooLarge ? "too large to view" : "binary"} onClose={onClose}>
+            <dl className="file-facts">
+                <dt>Size</dt>
+                <dd title={`${formatCount(file.size)} bytes`}>{formatBytes(file.size)}</dd>
+                <dt>Stored</dt>
+                <dd>
+                    {formatBytes(file.stored_size)}
+                    <span className="faint">{saved !== null ? ` · zstd −${saved}%` : " · as is"}</span>
+                </dd>
+                <dt>SHA-256</dt>
+                <dd className="file-facts-hash">
+                    <span className="mono">{file.sha256}</span>
+                    <CopyButton value={file.sha256} label="Copy SHA-256" />
+                </dd>
+            </dl>
+        </InlinePanel>
     );
 }
 

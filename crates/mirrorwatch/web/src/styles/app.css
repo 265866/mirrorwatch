@@ -2104,6 +2104,42 @@ a.change-ref:hover .ref-name {
     border-radius: 0;
 }
 
+/* A file with no text to show: label and value in two columns, the hash with its copy button. */
+.file-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    column-gap: 24px;
+    row-gap: 6px;
+    margin: 0;
+    padding: 12px;
+    font-size: var(--fs-body);
+}
+
+.file-facts dt {
+    color: var(--text-3);
+    font-size: var(--fs-meta);
+}
+
+.file-facts dd {
+    margin: 0;
+    min-width: 0;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+
+.file-facts-hash {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.file-facts-hash .mono {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-meta);
+}
+
 /* The toggle covers the whole head; the copy button sits above it, next to the id it copies. */
 .revision-head {
     position: relative;
@@ -2498,9 +2534,10 @@ a.change-ref:hover .ref-name {
     }
 
     .inline-viewer {
-        margin: 0 0 12px;
+        margin: 0;
         border-left: 0;
         border-right: 0;
+        border-bottom: 0;
         border-radius: 0;
     }
 

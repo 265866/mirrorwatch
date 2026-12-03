@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { blobUrl, releaseArchiveUrl } from "../../api/client";
 import type { Release } from "../../api/types";
 import { DownloadRow } from "../../components/DownloadRow";
-import { InlineText, setOpenPanel, useEscapeToClose } from "../../components/InlineViewer";
+import { InlineFacts, InlineText, setOpenPanel, useEscapeToClose } from "../../components/InlineViewer";
 import { Markdown } from "../../components/Markdown";
 import { IconDownload } from "../../components/icons";
 import { Badge, Empty } from "../../components/ui";
@@ -12,7 +12,7 @@ import { itemHref } from "../../lib/status";
 import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
-/** Release files that open in the inline viewer rather than download: checksums, notes, signatures. */
+/** Release files whose text the inline viewer shows: checksums, notes, signatures. Any other file shows its facts. */
 const TEXT_ASSET = /(\.(txt|md|json|ya?ml|toml|asc|sig|sha(1|256|512)|sum|csv)$)|SUMS/i;
 const TEXT_OPEN_MAX = 1_000_000;
 
@@ -83,15 +83,23 @@ function ReleaseCard({ name: repo, release, latest, openAsset }: { name: string;
                 <div className="download-list">
                     {release.assets.map((asset) => {
                         const showing = asset.id === openAsset;
+                        const textual = TEXT_ASSET.test(asset.name);
+                        const text = textual && asset.size <= TEXT_OPEN_MAX;
                         return (
                             <DownloadRow
                                 key={asset.id}
                                 name={asset.name}
                                 file={asset}
                                 href={blobUrl(asset.sha256, asset.name)}
-                                open={TEXT_ASSET.test(asset.name) && asset.size <= TEXT_OPEN_MAX ? { onClick: () => setOpenAsset(showing ? null : asset.id), pressed: showing } : undefined}
+                                open={{ onClick: () => setOpenAsset(showing ? null : asset.id), pressed: showing, text }}
                             >
-                                {showing ? <InlineText name={asset.name} file={asset} onClose={closeAsset} /> : null}
+                                {showing ? (
+                                    text ? (
+                                        <InlineText name={asset.name} file={asset} onClose={closeAsset} />
+                                    ) : (
+                                        <InlineFacts name={asset.name} file={asset} tooLarge={textual} onClose={closeAsset} />
+                                    )
+                                ) : null}
                             </DownloadRow>
                         );
                     })}
