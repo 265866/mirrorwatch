@@ -2,7 +2,8 @@
 //! title and description beside the logo, a divider, the fields as `**Name** value` lines, and a
 //! footer with the time.
 
-use std::fmt::{self, Debug, Formatter};
+use std::error;
+use std::fmt::{self, Debug, Display, Formatter};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -72,6 +73,24 @@ impl Debug for DiscordWebhook {
             .finish_non_exhaustive()
     }
 }
+
+/// Discord refused the card itself: a 400 with code 50035, Invalid Form Body. Sending it again
+/// won't help, but other cards can still go. Other 400s, such as a forum webhook without a
+/// `thread_id` (220001), refuse every card.
+#[must_use]
+#[derive(Debug, Clone, Copy)]
+pub struct CardRefused;
+
+/// Discord's error code for a request body it can't accept.
+const INVALID_FORM_BODY: i64 = 50035;
+
+impl Display for CardRefused {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("Discord refused the card")
+    }
+}
+
+impl error::Error for CardRefused {}
 
 /// Why a post failed, and whether another attempt could work.
 #[derive(Debug)]
@@ -223,6 +242,14 @@ impl DiscordWebhook {
                 error,
                 retry: true,
                 retry_after: Some(retry_after(&headers, &answer)),
+            }
+        } else if status == StatusCode::BAD_REQUEST
+            && answer.get("code").and_then(Value::as_i64) == Some(INVALID_FORM_BODY)
+        {
+            Failure {
+                error: error.context(CardRefused),
+                retry: false,
+                retry_after: None,
             }
         } else {
             Failure {

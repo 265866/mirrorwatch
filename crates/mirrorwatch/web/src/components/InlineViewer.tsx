@@ -91,7 +91,7 @@ export function InlinePanel({ name, file, what, onClose, children }: { name: str
 export function InlineFacts({ name, file, tooLarge, onClose }: { name: string; file: StoredFile; tooLarge: boolean; onClose: () => void }) {
     const saved = file.compressed && file.size > 0 ? Math.min(99, Math.round((1 - file.stored_size / file.size) * 100)) : null;
     return (
-        <InlinePanel name={name} file={file} what={tooLarge ? "too large to view" : "binary"} onClose={onClose}>
+        <InlinePanel name={name} file={file} what={tooLarge ? "too large to view" : "no text preview"} onClose={onClose}>
             <dl className="file-facts">
                 <dt>Size</dt>
                 <dd title={`${formatCount(file.size)} bytes`}>{formatBytes(file.size)}</dd>

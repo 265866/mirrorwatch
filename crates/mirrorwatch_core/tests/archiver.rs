@@ -3397,7 +3397,7 @@ fn a_tag_moved_off_its_history_alerts_as_a_moved_tag() {
         let sent = harness.fake().discord.clone();
         assert_eq!(sent.len(), 1, "one alert: {sent:?}");
         assert!(
-            sent[0].contains("### a tag on example-org/tool moved"),
+            sent[0].contains("### A tag on example-org/tool moved"),
             "only a tag moved: {}",
             sent[0]
         );
@@ -3529,6 +3529,80 @@ fn a_refused_alert_stays_queued_for_the_next_try() {
             "the start of the run as a Discord time: {}",
             sent[0]
         );
+    });
+}
+
+#[test]
+fn a_refused_card_does_not_hold_back_the_alerts_after_it() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        drop(harness.pass(REPO_LIST).await);
+        let pool = raw_database(&harness).await;
+        sqlx::raw_sql(
+            "INSERT INTO alerts (item_key, created_at, message)
+             VALUES (NULL, '2026-12-01T18:46:46Z', 'first, refused'),
+                    (NULL, '2026-12-01T18:46:47Z', 'second');",
+        )
+        .execute(&pool)
+        .await
+        .expect("two queued alerts");
+        harness.fake().discord_replies.push(Reply::status(
+            400,
+            json!({"message": "Invalid Form Body", "code": 50035}),
+        ));
+        harness.pass(REPO_LIST).await;
+
+        let sent = harness.fake().discord.clone();
+        assert_eq!(sent.len(), 2, "both go out in the pass: {sent:?}");
+        assert!(
+            sent[0].contains("second"),
+            "the second goes out after the first is refused: {sent:?}"
+        );
+        assert!(
+            sent[1].contains("first, refused"),
+            "the refused one stays queued and goes at the next try: {sent:?}"
+        );
+    });
+}
+
+#[test]
+fn a_refusal_of_the_whole_webhook_holds_the_queue() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repos.insert(
+            "example-org/tool".to_owned(),
+            Reply::status(500, json!({"message": "boom"})),
+        );
+        drop(harness.pass(REPO_LIST).await);
+        let pool = raw_database(&harness).await;
+        sqlx::raw_sql(
+            "INSERT INTO alerts (item_key, created_at, message)
+             VALUES (NULL, '2026-12-01T18:46:46Z', 'first'),
+                    (NULL, '2026-12-01T18:46:47Z', 'second');",
+        )
+        .execute(&pool)
+        .await
+        .expect("two queued alerts");
+        let forum = Reply::status(
+            400,
+            json!({"message": "Webhooks posted to forum channels must have a thread_name or thread_id", "code": 220_001}),
+        );
+        harness
+            .fake()
+            .discord_replies
+            .extend([forum.clone(), forum]);
+        harness.pass(REPO_LIST).await;
+
+        assert_eq!(
+            harness.fake().posts.len(),
+            2,
+            "one post per try, not one per queued alert"
+        );
+        assert!(harness.fake().discord.is_empty(), "nothing was accepted");
     });
 }
 

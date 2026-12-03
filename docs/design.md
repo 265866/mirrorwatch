@@ -105,7 +105,8 @@ the next pass, whose time is fixed when the last one ends.
 Alerts go into the `alerts` table first and are sent after each item, oldest first. A network
 error, a 5xx or a 429 is tried again, up to four attempts and a minute of waiting for one alert,
 honoring Discord's `retry_after`. One that still fails waits, with the alerts after it, for the
-next try.
+next try. One whose card Discord refuses as Invalid Form Body (a 400 with code 50035) waits too,
+but the alerts after it still go.
 
 An alert is a card: a severity (critical, warning, recovered or info), a title, a Markdown
 description, and fields whose values stay structured as text, code, links and times. The table

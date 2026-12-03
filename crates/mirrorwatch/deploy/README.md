@@ -60,7 +60,8 @@ page on its site, what mirrorwatch kept, and when. Its color says how much it ma
 A force-push alert lists each ref with its old and new commit and how many commits the push
 dropped, and names the snapshot that keeps the old history. With `dashboard_url` set, each ref
 links its comparison on the dashboard. Alerts are queued in the database first, so one Discord
-refuses, or an outage, waits for the next try. The dashboard's Alerts page shows the same cards,
+refuses, or an outage, waits for the next try. A card Discord refuses doesn't hold back the alerts
+after it. The dashboard's Alerts page shows the same cards,
 and what you've seen there is shared by every device.
 
 ## What runs

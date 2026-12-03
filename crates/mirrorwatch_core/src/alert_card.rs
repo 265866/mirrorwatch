@@ -440,7 +440,7 @@ impl AlertCard {
             .filter(|change| change.ref_name.starts_with("refs/tags/"))
             .count();
         let title = match (moves.len(), tags) {
-            (1, 1) => format!("a tag on {repo} moved"),
+            (1, 1) => format!("A tag on {repo} moved"),
             (all, tags) if all == tags => format!("{tags} tags on {repo} moved"),
             _ => format!("{repo} was force-pushed"),
         };
@@ -799,7 +799,7 @@ mod tests {
     #[test]
     fn a_moved_tag_is_not_called_a_force_push() {
         let one = AlertCard::force_pushed(&repo(), &[moved("refs/tags/v1", Some(1), "s")]);
-        assert_eq!(one.title, "a tag on example-org/tool moved", "one tag");
+        assert_eq!(one.title, "A tag on example-org/tool moved", "one tag");
         assert_eq!(
             one.fields[1].value[3],
             Part::text(" · 1 commit dropped"),

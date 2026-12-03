@@ -14,7 +14,7 @@ use crate::blob_store::BlobStore;
 use crate::check_requests::CheckRequests;
 use crate::config::{Config, Entry};
 use crate::database::{BlobRecord, Database, ItemState, RefChange, ReleaseRecord};
-use crate::discord_webhook::{Delivery, DiscordWebhook};
+use crate::discord_webhook::{CardRefused, Delivery, DiscordWebhook};
 use crate::disk_space;
 use crate::download::{self, GitBlobId};
 use crate::git_mirror::{GitMirror, LfsRefs};
@@ -717,8 +717,9 @@ impl Archiver {
         Ok(())
     }
 
-    /// Sends the queued alerts, oldest first. Without a webhook they go to the log. When Discord
-    /// fails, the rest wait for the next try.
+    /// Sends the queued alerts, oldest first. Without a webhook they go to the log. An alert whose
+    /// card Discord refuses stays queued while the rest go on; any other failure leaves the rest
+    /// for the next try.
     ///
     /// # Errors
     ///
@@ -738,6 +739,9 @@ impl Archiver {
                     error = format!("{error:#}"),
                     "couldn't send an alert to Discord"
                 );
+                if error.is::<CardRefused>() {
+                    continue;
+                }
                 return Ok(());
             }
             self.database
