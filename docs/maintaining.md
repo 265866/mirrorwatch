@@ -134,7 +134,9 @@ a change that ships joins it. To ship:
    branch, as in step 1. [Stability](stability.md) promises users this note.
 3. Merge the release pull request once its checks pass. Its CI runs `just policy-release`, which
    fails on what `just policy` only notes: a `**To write:**` prompt left in the README or a page,
-   or a README without an opening paragraph.
+   a README without an opening paragraph, or one without its picture: an image before its first
+   `##` linked to a heading of a page in `docs/`, or to a gallery page, unless
+   `no_readme_picture` in `Cargo.toml` gives the reason it has none.
    So the first release fails until the README is written. Run `just policy-release` to see
    what is left. The release workflow runs it again before it tags or publishes anything, on the
    pushes release-plz releases as `release-plz.toml` sets it up: from a pull request whose branch
