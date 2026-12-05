@@ -16,6 +16,9 @@ to watch, because they might be taken down, and says when one is. It must:
   the sites' free rate limits for a watchlist of a few hundred items;
 - record what it knows where a later dashboard can read it.
 
+It can keep release and model files in an S3-compatible bucket instead of, or as well as, the data
+disk, encrypted before they leave. Git mirrors always stay on the data disk.
+
 It doesn't discover what to watch, serve what it kept, or keep issues, pull requests, wikis,
 datasets or Spaces. For a model it keeps the `main` branch's revision at each pass; another
 branch, or a revision that came and went between passes, isn't kept.
@@ -30,14 +33,16 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 | Module | Owns |
 | --- | --- |
 | `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. `dashboard_url`, when set, must be an `http` or `https` URL. |
-| `secrets` | `GITHUB_TOKEN`, `HF_TOKEN` and `DISCORD_WEBHOOK_URL`, which no log or `Debug` prints. |
+| `secrets` | `GITHUB_TOKEN`, `HF_TOKEN`, `DISCORD_WEBHOOK_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `MIRRORWATCH_ARCHIVE_KEY`, which no log or `Debug` prints. |
 | `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
 | `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
 | `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
 | `archiver` | One pass: the items, `parallel_checks` at a time, availability, what changed, failure counting, alerts. |
 | `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
 | `git_mirror` | The bare repository per GitHub repository, and `git` itself. |
-| `download`, `blob_store` | Streaming a file to disk while hashing it, and storing it by digest. |
+| `download`, `blob_store` | Streaming a file to disk while hashing it, and storing it by digest. A stored file the data disk lacks is read from the bucket. |
+| `cloud_store` | The S3-compatible bucket: age encryption on the way up and down, keyed object names, multipart uploads, and the archive key. |
+| `cloud_sync` | The loop beside the passes that uploads, deletes and copies back stored files until each has the copies `[storage]` asks for, and checks the bucket's copies. |
 | `database` | `mirrorwatch.db`: the schema and every query. |
 | `availability` | The availability states and which change alerts. |
 | `alert_card` | What an alert says, apart from where it goes, and the card for each event. |
@@ -96,7 +101,8 @@ The item records when the run of failures began, its first failed check, and cle
 check that doesn't fail. An item already failing when that column was added starts at its last
 check: the run began then or earlier, and no earlier failed check was recorded.
 A download needs twice its size plus `reserve_gb` free, since compressing it makes a second copy,
-and a git fetch needs `reserve_gb` free.
+and a git fetch needs `reserve_gb` free. In `cloud` mode a downloaded file still lands on the
+data disk first and leaves once the sync loop has uploaded it.
 
 The dashboard can also ask to check one item now. The request waits in a set the loop shares. A
 running pass drops the request for each item it reaches, since it checks that item anyway; a
@@ -164,6 +170,65 @@ forward, and never past the newest alert, so every device agrees on what's new.
   release files as 212. Each file is compressed with zstd, with long-distance matching, only when
   an 8 MiB sample shrinks below 97% and the whole file below 95%, so archives and installers that
   are already compressed stay as they are. The data disk is ext4, with no compression of its own.
+- **Release and model files can live in a bucket; git mirrors can't.** `[storage]` names an
+  S3-compatible bucket and a mode: `local` (the default), `both` or `cloud`. On a real install,
+  stored files were 333 GB and git mirrors 49 GB, a third of which was one repository, so the files
+  are what fills the disk. git can't read a repository from S3: every fetch, force-push check,
+  page and download runs git on the whole repository, so a mirror in a bucket would have to be
+  downloaded and rebuilt before each, or kept on disk as well, which saves nothing.
+  - **Encrypted before it leaves.** Each object is the stored file, compressed or not as the data
+    disk holds it, encrypted with [age](https://age-encryption.org) to the archive key in
+    `MIRRORWATCH_ARCHIVE_KEY`. The key is an age post-quantum key (`AGE-SECRET-KEY-PQ-1…`), which
+    the `age` crate makes by default since 0.13 and marks X25519 legacy; `age` 1.3 and later
+    decrypts it by hand. `mirrorwatch archive-key` makes one. The bucket's owner sees sizes and
+    times, nothing else.
+  - **Names that don't say what's kept.** Release files are public, so an object named by its
+    SHA-256 would tell anyone who can list the bucket what's watched. An object is named by an
+    HMAC-SHA-256 of the digest, keyed from the archive key, so there's still one secret to back
+    up.
+  - **A sync loop apart from the passes.** A pass downloads and stores files on the data disk as
+    before, and records them. The sync loop then works through the `blobs` table in 10-minute
+    rounds, reading the configuration again before each, so a change of mode takes effect within
+    one. It uploads what the bucket lacks (`both`, `cloud`), deletes the data disk's copy once the
+    bucket's is confirmed (`cloud`), and copies back what the data disk lacks (`both`, `local`),
+    when `reserve_gb` allows. An upload is confirmed when the object's size afterwards is what
+    was sent; only then is it recorded. The data disk's copy goes only when the upload is
+    recorded, the object is still that size, the copy reads back as the recorded SHA-256, and
+    `mirrorwatch.toml`, read again right then, still asks for `cloud` with the same bucket. That
+    last read and the delete hold a lock a dashboard save also holds, so a save that leaves
+    `cloud` or clears the bucket is never missed by a delete already under way. A file whose
+    encoding on the data disk disagrees with its row isn't uploaded. A copy back is checked
+    against the file's SHA-256 before it moves into place. `cloud-tmp/`, where copies back and
+    the database copy are written, is emptied when the service starts.
+  - **Checks of the bucket's copies.** Once a day the loop uploads the database copy, then lists
+    the bucket and compares each object's size with the recorded one, and every hour it downloads
+    the copy checked longest ago and checks its SHA-256. A copy that's missing or doesn't match is
+    forgotten, so the data disk's copy goes up again. When the data disk has none, it's forgotten
+    only if the bucket holds the database copy, since a missing object alone can mean a wrong or
+    unreachable bucket, which any 404 looks like; then a critical alert says so, and the next full
+    release scan downloads a release file again while GitHub still has it. A listing that finds
+    more than 10 objects missing, and more than half of them, forgets none and fails instead. Three failed
+    rounds in a row alert once, and the next round that works sends a recovered alert. Those
+    alerts are sent with the next item a pass checks.
+  - **The settings that name objects are pinned.** Once a file is uploaded, the endpoint, bucket,
+    prefix and archive key are recorded in the `cloud_target` flag. A round, or a dashboard save,
+    that would change them fails with the values to set back, since the uploaded objects couldn't
+    be found or read otherwise. Clearing the bucket, on the dashboard or in the file, is allowed
+    once the data disk holds every file again, and forgets the uploads; the objects stay in the
+    bucket. With files only the bucket holds, a round with no bucket set fails and says so.
+  - **A copy of the database.** In `cloud` mode the database is the only map from a release to
+    its objects, so once a day, before the listing, a consistent copy (`VACUUM INTO`) goes up
+    encrypted as `<prefix>/mirrorwatch.db.age`.
+  - **The dashboard edits the settings, not the secrets.** The dashboard has no login, so the S3
+    keys and the archive key stay in the environment, and it shows only whether each is set, and
+    the archive key's id: the first 16 hex digits of the SHA-256 of its public half. A save
+    builds the client from the new settings and uploads, reads back and deletes a small encrypted
+    object first, so settings that don't work aren't written.
+  - **`object_store`, not plain HTTP calls.** S3 needs SigV4 request signing and multipart uploads
+    for files past 5 GB, with retries, which is far more than the few `reqwest` calls each site
+    needs. Apache Arrow's `object_store` does both on the `reqwest` and TLS stack the service
+    already uses. Uploads go up in 16 MiB parts, one part in flight, so an upload holds at most
+    three parts, 48 MiB, and `upload_mbps` paces them.
 - **SQLite.** One file, no server, readable while the service runs (WAL mode), and enough for a
   dashboard to come.
 - **Plain HTTP calls, not the sites' crates.** `octocrab` drops the `block` object of a 451, which

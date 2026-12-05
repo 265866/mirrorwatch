@@ -23,6 +23,19 @@ parallel_checks = 1
 # before and after. Off unless set; the dashboard can't change it.
 # dashboard_url = "http://100.64.0.1:3006"
 
+# Where release and model files live: "local", only on the data disk; "both", on the disk and,
+# encrypted, in an S3-compatible bucket; or "cloud", only in the bucket, once each upload is
+# confirmed. Git mirrors always stay on the disk. The bucket's keys and the archive key go in
+# mirrorwatch.env. Once files are uploaded, endpoint, bucket and prefix can't change.
+# [storage]
+# mode = "both"
+# endpoint = "https://s3.us-west-004.backblazeb2.com"
+# bucket = "my-mirrorwatch-archive"
+# region = "us-west-004"
+# prefix = "mirrorwatch"
+# Mbit/s an upload may use; 0 or absent for no limit.
+# upload_mbps = 0
+
 # One block per GitHub repository. mirrorwatch keeps every branch and tag it sees, including
 # history that is later force-pushed away, plus every release file unless `releases = false`.
 [[github]]

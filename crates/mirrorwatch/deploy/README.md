@@ -28,8 +28,8 @@ yourself, such as with `podman build -t localhost/mirrorwatch:dev .` in the repo
 
 Then edit the two files it created, which a later `install.sh` never overwrites:
 
-1. `~/services/mirrorwatch/secrets/mirrorwatch.env`: the GitHub token, the Hugging Face token
-   and the Discord webhook. Restart the service after editing it:
+1. `~/services/mirrorwatch/secrets/mirrorwatch.env`: the GitHub token, the Hugging Face token,
+   the Discord webhook, and for a bucket, its keys and the archive key. Restart the service after editing it:
    `systemctl --user restart mirrorwatch`.
 2. `~/services/mirrorwatch/config/mirrorwatch.toml`: the watchlist and settings. The service
    reads it again before each pass, so it needs no restart. A mistake in it alerts once, and the
@@ -91,6 +91,7 @@ and what you've seen there is shared by every device.
 | `data/git/github/<owner>/<name>.git` | A bare repository per GitHub repository. Every ref that changed upstream is under `refs/snapshots/<UTC time>/`. |
 | `data/blobs/sha256/` | Release files and model files, one per SHA-256, with `.zst` when stored compressed. |
 | `data/tmp/` | Downloads in progress. Emptied at the start of each pass. |
+| `data/cloud-tmp/` | Files being copied back from the bucket, and the database copy on its way up. |
 | `image` | The registry image `update.sh` pulls. Absent when the install uses a local image. |
 | `bad-image` | The id of an image that failed its healthcheck, which `update.sh` won't try again. |
 | `logs/container.log` | The service's output, at most 10 MB. |
@@ -121,7 +122,20 @@ git branch --remotes
 
 Check out a snapshot's branch, such as `snapshots/20261201T184646Z/heads/main`, to see it.
 
-A stored file's content is the file itself, or `zstd -d` of the `.zst` file.
+A stored file's content is the file itself, or `zstd -d` of the `.zst` file. A file only the
+bucket holds, under `[storage]` in `cloud` mode, downloads from the dashboard.
+
+## Keep files in a bucket
+
+[Keep files in a bucket](../../../docs/install.md#keep-files-in-a-bucket) says how. Make the
+archive key with the image the service runs:
+
+```sh
+podman run --rm localhost/mirrorwatch:current archive-key
+```
+
+Put its `MIRRORWATCH_ARCHIVE_KEY=` line and the bucket's keys in `secrets/mirrorwatch.env`, keep a
+copy of the key apart from this host, and restart the service.
 
 ## Remove it
 

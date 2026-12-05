@@ -252,3 +252,26 @@ fn test_alert_fails_without_printing_the_webhook() {
         "the URL is a secret: {output:?}"
     );
 }
+
+#[test]
+fn archive_key_prints_a_new_key_each_time() {
+    let first = run(&["archive-key"]);
+    assert!(first.status.success(), "archive-key succeeds: {first:?}");
+    let text = String::from_utf8_lossy(&first.stdout).into_owned();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("MIRRORWATCH_ARCHIVE_KEY="))
+        .unwrap_or_else(|| panic!("a line for mirrorwatch.env: {text}"));
+    assert!(
+        line.starts_with("MIRRORWATCH_ARCHIVE_KEY=AGE-SECRET-KEY-PQ-1"),
+        "an age post-quantum secret key: {line}"
+    );
+    assert!(
+        text.lines()
+            .next()
+            .is_some_and(|comment| comment.starts_with("# Archive key ")),
+        "a comment with the key's id first: {text}"
+    );
+    let second = run(&["archive-key"]);
+    assert_ne!(first.stdout, second.stdout, "each run makes a new key");
+}

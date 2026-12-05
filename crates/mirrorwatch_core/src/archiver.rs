@@ -505,15 +505,19 @@ impl Archiver {
         if asset.state != "uploaded" {
             return Ok(());
         }
-        let recorded = self.database.asset_sha256(key, asset.id).await?;
-        if recorded.is_some_and(|digest| self.blobs.find(digest).is_some()) {
+        if let Some(digest) = self.database.asset_sha256(key, asset.id).await?
+            && self.is_kept(digest).await?
+        {
             return Ok(());
         }
         let expected = match &asset.digest {
             Some(digest) => Sha256Digest::from_github(digest)?,
             None => None,
         };
-        let stored = expected.and_then(|digest| self.stored(digest, asset.size));
+        let stored = match expected {
+            Some(digest) => self.stored(digest, asset.size).await?,
+            None => None,
+        };
         let blob = if let Some(blob) = stored {
             blob
         } else {
@@ -594,7 +598,11 @@ impl Archiver {
                 .database
                 .model_file_sha256(key, &info.sha, &file.path)
                 .await?;
-            if recorded.is_none_or(|digest| self.blobs.find(digest).is_none()) {
+            let kept = match recorded {
+                Some(digest) => self.is_kept(digest).await?,
+                None => false,
+            };
+            if !kept {
                 let kept = self.keep_model_file(key, model, &info.sha, file).await;
                 failed.note(&file.path, kept);
             }
@@ -620,9 +628,10 @@ impl Archiver {
             .map(|lfs| Sha256Digest::from_hex(&lfs.sha256))
             .transpose()?;
         let size = file.lfs.as_ref().map(|lfs| lfs.size).or(file.size);
-        let stored = expected
-            .zip(size)
-            .and_then(|(digest, size)| self.stored(digest, size));
+        let stored = match expected.zip(size) {
+            Some((digest, size)) => self.stored(digest, size).await?,
+            None => None,
+        };
         let blob = if let Some(blob) = stored {
             blob
         } else {
@@ -666,16 +675,36 @@ impl Archiver {
             .await
     }
 
-    /// The record of a file already stored, so it isn't downloaded again.
-    fn stored(&self, digest: Sha256Digest, size: u64) -> Option<BlobRecord> {
-        let stored = self.blobs.find(digest)?;
-        let stored_size = fs::metadata(&stored.path).ok()?.len();
-        Some(BlobRecord {
+    /// Whether the file with this digest is kept, on the data disk or in the bucket.
+    async fn is_kept(&self, digest: Sha256Digest) -> Result<bool> {
+        if self.blobs.find(digest).is_some() {
+            return Ok(true);
+        }
+        let copies = self.database.blob(digest).await?;
+        Ok(copies.is_some_and(|copies| copies.uploaded_size.is_some()))
+    }
+
+    /// The record of a file already stored, on the data disk or in the bucket, so it isn't
+    /// downloaded again.
+    async fn stored(&self, digest: Sha256Digest, size: u64) -> Result<Option<BlobRecord>> {
+        let local = self.blobs.find(digest);
+        if let Some(copies) = self.database.blob(digest).await?
+            && (local.is_some() || copies.uploaded_size.is_some())
+        {
+            return Ok(Some(copies.record));
+        }
+        let Some(local) = local else {
+            return Ok(None);
+        };
+        let Ok(metadata) = fs::metadata(&local.path) else {
+            return Ok(None);
+        };
+        Ok(Some(BlobRecord {
             sha256: digest,
             size,
-            stored_size,
-            compressed: stored.compressed,
-        })
+            stored_size: metadata.len(),
+            compressed: local.compressed,
+        }))
     }
 
     /// Holds room for a download of `bytes` until the reservation drops, and fails unless the

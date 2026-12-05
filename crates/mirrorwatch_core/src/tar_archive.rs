@@ -87,28 +87,7 @@ impl TarArchive {
     /// instead of ending cleanly, so the client sees a broken download, not a short archive.
     /// Dropping the stream, as when the client goes away, stops the writing.
     pub fn stream(self) -> BoxStream<'static, io::Result<Bytes>> {
-        use futures::StreamExt as _;
-
-        let (sender, receiver) = mpsc::channel(CHUNKS_AHEAD);
-        task::spawn_blocking(move || {
-            let writer = ChunkWriter {
-                sender: sender.clone(),
-                buffer: Vec::with_capacity(CHUNK),
-            };
-            if let Err(error) = self.write(writer) {
-                tracing::warn!(%error, "a .tar download failed");
-                if sender
-                    .blocking_send(Err(io::Error::other(error.to_string())))
-                    .is_err()
-                {
-                    tracing::debug!("the client left before the error reached it");
-                }
-            }
-        });
-        stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|chunk| (chunk, receiver))
-        })
-        .boxed()
+        blocking_stream("a .tar download", move |writer| self.write(writer))
     }
 
     fn write(self, writer: ChunkWriter) -> io::Result<()> {
@@ -129,6 +108,53 @@ impl TarArchive {
         }
         builder.into_inner()?.flush()
     }
+}
+
+/// One stored file's content, `size` bytes, read on a blocking thread a few chunks ahead of the
+/// client, from the data disk or the bucket and decompressed on the way. A file that can't be
+/// read, or isn't `size` bytes, ends the stream with an error, as [`TarArchive::stream`] does.
+pub fn stream_stored(stored: StoredFile, size: u64) -> BoxStream<'static, io::Result<Bytes>> {
+    blocking_stream("a download", move |mut writer| {
+        let content = blob_store::open_stored(&stored).map_err(io::Error::other)?;
+        let mut exact = ExactSize {
+            inner: content,
+            remaining: size,
+            path: &stored.path.display().to_string(),
+        };
+        io::copy(&mut exact, &mut writer)?;
+        writer.flush()
+    })
+}
+
+/// The bytes `write` writes, on a blocking thread, a few chunks ahead of the reader. When it
+/// fails, the stream ends with the error rather than cleanly, so the client sees a broken
+/// download. Dropping the stream, as when the client goes away, stops the writing.
+fn blocking_stream(
+    what: &'static str,
+    write: impl FnOnce(ChunkWriter) -> io::Result<()> + Send + 'static,
+) -> BoxStream<'static, io::Result<Bytes>> {
+    use futures::StreamExt as _;
+
+    let (sender, receiver) = mpsc::channel(CHUNKS_AHEAD);
+    task::spawn_blocking(move || {
+        let writer = ChunkWriter {
+            sender: sender.clone(),
+            buffer: Vec::with_capacity(CHUNK),
+        };
+        if let Err(error) = write(writer) {
+            tracing::warn!(%error, "{what} failed");
+            if sender
+                .blocking_send(Err(io::Error::other(error.to_string())))
+                .is_err()
+            {
+                tracing::debug!("the client left before the error reached it");
+            }
+        }
+    });
+    stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|chunk| (chunk, receiver))
+    })
+    .boxed()
 }
 
 /// Collects what the `.tar` writer writes into chunks and sends each to the stream, waiting

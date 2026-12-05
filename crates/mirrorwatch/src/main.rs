@@ -7,10 +7,11 @@ use std::process::ExitCode;
 use std::{env, io};
 
 use futures::future;
+use mirrorwatch_core::cloud_store::ArchiveKey;
 use mirrorwatch_core::secrets::Secrets;
 use mirrorwatch_core::timestamp::Timestamp;
 use mirrorwatch_core::web_settings::WebSettings;
-use mirrorwatch_core::{discord_webhook, service};
+use mirrorwatch_core::{cloud_store, discord_webhook, service};
 use tokio::runtime::Builder;
 use tokio::signal::unix::{self, SignalKind};
 use tracing_subscriber::EnvFilter;
@@ -30,6 +31,7 @@ fn main() -> anyhow::Result<ExitCode> {
         [command] if command == "run" => run(),
         [command] if command == "health" => health(),
         [command] if command == "test-alert" => test_alert(),
+        [command] if command == "archive-key" => archive_key(),
         [flag] if flag == "--version" => {
             let line = mirrorwatch_core::version_line();
             writeln!(io::stdout().lock(), "{line}")?;
@@ -39,7 +41,7 @@ fn main() -> anyhow::Result<ExitCode> {
             let name = env!("CARGO_BIN_NAME");
             writeln!(
                 io::stderr().lock(),
-                "usage: {name} [run | health | test-alert | --version]"
+                "usage: {name} [run | health | test-alert | archive-key | --version]"
             )?;
             Ok(ExitCode::from(2))
         }
@@ -111,6 +113,22 @@ fn health() -> anyhow::Result<ExitCode> {
         writeln!(io::stderr().lock(), "unhealthy: no recent heartbeat")?;
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// Prints a new archive key as the `MIRRORWATCH_ARCHIVE_KEY=` line for `mirrorwatch.env`,
+/// after a comment with its id, which the dashboard shows for the key in use.
+fn archive_key() -> anyhow::Result<ExitCode> {
+    use std::io::Write as _;
+
+    let ArchiveKey { secret, id } = cloud_store::new_archive_key();
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "# Archive key {id}. Keep a copy apart from this machine: without it, nothing mirrorwatch \
+         uploads can be read."
+    )?;
+    writeln!(out, "MIRRORWATCH_ARCHIVE_KEY={secret}")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Sends one sample card straight to `DISCORD_WEBHOOK_URL`, not through the queue, and prints

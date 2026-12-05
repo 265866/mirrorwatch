@@ -23,6 +23,7 @@ use mirrorwatch_core::archiver::Archiver;
 use mirrorwatch_core::availability::Availability;
 use mirrorwatch_core::blob_store::{self, BlobStore, StoredFile};
 use mirrorwatch_core::check_requests::CheckRequests;
+use mirrorwatch_core::cloud_store::CurrentCloud;
 use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
 use mirrorwatch_core::discord_webhook::{Delivery, DiscordWebhook};
@@ -406,6 +407,8 @@ impl Harness {
             wake,
             checks,
             secrets,
+            cloud: Arc::new(CurrentCloud::default()),
+            storage_wake: Arc::new(Notify::new()),
         };
         let router = web_api::router(&database, options).expect("the router builds");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
@@ -917,6 +920,7 @@ fn release_files_are_verified_and_kept_once() {
         let stored_file = StoredFile {
             path: compressed,
             compressed: true,
+            cloud: None,
         };
         blob_store::read_stored(&stored_file, &mut restored).expect("the stored file reads back");
         assert!(
@@ -1855,6 +1859,82 @@ fn the_watchlist_is_edited_through_the_dashboard() {
 }
 
 #[test]
+fn storage_settings_are_checked_before_they_are_saved() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let Dashboard {
+            address,
+            config_path,
+        } = harness.dashboard(REPO_LIST, None).await;
+        let client = Client::new();
+        let url = format!("http://{address}/api/storage");
+
+        let shown = get_json(address, "/api/storage").await;
+        assert_eq!(
+            shown["settings"]["mode"], "local",
+            "local by default: {shown}"
+        );
+        assert_eq!(
+            shown["settings"]["prefix"], "mirrorwatch",
+            "the default prefix"
+        );
+        assert_eq!(
+            shown["secrets"]["archive_key"], false,
+            "says which secrets are set, never their values: {shown}"
+        );
+        assert_eq!(shown["locked"], false, "nothing uploaded yet");
+
+        let put = |body: Value| {
+            let client = client.clone();
+            let url = url.clone();
+            async move {
+                client
+                    .put(url)
+                    .header("x-mirrorwatch", "1")
+                    .json(&body)
+                    .send()
+                    .await
+                    .expect("the request")
+            }
+        };
+        let bucket = json!({
+            "mode": "both",
+            "endpoint": "http://127.0.0.1:9",
+            "bucket": "test-bucket",
+            "region": "r1",
+            "prefix": "mirrorwatch",
+            "upload_mbps": 0
+        });
+        let without_secrets = put(bucket).await;
+        assert_eq!(without_secrets.status().as_u16(), 400, "no credentials");
+        let message = without_secrets.text().await.expect("the body");
+        assert!(
+            message.contains("S3_ACCESS_KEY_ID"),
+            "names the missing credential: {message}"
+        );
+        let cloud_without_bucket = put(json!({
+            "mode": "cloud", "endpoint": "", "bucket": "", "region": "", "prefix": "", "upload_mbps": 0
+        }))
+        .await;
+        assert_eq!(
+            cloud_without_bucket.status().as_u16(),
+            400,
+            "cloud needs a bucket"
+        );
+        let saved = put(json!({
+            "mode": "local", "endpoint": "", "bucket": "", "region": "", "prefix": "", "upload_mbps": 25
+        }))
+        .await;
+        assert_eq!(saved.status().as_u16(), 204, "local with a limit saves");
+
+        let config = Config::load(&config_path).expect("the file stays valid");
+        assert_eq!(config.storage.upload_mbps, 25, "the limit was written");
+        assert!(config.storage.bucket.is_none(), "no bucket was written");
+        assert!(config.entries().len() == 1, "the watchlist is untouched");
+    });
+}
+
+#[test]
 fn the_overview_shows_watchlist_edits_before_the_next_pass() {
     block_on(async {
         let harness = Harness::start().await;
@@ -2383,6 +2463,11 @@ const ALERTS_BEFORE_CARDS: &str = "ALTER TABLE alerts DROP COLUMN severity;
      ALTER TABLE alerts DROP COLUMN description;
      ALTER TABLE alerts DROP COLUMN fields;";
 
+/// The statements that take `blobs` back to before it recorded copies in a bucket.
+const BLOBS_BEFORE_CLOUD: &str = "ALTER TABLE blobs DROP COLUMN uploaded_at;
+     ALTER TABLE blobs DROP COLUMN uploaded_size;
+     ALTER TABLE blobs DROP COLUMN verified_at;";
+
 /// The stored `forced` of each recorded change to `ref_name`, oldest first.
 async fn stored_forced(pool: &SqlitePool, ref_name: &str) -> Vec<Option<bool>> {
     use sqlx::Row as _;
@@ -2469,7 +2554,8 @@ fn a_move_kept_before_forced_was_stored_is_marked_by_the_next_pass() {
 
         let pool = raw_database(&harness).await;
         sqlx::raw_sql(AssertSqlSafe(format!(
-            "{ALERTS_BEFORE_CARDS}
+            "{BLOBS_BEFORE_CLOUD}
+             {ALERTS_BEFORE_CARDS}
              DROP INDEX git_ref_changes_forced;
              ALTER TABLE git_ref_changes DROP COLUMN forced;
              ALTER TABLE items DROP COLUMN git_bytes;
@@ -3402,7 +3488,8 @@ fn a_failing_item_from_before_failing_since_starts_at_its_last_check() {
         drop(harness.pass(REPO_LIST).await);
         let pool = raw_database(&harness).await;
         sqlx::raw_sql(AssertSqlSafe(format!(
-            "{ALERTS_BEFORE_CARDS}
+            "{BLOBS_BEFORE_CLOUD}
+             {ALERTS_BEFORE_CARDS}
              ALTER TABLE items DROP COLUMN failing_since;
              UPDATE items SET last_checked_at = '2026-01-02T03:04:05Z';
              PRAGMA user_version = 3;"
@@ -3609,7 +3696,8 @@ fn an_alert_queued_before_cards_still_delivers_as_a_card() {
         let message = "**github:example-org/tool** was taken down. Reason: dmca.";
         let pool = raw_database(&harness).await;
         sqlx::raw_sql(AssertSqlSafe(format!(
-            "{ALERTS_BEFORE_CARDS}
+            "{BLOBS_BEFORE_CLOUD}
+             {ALERTS_BEFORE_CARDS}
              PRAGMA user_version = 4;
              INSERT INTO alerts (item_key, created_at, message)
              VALUES ('github:example-org/tool', '2026-12-01T18:46:46Z', '{message}');"

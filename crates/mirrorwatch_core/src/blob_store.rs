@@ -1,5 +1,6 @@
 //! `blobs/`: release files and model files, each stored once under its SHA-256 digest,
-//! compressed with zstd when that saves enough.
+//! compressed with zstd when that saves enough. A file whose copy is in the bucket may be gone
+//! from here, and reads then come from the bucket.
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
@@ -7,9 +8,12 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use anyhow::{Result, bail};
+use object_store::path::Path as ObjectPath;
+use tokio::runtime::Handle;
 use tokio::task;
 use zstd::{Decoder, Encoder, bulk};
 
+use crate::cloud_store::CloudStore;
 use crate::database::BlobRecord;
 use crate::download::{self, Download};
 use crate::sha256_digest::Sha256Digest;
@@ -88,13 +92,82 @@ impl BlobStore {
             return Some(StoredFile {
                 path: compressed,
                 compressed: true,
+                cloud: None,
             });
         }
         let raw = self.raw_path(digest);
         raw.is_file().then_some(StoredFile {
             path: raw,
             compressed: false,
+            cloud: None,
         })
+    }
+
+    /// The file with this digest, read from the data disk when it's there, and otherwise from
+    /// `cloud`, whose object holds it stored `compressed` or not. `None` when neither has it.
+    /// Call it on the runtime, which reads from the bucket run on.
+    #[must_use]
+    pub fn locate(
+        &self,
+        digest: Sha256Digest,
+        compressed: bool,
+        cloud: Option<&CloudStore>,
+    ) -> Option<StoredFile> {
+        let copy = cloud.and_then(|store| {
+            Some(CloudCopy {
+                object: store.object(digest),
+                store: store.clone(),
+                handle: Handle::try_current().ok()?,
+            })
+        });
+        match self.find(digest) {
+            Some(local) => Some(StoredFile {
+                cloud: copy,
+                ..local
+            }),
+            None => copy.map(|copy| StoredFile {
+                path: self.path(digest, compressed),
+                compressed,
+                cloud: Some(copy),
+            }),
+        }
+    }
+
+    /// Where the file with this digest lives on the data disk, stored `compressed` or not.
+    #[must_use]
+    pub fn path(&self, digest: Sha256Digest, compressed: bool) -> PathBuf {
+        if compressed {
+            self.compressed_path(digest)
+        } else {
+            self.raw_path(digest)
+        }
+    }
+
+    /// Moves the file at `source`, which holds the file with this digest as stored, into
+    /// place on the data disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directories can't be made or synced, or the file can't be moved.
+    pub fn place(&self, source: &Path, digest: Sha256Digest, compressed: bool) -> Result<()> {
+        move_into_place(source, &self.path(digest, compressed))
+    }
+
+    /// Deletes the data disk's copy of the file with this digest, once the bucket holds it.
+    /// Returns whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file can't be deleted, or its directory synced.
+    pub fn remove_local(&self, digest: Sha256Digest) -> Result<bool> {
+        let Some(local) = self.find(digest) else {
+            return Ok(false);
+        };
+        fs::remove_file(&local.path)?;
+        if let Some(parent) = local.path.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(true)
     }
 
     /// Stores a download under its digest and returns what was stored. A file already stored
@@ -140,25 +213,42 @@ impl BlobStore {
             Some(path) => (path, self.compressed_path(sha256)),
             None => (download.into_path(), self.raw_path(sha256)),
         };
-        let Some(parent) = destination.parent() else {
-            bail!("{} has no parent directory", destination.display());
-        };
-        fs::create_dir_all(parent)?;
-        fs::rename(&source, &destination)?;
-        for directory in parent.ancestors().take(3) {
-            File::open(directory)?.sync_all()?;
-        }
+        move_into_place(&source, &destination)?;
         Ok(record)
     }
 }
 
+/// Renames `source` to `destination`, making its directories, and syncs them so the file
+/// survives a crash.
+fn move_into_place(source: &Path, destination: &Path) -> Result<()> {
+    let Some(parent) = destination.parent() else {
+        bail!("{} has no parent directory", destination.display());
+    };
+    fs::create_dir_all(parent)?;
+    fs::rename(source, destination)?;
+    for directory in parent.ancestors().take(3) {
+        File::open(directory)?.sync_all()?;
+    }
+    Ok(())
+}
+
 /// A stored file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StoredFile {
-    /// Where it is.
+    /// Where it is, or would be, on the data disk.
     pub path: PathBuf,
     /// Whether it's zstd-compressed.
     pub compressed: bool,
+    /// Its copy in the bucket, read when the data disk doesn't have it.
+    pub cloud: Option<CloudCopy>,
+}
+
+/// A stored file's object in the bucket.
+#[derive(Debug, Clone)]
+pub struct CloudCopy {
+    store: CloudStore,
+    object: ObjectPath,
+    handle: Handle,
 }
 
 /// Compresses `source` into a new file under `temporary` and returns it, or returns `None`
@@ -225,17 +315,47 @@ pub fn read_stored(stored: &StoredFile, sink: &mut impl Write) -> Result<u64> {
 }
 
 /// A reader of a stored file's content, decompressed on the way when it's stored compressed.
+/// It reads the data disk's copy, or the bucket's when the data disk has none, as after the
+/// file moved to the bucket only. Reading from the bucket blocks, so call it on a blocking
+/// thread.
 ///
 /// # Errors
 ///
-/// Fails when the file can't be opened, or its zstd decoder can't be set up.
+/// Fails when neither copy can be opened, or its zstd decoder can't be set up.
 pub fn open_stored(stored: &StoredFile) -> Result<Box<dyn Read + Send>> {
-    let file = File::open(&stored.path)?;
-    if stored.compressed {
-        let mut decoder = Decoder::new(file)?;
+    decode(open_as_stored(stored)?, stored.compressed)
+}
+
+/// A reader of the content of `raw`, a stored file's bytes as stored, decompressed on the way
+/// when it's stored `compressed`.
+///
+/// # Errors
+///
+/// Fails when the zstd decoder can't be set up.
+pub fn decode(raw: Box<dyn Read + Send>, compressed: bool) -> Result<Box<dyn Read + Send>> {
+    if compressed {
+        let mut decoder = Decoder::new(raw)?;
         decoder.window_log_max(WINDOW_LOG)?;
         Ok(Box::new(decoder))
     } else {
-        Ok(Box::new(BufReader::new(file)))
+        Ok(raw)
+    }
+}
+
+/// A reader of a stored file's bytes as stored, still compressed when it's stored compressed.
+///
+/// # Errors
+///
+/// Fails when neither copy can be opened.
+pub fn open_as_stored(stored: &StoredFile) -> Result<Box<dyn Read + Send>> {
+    match (File::open(&stored.path), &stored.cloud) {
+        (Ok(file), _) => Ok(Box::new(BufReader::with_capacity(1 << 20, file))),
+        (Err(error), Some(copy)) if error.kind() == io::ErrorKind::NotFound => {
+            copy.store.open_blocking(&copy.handle, &copy.object)
+        }
+        (Err(error), _) => {
+            Err(anyhow::Error::from(error)
+                .context(format!("couldn't open {}", stored.path.display())))
+        }
     }
 }

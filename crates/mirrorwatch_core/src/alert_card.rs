@@ -538,6 +538,54 @@ impl AlertCard {
         }
     }
 
+    /// Copying stored files to or from the bucket failed `count` times in a row.
+    #[must_use]
+    pub fn storage_failing(problem: &str, count: u32) -> Self {
+        Self {
+            severity: Severity::Warning,
+            title: "The bucket can't be used".to_owned(),
+            description: format!(
+                "Copying stored files to or from the bucket failed {count} times in a row. Files \
+                 stay on the data disk until it works again; none is deleted before its copy is \
+                 confirmed."
+            ),
+            fields: vec![AlertField::new(
+                "Problem",
+                vec![Part::code(&truncate(problem, 1000))],
+            )],
+        }
+    }
+
+    /// Copying stored files to or from the bucket works again.
+    #[must_use]
+    pub fn storage_recovered() -> Self {
+        Self {
+            severity: Severity::Recovered,
+            title: "The bucket works again".to_owned(),
+            description: "Stored files are being copied to and from the bucket again.".to_owned(),
+            fields: Vec::new(),
+        }
+    }
+
+    /// The bucket's copy of the stored file `sha256` is missing or damaged, and the data disk
+    /// has no other copy.
+    #[must_use]
+    pub fn cloud_copy_lost(sha256: &str, problem: &str) -> Self {
+        Self {
+            severity: Severity::Critical,
+            title: "A stored file's only copy is damaged".to_owned(),
+            description: "The bucket's copy of a stored file is missing or doesn't match, and \
+                          the data disk has no other copy. A release file is downloaded again at \
+                          its repository's next full release scan, within a day, if GitHub \
+                          still has it."
+                .to_owned(),
+            fields: vec![
+                AlertField::new("SHA-256", vec![Part::code(sha256)]),
+                AlertField::new("Problem", vec![Part::code(&truncate(problem, 1000))]),
+            ],
+        }
+    }
+
     /// The sample `mirrorwatch test-alert` sends, at `now`.
     #[must_use]
     pub fn sample(now: Timestamp) -> Self {

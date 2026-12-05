@@ -147,6 +147,10 @@ pub struct KeptFile {
     pub size: u64,
     /// When it was stored, as RFC 3339.
     pub stored_at: String,
+    /// Whether it's stored zstd-compressed.
+    pub compressed: bool,
+    /// Whether the bucket holds a copy.
+    pub uploaded: bool,
 }
 
 /// A release and its kept files.
@@ -254,11 +258,15 @@ fn rewrite(row: &SqliteRow) -> Result<Option<Rewrite>> {
 fn kept(row: &SqliteRow) -> Result<KeptFile> {
     let sha256: String = row.try_get("sha256")?;
     let size: i64 = row.try_get("size")?;
+    let encoding: String = row.try_get("encoding")?;
+    let uploaded_size: Option<i64> = row.try_get("uploaded_size")?;
     Ok(KeptFile {
         path: row.try_get("path")?,
         sha256: Sha256Digest::from_hex(&sha256)?,
         size: u64::try_from(size)?,
         stored_at: row.try_get("stored_at")?,
+        compressed: encoding == "zstd",
+        uploaded: uploaded_size.is_some(),
     })
 }
 
@@ -465,7 +473,7 @@ impl DashboardQuery {
             return Ok(None);
         };
         let rows = sqlx::query(
-            "SELECT a.name AS path, b.sha256, b.size, b.stored_at
+            "SELECT a.name AS path, b.sha256, b.size, b.stored_at, b.encoding, b.uploaded_size
              FROM release_assets AS a JOIN blobs AS b ON b.sha256 = a.sha256
              WHERE a.item_key = ? AND a.release_id = ? ORDER BY a.name",
         )
@@ -497,7 +505,7 @@ impl DashboardQuery {
             return Ok(None);
         }
         let rows = sqlx::query(
-            "SELECT f.path, b.sha256, b.size, b.stored_at
+            "SELECT f.path, b.sha256, b.size, b.stored_at, b.encoding, b.uploaded_size
              FROM model_files AS f JOIN blobs AS b ON b.sha256 = f.sha256
              WHERE f.item_key = ? AND f.revision = ? ORDER BY f.path",
         )
@@ -605,20 +613,6 @@ impl DashboardQuery {
             });
         }
         Ok(passes)
-    }
-
-    /// Whether some release or model file is stored under `sha256`, and if so whether it's
-    /// compressed.
-    ///
-    /// # Errors
-    ///
-    /// Fails on a database error.
-    pub async fn blob_known(&self, sha256: Sha256Digest) -> Result<bool> {
-        let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM blobs WHERE sha256 = ?")
-            .bind(sha256.to_string())
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(found.is_some())
     }
 
     /// The branch upstream's `HEAD` named at the last check of `key`.

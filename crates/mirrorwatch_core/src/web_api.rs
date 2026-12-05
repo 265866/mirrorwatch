@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use async_compression::tokio::bufread::ZstdDecoder;
 use axum::body::{self, Body};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
@@ -19,23 +18,23 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::fs::File;
-use tokio::io::BufReader;
 use tokio::sync::Notify;
 use tokio::task;
-use tokio_util::io::ReaderStream;
 
 use crate::archiver::DATA_BYTES_FLAG;
 use crate::blob_store::BlobStore;
 use crate::check_requests::CheckRequests;
-use crate::config::Config;
+use crate::cloud_store::{self, CloudStore, CurrentCloud};
+use crate::cloud_sync::{
+    self, CLOUD_DAILY_FLAG, CLOUD_PROBLEM_FLAG, CLOUD_TARGET_FLAG, CopyCounts,
+};
+use crate::config::{Config, Storage, StorageTable};
 use crate::config_file::{ConfigFile, EntryFields, Settings};
 use crate::dashboard_query::{
     AlertView, DashboardQuery, ItemSummary, KeptFile, PassView, ReleaseView, RevisionView,
     SnapshotView,
 };
 use crate::database::Database;
-use crate::disk_space;
 use crate::git_mirror::GitMirror;
 use crate::git_reader::{self, GitReader, Resolution};
 use crate::github_client::GitHubClient;
@@ -44,9 +43,10 @@ use crate::name_lookup::{Lookup, NameLookup};
 use crate::repo_name::RepoName;
 use crate::secrets::Secrets;
 use crate::sha256_digest::Sha256Digest;
-use crate::tar_archive::TarArchive;
+use crate::tar_archive::{self, TarArchive};
 use crate::timestamp::Timestamp;
 use crate::watched_item::WatchedItem;
+use crate::{disk_space, download};
 
 /// The flag the service keeps the next pass's start time in.
 pub const NEXT_PASS_FLAG: &str = "next_pass_at";
@@ -77,6 +77,20 @@ pub struct WebState {
     )]
     checks: Arc<CheckRequests>,
     lookup: NameLookup,
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the sync loop sets the bucket the dashboard reads"
+        )
+    )]
+    cloud: Arc<CurrentCloud>,
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the sync loop waits on the same Notify")
+    )]
+    storage_wake: Arc<Notify>,
+    secrets: Secrets,
 }
 
 /// What the server needs to start.
@@ -103,8 +117,24 @@ pub struct WebOptions {
         expect(shared_ownership, reason = "the pass loop takes the same requests")
     )]
     pub checks: Arc<CheckRequests>,
-    /// The tokens a name lookup asks GitHub and the Hub with.
+    /// The tokens a name lookup asks GitHub and the Hub with, and the bucket's credentials and
+    /// archive key, for testing storage settings before they're saved.
     pub secrets: Secrets,
+    /// The bucket in use, which the sync loop sets.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the sync loop sets the bucket the dashboard reads"
+        )
+    )]
+    pub cloud: Arc<CurrentCloud>,
+    /// Notified to sync the bucket now, after the storage settings change.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(shared_ownership, reason = "the sync loop waits on the same Notify")
+    )]
+    pub storage_wake: Arc<Notify>,
 }
 
 /// The routes, ready to serve.
@@ -147,6 +177,9 @@ pub fn router(database: &Database, options: WebOptions) -> Result<Router> {
         wake: options.wake,
         checks: options.checks,
         lookup,
+        cloud: options.cloud,
+        storage_wake: options.storage_wake,
+        secrets: options.secrets,
     });
     let item = "/api/items/github/{owner}/{name}";
     Ok(Router::new()
@@ -188,6 +221,7 @@ pub fn router(database: &Database, options: WebOptions) -> Result<Router> {
             routing::put(update_entry).delete(remove_entry),
         )
         .route("/api/settings", routing::put(set_settings))
+        .route("/api/storage", routing::get(storage).put(set_storage))
         .route("/api/{*rest}", routing::any(no_route))
         .fallback(routing::get(web_ui))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -732,24 +766,19 @@ async fn stored_file(
     let digest =
         Sha256Digest::from_hex(&path.sha256).map_err(|error| ApiError::bad_request(&error))?;
     let missing = || ApiError::new(StatusCode::NOT_FOUND, &format!("no stored file {digest}"));
-    if !state.query.blob_known(digest).await? {
-        return Err(missing());
-    }
-    let stored = state.blobs.find(digest).ok_or_else(missing)?;
-    let file = File::open(&stored.path)
-        .await
-        .map_err(anyhow::Error::from)?;
+    let copies = state.database.blob(digest).await?.ok_or_else(missing)?;
+    let cloud = copies.uploaded_size.and(state.cloud.get());
+    let stored = state
+        .blobs
+        .locate(digest, copies.record.compressed, cloud.as_ref())
+        .ok_or_else(missing)?;
     let name = query.name.unwrap_or_else(|| digest.to_string());
     let disposition = if query.inline.is_some() {
         Disposition::InlineText
     } else {
         Disposition::Attachment
     };
-    let body = if stored.compressed {
-        Body::from_stream(ReaderStream::new(ZstdDecoder::new(BufReader::new(file))))
-    } else {
-        Body::from_stream(ReaderStream::new(file))
-    };
+    let body = Body::from_stream(tar_archive::stream_stored(stored, copies.record.size));
     Ok(download(body, &name, disposition))
 }
 
@@ -779,7 +808,7 @@ async fn release_archive(
         .release_files(&item.key(), id)
         .await?
         .ok_or_else(missing)?;
-    let archive = tar_of(&state.blobs, &release.files)?;
+    let archive = tar_of(&state.blobs, state.cloud.get().as_ref(), &release.files)?;
     let tag = release.tag_name.replace('/', "-");
     Ok(download(
         Body::from_stream(archive.stream()),
@@ -812,7 +841,7 @@ async fn revision_archive(
                 &format!("{item} has no revision {}", path.revision),
             )
         })?;
-    let archive = tar_of(&state.blobs, &files)?;
+    let archive = tar_of(&state.blobs, state.cloud.get().as_ref(), &files)?;
     let short = path.revision.get(..7).unwrap_or(&path.revision);
     Ok(download(
         Body::from_stream(archive.stream()),
@@ -824,11 +853,16 @@ async fn revision_archive(
 /// A `.tar` of `files` as they're stored. A file whose path could leave the directory the
 /// archive is unpacked in, which a model's upstream could name, is left out with a warning; the
 /// rest still download. A file the database records but the store lacks fails the request before
-/// anything is sent.
-fn tar_of(blobs: &BlobStore, files: &[KeptFile]) -> ApiResult<TarArchive> {
+/// anything is sent. A file only the bucket holds is read from `cloud`.
+fn tar_of(
+    blobs: &BlobStore,
+    cloud: Option<&CloudStore>,
+    files: &[KeptFile],
+) -> ApiResult<TarArchive> {
     let mut archive = TarArchive::new();
     for file in files {
-        let Some(stored) = blobs.find(file.sha256) else {
+        let cloud = cloud.filter(|_| file.uploaded);
+        let Some(stored) = blobs.locate(file.sha256, file.compressed, cloud) else {
             return Err(
                 anyhow::anyhow!("{} is recorded but missing from the store", file.path).into(),
             );
@@ -1147,6 +1181,115 @@ async fn set_settings(
     })
     .await?;
     state.wake.notify_one();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Which of the bucket's secrets the environment sets. The values never leave the server.
+#[derive(Debug, Serialize)]
+struct StorageSecrets {
+    access_key_id: bool,
+    secret_access_key: bool,
+    archive_key: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct StorageView {
+    settings: StorageTable,
+    secrets: StorageSecrets,
+    /// The archive key's id, when the key is set and valid.
+    key_id: Option<String>,
+    /// Whether files were uploaded, so the bucket, endpoint, prefix and key can't change.
+    locked: bool,
+    copies: CopyCounts,
+    problem: Option<String>,
+    checked_at: Option<String>,
+}
+
+async fn storage(State(state): Shared) -> ApiResult<Json<StorageView>> {
+    let config = state
+        .config
+        .load()
+        .map_err(|error| ApiError::new(StatusCode::CONFLICT, &format!("{error:#}")))?;
+    let copies = state.database.blob_copies().await?;
+    let blobs = state.blobs.clone();
+    let counts = task::spawn_blocking(move || cloud_sync::count_copies(&blobs, &copies))
+        .await
+        .map_err(anyhow::Error::from)?;
+    let secrets = &state.secrets;
+    Ok(Json(StorageView {
+        settings: StorageTable::from_storage(&config.storage),
+        secrets: StorageSecrets {
+            access_key_id: secrets.s3_access_key_id.is_some(),
+            secret_access_key: secrets.s3_secret_access_key.is_some(),
+            archive_key: secrets.archive_key.is_some(),
+        },
+        key_id: cloud_store::archive_identity(secrets)
+            .ok()
+            .map(|identity| cloud_store::key_id(&identity.to_public())),
+        locked: state.database.uploaded_count().await? > 0,
+        copies: counts,
+        problem: state.query.flag(CLOUD_PROBLEM_FLAG).await?,
+        checked_at: state.query.flag(CLOUD_DAILY_FLAG).await?,
+    }))
+}
+
+/// Saves the storage settings once they work: a bucket is tested with a small encrypted
+/// object first. Files already uploaded pin the bucket, endpoint, prefix and archive key; the
+/// bucket can only be cleared, which forgets those copies, once the data disk holds every file.
+async fn set_storage(
+    State(state): Shared,
+    Json(body): Json<StorageTable>,
+) -> ApiResult<StatusCode> {
+    let storage = Storage::try_from(body).map_err(|error| ApiError::bad_request(&error))?;
+    let _changing = state.cloud.changing().await;
+    let store =
+        CloudStore::from_config(&storage, &state.secrets).map_err(|error| refused(&error))?;
+    let uploaded = state.database.uploaded_count().await?;
+    let forget = match &store {
+        Some(store) => {
+            if let Err(error) = cloud_sync::check_target(&state.database, store.target()).await {
+                return Err(ApiError::new(StatusCode::CONFLICT, &format!("{error:#}")));
+            }
+            let scratch = cloud_sync::scratch_dir(&state.data_dir);
+            fs::create_dir_all(&scratch).map_err(anyhow::Error::from)?;
+            store
+                .probe(&download::temporary_path(&scratch, "probe"))
+                .await
+                .map_err(|error| {
+                    let error = error.context("the bucket didn't pass a test");
+                    ApiError::new(StatusCode::BAD_REQUEST, &cloud_store::describe(&error))
+                })?;
+            false
+        }
+        None if uploaded == 0 => false,
+        None => {
+            let copies = state.database.blob_copies().await?;
+            let blobs = state.blobs.clone();
+            let counts = task::spawn_blocking(move || cloud_sync::count_copies(&blobs, &copies))
+                .await
+                .map_err(anyhow::Error::from)?;
+            if counts.cloud_only > 0 {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    &format!(
+                        "{} stored files are only in the bucket; set the mode to local and wait \
+                         until they're copied back before clearing the bucket",
+                        counts.cloud_only
+                    ),
+                ));
+            }
+            true
+        }
+    };
+    edit_config(Arc::clone(&state), move |config| {
+        config.set_storage(&storage)
+    })
+    .await?;
+    if forget {
+        state.database.forget_uploads().await?;
+        state.database.set_flag(CLOUD_TARGET_FLAG, None).await?;
+    }
+    state.storage_wake.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 
