@@ -228,6 +228,7 @@ export interface Settings {
     min_free_gb: number;
     reserve_gb: number;
     zstd_level: number;
+    parallel_checks: number;
 }
 
 /** `GET /api/watchlist` */

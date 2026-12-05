@@ -41,7 +41,7 @@ use tar::Archive;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::runtime::Builder;
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 use tokio::time;
 
 /// One canned answer: a status, a JSON body, an `ETag` that makes a matching `If-None-Match`
@@ -88,6 +88,17 @@ struct Fake {
     rejects_tokens: bool,
     repo_requests: u32,
     model_requests: u32,
+    /// When set, each repository request waits until as many as the barrier counts are in
+    /// flight at once, and `repo_requests_alone` counts those that never saw the others.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "every request handler waits on the same barrier"
+        )
+    )]
+    repo_barrier: Option<Arc<Barrier>>,
+    repo_requests_alone: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -161,13 +172,23 @@ async fn repo(
     UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
     headers: HeaderMap,
 ) -> Response {
-    let found = {
+    let (found, barrier) = {
         let mut fake = fake.lock();
         fake.repo_requests += 1;
-        fake.repos.get(&format!("{owner}/{name}")).cloned()
+        let found = fake.repos.get(&format!("{owner}/{name}")).cloned();
+        (found, fake.repo_barrier.clone())
     };
+    if let Some(barrier) = barrier
+        && time::timeout(OVERLAP_WAIT, barrier.wait()).await.is_err()
+    {
+        fake.lock().repo_requests_alone += 1;
+    }
     reply(found, &headers)
 }
+
+/// How long a repository request waits for the others its barrier counts. Requests checked at
+/// once meet at once; the wait only bounds a run where they never come, which fails.
+const OVERLAP_WAIT: Duration = Duration::from_secs(10);
 
 async fn releases(
     State(fake): State<Shared>,
@@ -412,7 +433,23 @@ impl Harness {
         huggingface_token: Option<&str>,
         checks: &CheckRequests,
     ) -> Database {
-        let config = self.config(watchlist);
+        self.pass_over(self.config(watchlist), huggingface_token, checks)
+            .await
+    }
+
+    /// A pass that checks `count` items at once.
+    async fn pass_in_parallel(&self, watchlist: &str, count: usize) -> Database {
+        let mut config = self.config(watchlist);
+        config.parallel_checks = count;
+        self.pass_over(config, None, &CheckRequests::new()).await
+    }
+
+    async fn pass_over(
+        &self,
+        config: Config,
+        huggingface_token: Option<&str>,
+        checks: &CheckRequests,
+    ) -> Database {
         fs::create_dir_all(&config.data_dir).expect("the data directory");
         let database = Database::open(&config.data_dir.join("mirrorwatch.db"))
             .await
@@ -635,6 +672,65 @@ fn a_fetch_leaves_no_process_behind() {
             Vec::<String>::new(),
             "git's background maintenance after a fetch must not outlive the fetch"
         );
+    });
+}
+
+#[test]
+fn items_checked_at_once_are_each_kept_and_alert_once() {
+    use std::fmt::Write as _;
+
+    block_on(async {
+        let harness = Harness::start().await;
+        harness.fake().repo_barrier = Some(Arc::new(Barrier::new(4)));
+        let mut watchlist = String::new();
+        for index in 0..8 {
+            let repo = format!("example-org/tool-{index}");
+            if index % 2 == 0 {
+                harness.fake().repos.insert(repo.clone(), available(&repo));
+                let work = upstream_repo(&harness, &repo);
+                commit(&work, "a.txt", &format!("version {index}"));
+                git(&work, &["push", "--quiet", "origin", "main"]);
+            } else {
+                let blocked = json!({"message": "Repository access blocked"});
+                harness
+                    .fake()
+                    .repos
+                    .insert(repo.clone(), Reply::status(451, blocked));
+            }
+            writeln!(watchlist, "[[github]]\nrepo = \"{repo}\"\nreleases = false")
+                .expect("a string takes text");
+        }
+        let database = harness.pass_in_parallel(&watchlist, 4).await;
+
+        assert_eq!(
+            harness.fake().repo_requests_alone,
+            0,
+            "four repositories were asked about at once, twice over"
+        );
+        let sent = harness.fake().discord.clone();
+        assert_eq!(
+            sent.len(),
+            4,
+            "one alert per takedown, none sent twice: {sent:?}"
+        );
+        for index in 0..8 {
+            let key = format!("github:example-org/tool-{index}");
+            let state = database.item_state(&key).await.expect("the item");
+            let (expected, snapshots_kept) = if index % 2 == 0 {
+                (Availability::Available, 1)
+            } else {
+                (Availability::TakenDown, 0)
+            };
+            assert_eq!(state.availability, expected, "{key}");
+            assert_eq!(state.consecutive_failures, 0, "{key} didn't fail");
+            let mirror = harness.mirror(&format!("example-org/tool-{index}"));
+            let kept = if mirror.is_dir() {
+                snapshots(&mirror).len()
+            } else {
+                0
+            };
+            assert_eq!(kept, snapshots_kept, "{key}'s snapshots");
+        }
     });
 }
 
@@ -1727,11 +1823,19 @@ fn the_watchlist_is_edited_through_the_dashboard() {
         let settings = client
             .put(format!("http://{address}/api/settings"))
             .header("x-mirrorwatch", "1")
-            .json(&json!({"interval_minutes": 30, "min_free_gb": 20, "reserve_gb": 5, "zstd_level": 25}))
+            .json(&json!({"interval_minutes": 30, "min_free_gb": 0, "reserve_gb": 0, "zstd_level": 3, "parallel_checks": 4}))
             .send()
             .await
             .expect("the request");
-        assert_eq!(settings.status().as_u16(), 400, "zstd 25 is out of range");
+        assert_eq!(settings.status().as_u16(), 204, "settings saved");
+        let refused = client
+            .put(format!("http://{address}/api/settings"))
+            .header("x-mirrorwatch", "1")
+            .json(&json!({"interval_minutes": 30, "min_free_gb": 20, "reserve_gb": 5, "zstd_level": 25, "parallel_checks": 2}))
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(refused.status().as_u16(), 400, "zstd 25 is out of range");
 
         let config = Config::load(&config_path).expect("the file stays valid");
         let entries = config.entries();
@@ -1743,6 +1847,10 @@ fn the_watchlist_is_edited_through_the_dashboard() {
         );
         assert!(entries[0].releases, "releases turned on");
         assert_eq!(config.zstd_level, 3, "the refused settings weren't written");
+        assert_eq!(
+            config.parallel_checks, 4,
+            "the saved count, not the refused one"
+        );
     });
 }
 

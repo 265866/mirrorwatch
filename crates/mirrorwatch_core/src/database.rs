@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
-use sqlx::{AssertSqlSafe, Row, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::alert_card::{AlertCard, Kept};
 use crate::availability::{Availability, Observation};
-use crate::config::Entry;
+use crate::config::{Entry, MAX_PARALLEL_CHECKS};
 use crate::sha256_digest::Sha256Digest;
 use crate::timestamp::Timestamp;
 
@@ -281,12 +281,20 @@ impl Database {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(30));
         let pool = SqlitePoolOptions::new()
-            .max_connections(4)
+            .max_connections(u32::try_from(MAX_PARALLEL_CHECKS + 4)?)
             .connect_with(options)
             .await?;
         let database = Self { pool };
         database.migrate().await?;
         Ok(database)
+    }
+
+    /// A transaction that takes the write lock as it begins, waiting under the busy timeout
+    /// while another connection holds it. A plain `BEGIN` takes the lock at its first write,
+    /// and fails at once instead of waiting when another connection wrote since it first read,
+    /// as items checked at once do.
+    async fn write(&self) -> Result<Transaction<'static, Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
     async fn migrate(&self) -> Result<()> {
@@ -303,7 +311,7 @@ impl Database {
             );
         }
         for (index, script) in MIGRATIONS.iter().enumerate().skip(applied) {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = self.write().await?;
             sqlx::raw_sql(*script).execute(&mut *transaction).await?;
             sqlx::raw_sql(AssertSqlSafe(format!(
                 "PRAGMA user_version = {}",
@@ -323,7 +331,7 @@ impl Database {
     ///
     /// Fails on a database error.
     pub async fn sync_watchlist(&self, entries: &[Entry], now: Timestamp) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         sqlx::query("UPDATE items SET watched = 0")
             .execute(&mut *transaction)
             .await?;
@@ -387,7 +395,7 @@ impl Database {
         alert: Option<&AlertCard>,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         sqlx::query(
             "UPDATE items SET
                  availability_changed_at = CASE WHEN availability = ?2
@@ -451,7 +459,7 @@ impl Database {
         recovered: &AlertCard,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         let alerted: bool = sqlx::query_scalar("SELECT failure_alerted FROM items WHERE key = ?")
             .bind(key)
             .fetch_one(&mut *transaction)
@@ -517,7 +525,7 @@ impl Database {
         card: &AlertCard,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         let marked = sqlx::query(
             "UPDATE items SET failure_alerted = 1 WHERE key = ? AND failure_alerted = 0",
         )
@@ -601,7 +609,7 @@ impl Database {
         alert: Option<&AlertCard>,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         if owes_lfs {
             sqlx::query("UPDATE items SET lfs_pending = 1 WHERE key = ?")
                 .bind(key)
@@ -930,7 +938,7 @@ impl Database {
         revision: &str,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         sqlx::query(
             "UPDATE model_revisions SET completed_at = ? WHERE item_key = ? AND revision = ?",
         )
@@ -999,7 +1007,7 @@ impl Database {
     ///
     /// Fails on a database error.
     pub async fn mark_alerts_seen(&self, through: i64) -> Result<i64> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         let newest: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM alerts")
             .fetch_one(&mut *transaction)
             .await?;
@@ -1049,7 +1057,7 @@ impl Database {
         value: Option<&str>,
         now: Timestamp,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.write().await?;
         insert_alert(&mut transaction, None, card, now).await?;
         write_flag(&mut transaction, name, value).await?;
         transaction.commit().await?;

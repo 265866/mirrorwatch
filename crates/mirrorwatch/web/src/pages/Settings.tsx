@@ -33,6 +33,14 @@ const FIELDS: Field[] = [
         unit: "GB",
     },
     { key: "zstd_level", label: "Compression", help: "zstd level for kept files; higher is smaller and slower.", min: 1, max: 19, unit: "1–19" },
+    {
+        key: "parallel_checks",
+        label: "Check at once",
+        help: "How many items a pass checks at the same time. More finishes a pass sooner and uses more network and disk.",
+        min: 1,
+        max: 16,
+        unit: "items",
+    },
 ];
 
 type Values = Record<keyof Settings, string>;
@@ -43,6 +51,7 @@ function toValues(settings: Settings): Values {
         min_free_gb: String(settings.min_free_gb),
         reserve_gb: String(settings.reserve_gb),
         zstd_level: String(settings.zstd_level),
+        parallel_checks: String(settings.parallel_checks),
     };
 }
 

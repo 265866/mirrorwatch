@@ -1,12 +1,13 @@
 //! The GitHub REST calls mirrorwatch makes: a repository's status and its releases.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use reqwest::header::{ACCEPT, AUTHORIZATION, ETAG, HeaderMap, IF_NONE_MATCH, LINK, RETRY_AFTER};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
-use tokio::time;
+use tokio::time::{self, Instant};
 
 use crate::repo_name::RepoName;
 use crate::timestamp::Timestamp;
@@ -15,12 +16,37 @@ use crate::timestamp::Timestamp;
 /// request.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_mins(15);
 
+/// The least time between two requests to the API, so checks run at once stay under GitHub's
+/// secondary limit of 900 requests a minute, at 600.
+const MIN_REQUEST_GAP: Duration = Duration::from_millis(100);
+
 /// A client for GitHub's REST API.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct GitHubClient {
     http: Client,
     api: String,
     token: Option<String>,
+    pacer: Pacer,
+}
+
+/// Books each request a time at least [`MIN_REQUEST_GAP`] after the one before.
+#[derive(Debug, Default)]
+struct Pacer {
+    next: Mutex<Option<Instant>>,
+}
+
+impl Pacer {
+    /// When a request asked for at `now` may go: `now`, or the earliest time the last booked
+    /// request allows.
+    fn book(&self, now: Instant) -> Result<Instant> {
+        let mut next = self
+            .next
+            .lock()
+            .map_err(|_| anyhow!("a request to GitHub panicked while booking its time"))?;
+        let slot = next.map_or(now, |next| next.max(now));
+        *next = Some(slot + MIN_REQUEST_GAP);
+        Ok(slot)
+    }
 }
 
 /// What GitHub says about a repository.
@@ -125,6 +151,7 @@ impl GitHubClient {
             http,
             api: api.to_owned(),
             token,
+            pacer: Pacer::default(),
         }
     }
 
@@ -140,19 +167,17 @@ impl GitHubClient {
         }
     }
 
-    /// Sends a request, waiting out the rate limit and retrying once if GitHub says it's spent
-    /// and resets soon.
+    /// Sends a request no sooner than [`MIN_REQUEST_GAP`] after the last, waiting out the rate
+    /// limit and retrying once if GitHub says it's spent and resets soon.
     async fn send(&self, url: &str, etag: Option<&str>) -> Result<Response> {
         for attempt in 0..2 {
+            time::sleep_until(self.pacer.book(Instant::now())?).await;
             let mut request = self.get(url);
             if let Some(etag) = etag {
                 request = request.header(IF_NONE_MATCH, etag);
             }
             let response = request.send().await?;
-            let status = response.status();
-            let limited = status == StatusCode::TOO_MANY_REQUESTS
-                || (status == StatusCode::FORBIDDEN && remaining(response.headers()) == Some(0));
-            if !limited {
+            if !rate_limited(response.status(), response.headers()) {
                 return Ok(response);
             }
             let wait = rate_limit_wait(response.headers(), Timestamp::now());
@@ -277,6 +302,14 @@ impl GitHubClient {
     }
 }
 
+/// Whether GitHub refused a request for its rate limits: a 429, or a 403 when the hourly limit
+/// is spent or a `Retry-After` gives the wait the limit on requests at once or per minute needs.
+fn rate_limited(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN
+            && (remaining(headers) == Some(0) || headers.contains_key(RETRY_AFTER)))
+}
+
 fn remaining(headers: &HeaderMap) -> Option<u64> {
     headers
         .get("x-ratelimit-remaining")?
@@ -344,6 +377,57 @@ mod tests {
             HeaderValue::from_static("<https://api.example/r?page=1>; rel=\"prev\""),
         );
         assert_eq!(next_link(&headers), None, "the last page has no next");
+    }
+
+    #[test]
+    fn requests_are_booked_at_least_the_gap_apart() {
+        let pacer = Pacer::default();
+        let start = Instant::now();
+        let booked = [
+            pacer.book(start).unwrap(),
+            pacer.book(start).unwrap(),
+            pacer.book(start + Duration::from_millis(50)).unwrap(),
+            pacer.book(start + Duration::from_secs(1)).unwrap(),
+        ];
+        assert_eq!(
+            booked.map(|slot| slot - start),
+            [
+                Duration::ZERO,
+                MIN_REQUEST_GAP,
+                MIN_REQUEST_GAP * 2,
+                Duration::from_secs(1)
+            ],
+            "the first goes at once, the next two wait their turn, and one asked for later goes \
+             when asked"
+        );
+    }
+
+    #[test]
+    fn a_403_is_a_rate_limit_only_when_github_says_so() {
+        let mut headers = HeaderMap::new();
+        assert!(
+            !rate_limited(StatusCode::FORBIDDEN, &headers),
+            "a plain 403, such as a block"
+        );
+        assert!(
+            rate_limited(StatusCode::TOO_MANY_REQUESTS, &headers),
+            "a 429"
+        );
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("60"));
+        assert!(
+            rate_limited(StatusCode::FORBIDDEN, &headers),
+            "a secondary limit names its wait"
+        );
+        let mut spent = HeaderMap::new();
+        spent.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        assert!(
+            rate_limited(StatusCode::FORBIDDEN, &spent),
+            "the hourly limit is spent"
+        );
+        assert!(
+            !rate_limited(StatusCode::OK, &headers),
+            "a success with a Retry-After"
+        );
     }
 
     #[test]

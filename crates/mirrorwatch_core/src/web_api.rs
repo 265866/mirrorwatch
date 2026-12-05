@@ -1036,6 +1036,7 @@ struct SettingsBody {
     min_free_gb: u64,
     reserve_gb: u64,
     zstd_level: i32,
+    parallel_checks: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -1066,6 +1067,7 @@ async fn watchlist(State(state): Shared) -> ApiResult<Json<Watchlist>> {
             min_free_gb: config.min_free_gb,
             reserve_gb: config.reserve_gb,
             zstd_level: config.zstd_level,
+            parallel_checks: config.parallel_checks,
         },
     }))
 }
@@ -1138,6 +1140,7 @@ async fn set_settings(
         min_free_gb: body.min_free_gb,
         reserve_gb: body.reserve_gb,
         zstd_level: body.zstd_level,
+        parallel_checks: body.parallel_checks,
     };
     edit_config(Arc::clone(&state), move |config| {
         config.set_settings(settings)
