@@ -3088,6 +3088,16 @@ struct TarFile {
     content: Vec<u8>,
 }
 
+/// Whether `GET {path}` breaks instead of ending cleanly. When the archive fails within its
+/// first chunk, the server can close the connection before the response's head is written, so
+/// the request itself fails; later, the body does.
+async fn download_breaks(address: SocketAddr, path: &str) -> bool {
+    match reqwest::get(format!("http://{address}{path}")).await {
+        Err(_) => true,
+        Ok(response) => response.bytes().await.is_err(),
+    }
+}
+
 /// `GET {path}`, with its `Content-Disposition` and its body, or the error reading the body.
 async fn get_download(address: SocketAddr, path: &str) -> Download {
     let response = reqwest::get(format!("http://{address}{path}"))
@@ -3195,9 +3205,8 @@ fn a_release_downloads_as_a_tar_of_its_kept_files() {
             .expect("the binary is stored");
         let half = binary.get(..binary.len() / 2).expect("half the binary");
         fs::write(&stored.path, half).expect("the stored file is cut short");
-        let broken = get_download(address, &format!("{repo}/releases/7/archive")).await;
         assert!(
-            broken.body.is_err(),
+            download_breaks(address, &format!("{repo}/releases/7/archive")).await,
             "a stored file shorter than recorded breaks the download rather than ending it short"
         );
     });
