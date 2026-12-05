@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/265866/mirrorwatch/compare/v0.1.0...v0.2.0) - 2026-12-05
+
+### Added
+
+- check several items at once, as many as parallel_checks sets ([#8](https://github.com/265866/mirrorwatch/pull/8))
+
+### Fixed
+
+- *(git)* give up on a server that doesn't answer within 60 s ([#7](https://github.com/265866/mirrorwatch/pull/7))
+- *(git)* stop leaving a zombie process after every fetch ([#5](https://github.com/265866/mirrorwatch/pull/5))
+
 ## [0.1.0](https://github.com/265866/mirrorwatch/releases/tag/v0.1.0) - 2026-12-03
 
 The first release.
