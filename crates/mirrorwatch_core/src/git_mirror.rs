@@ -3,12 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use base64::engine::general_purpose::STANDARD;
+use futures::future::{self, Either};
+use rustix::io::Errno;
+use rustix::process::{self, Pid, Signal, WaitOptions};
 use tokio::process::Command;
+use tokio::{task, time};
 
 use crate::database::RefChange;
 use crate::git_reader;
@@ -31,6 +38,11 @@ const LFS_CHECK_LIMIT: usize = 256;
 
 /// The most refs named to `git lfs fetch`; past it, it reads every ref.
 const LFS_REF_LIMIT: usize = 200;
+
+/// How long asking upstream for its refs may take. It takes a second or two, but git has no
+/// setting for how long opening a connection may take, and curl's own limit is five minutes, so
+/// a server that never answers held the pass that long.
+const LIST_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The bare repositories under `<data>/git/github`.
 #[derive(Debug, Clone)]
@@ -149,14 +161,17 @@ impl GitMirror {
 
         let git_dir = self.repo_path(repo);
         self.prepare(repo, &git_dir).await?;
-        let listing = run(self.git(&git_dir).args([
-            "ls-remote",
-            "--symref",
-            "origin",
-            "HEAD",
-            "refs/heads/*",
-            "refs/tags/*",
-        ]))
+        let listing = run_within(
+            self.git(&git_dir).args([
+                "ls-remote",
+                "--symref",
+                "origin",
+                "HEAD",
+                "refs/heads/*",
+                "refs/tags/*",
+            ]),
+            LIST_DEADLINE,
+        )
         .await?;
         let default_branch = parse_default_branch(&listing);
         let listed = parse_refs(&listing)?;
@@ -420,16 +435,119 @@ impl GitMirror {
 
 /// Runs `command` and returns its standard output.
 async fn run(command: &mut Command) -> Result<String> {
-    let output: Output = command
+    let output = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .await?;
+    stdout_of(output)
+}
+
+/// Runs `command` as [`run`] does, but gives up after `deadline`.
+async fn run_within(command: &mut Command, deadline: Duration) -> Result<String> {
+    match run_until(command, time::sleep(deadline)).await? {
+        Some(stdout) => Ok(stdout),
+        None => bail!(
+            "git got no answer within {} s, so the server may be unreachable",
+            deadline.as_secs()
+        ),
+    }
+}
+
+/// Runs `command` as [`run`] does, unless `give_up` completes first. Then it kills git and every
+/// process under it and returns `None`. Git doesn't wait for the helpers it started once it's
+/// killed, so each is handed to mirrorwatch, the container's first process; they are waited for
+/// here, parents first, since each process is handed over when its parent exits.
+async fn run_until(
+    command: &mut Command,
+    give_up: impl Future<Output = ()>,
+) -> Result<Option<String>> {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let id = child.id();
+    let mut finished = pin!(child.wait_with_output());
+    let give_up = pin!(give_up);
+    if let Either::Left((output, _)) = future::select(finished.as_mut(), give_up).await {
+        return stdout_of(output?).map(Some);
+    }
+    let tree = id.map_or_default(process_tree);
+    if tree.len() == 1 {
+        tracing::warn!("/proc lists no process under git, so only git itself is killed");
+    }
+    for &member in &tree {
+        kill(member);
+    }
+    let waited = finished.await;
+    let helpers: Vec<u32> = tree.into_iter().skip(1).collect();
+    task::spawn_blocking(move || reap(&helpers)).await?;
+    waited?;
+    Ok(None)
+}
+
+/// The standard output of git's `output`, or an error with its standard error when it failed.
+fn stdout_of(output: Output) -> Result<String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("git failed ({}): {}", output.status, stderr.trim());
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+/// `root` and every process under it, each after its parent.
+fn process_tree(root: u32) -> Vec<u32> {
+    let mut tree = vec![root];
+    let mut next = 0;
+    while let Some(&id) = tree.get(next) {
+        tree.extend(children(id));
+        next += 1;
+    }
+    tree
+}
+
+/// Sends `SIGKILL` to `id`, which may already have exited.
+fn kill(id: u32) {
+    let Some(pid) = i32::try_from(id).ok().and_then(Pid::from_raw) else {
+        return;
+    };
+    if let Err(error) = process::kill_process(pid, Signal::KILL)
+        && error != Errno::SRCH
+    {
+        tracing::warn!(%error, process = id, "couldn't kill a git process");
+    }
+}
+
+/// Waits for each of `ids` in turn that has become this process's child. One that hasn't, since
+/// this process isn't the first in its namespace or a subreaper, is left to whoever adopted it.
+fn reap(ids: &[u32]) {
+    for &id in ids {
+        let Some(pid) = i32::try_from(id).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        if let Err(error) = process::waitpid(Some(pid), WaitOptions::empty())
+            && error != Errno::CHILD
+        {
+            tracing::warn!(%error, process = id, "couldn't wait for a killed git process");
+        }
+    }
+}
+
+/// The processes `id` started that haven't been waited for, from `/proc`. Empty when it has
+/// exited.
+fn children(id: u32) -> Vec<u32> {
+    let Ok(tasks) = fs::read_dir(format!("/proc/{id}/task")) else {
+        return Vec::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|task| fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .filter_map(|child| child.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect()
 }
 
 /// Feeds `commands` to `git update-ref --stdin`, which applies them all or none.
@@ -516,6 +634,12 @@ fn diff_refs(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) 
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::thread;
+
+    use tokio::runtime::Builder;
+    use tokio::sync::oneshot;
+
     use super::*;
 
     const MAIN: &str = "1111111111111111111111111111111111111111";
@@ -596,6 +720,52 @@ mod tests {
             changes, expected,
             "moved, new and deleted, in ref order; unchanged left out; only a move left for git \
              to judge"
+        );
+    }
+
+    /// The server accepts the connection and never answers, and the check gives up as it
+    /// accepts, when git's helper that waits for the answer is running.
+    #[test]
+    fn a_server_that_never_answers_is_given_up_on_without_leaving_a_process() {
+        let server = TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let address = server.local_addr().expect("its address");
+        let (accepted, connected) = oneshot::channel();
+        thread::spawn(move || {
+            let _never_answered = server.accept().expect("git connects");
+            accepted
+                .send(())
+                .expect("the test waits for the connection");
+            loop {
+                thread::park();
+            }
+        });
+        let data = tempfile::tempdir().expect("a data directory");
+        let mirror = GitMirror::new(data.path(), &format!("http://{address}"), None);
+        let git_dir = data.path().join("probe.git");
+        fs::create_dir_all(&git_dir).expect("the repository directory");
+        process::set_child_subreaper(Some(process::getpid()))
+            .expect("the test adopts orphans, as the container's first process does");
+        let ran = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(async {
+                run(mirror.git(&git_dir).args(["init", "--bare", "--quiet"]))
+                    .await
+                    .expect("git init");
+                let url = format!("http://{address}/example-org/tool.git");
+                run_until(mirror.git(&git_dir).args(["ls-remote", &url]), async {
+                    drop(connected.await);
+                })
+                .await
+                .expect("git was stopped, not failed")
+            });
+        assert_eq!(ran, None, "the check gave up, as the server never answers");
+        let me = u32::try_from(process::getpid().as_raw_pid()).expect("a positive id");
+        assert_eq!(
+            children(me),
+            Vec::<u32>::new(),
+            "every git process was waited for"
         );
     }
 }

@@ -58,7 +58,10 @@ A pass for a GitHub repository:
    `disabled` records the item as taken down, with GitHub's reason and notice link; a 404 as
    gone. Either way the pass moves on: there is nothing to fetch.
 2. `git ls-remote` of its branches and tags. When they match the refs the database recorded,
-   nothing is fetched.
+   nothing is fetched. It gets 60 s, since git has no limit of its own on opening a connection
+   and curl's is five minutes; past that, git and the helpers it started are killed, and the
+   helpers, which mirrorwatch inherits as the container's first process, are waited for, so
+   none stays a zombie. The check fails, and the next pass asks again.
 3. Otherwise `git fetch` into `refs/incoming/`, a diff against the recorded refs, and one
    `git update-ref --stdin` that keeps each new or moved ref under `refs/snapshots/<UTC time>/`
    and removes `refs/incoming/`. A deleted ref is recorded in the database as a change to nothing;
