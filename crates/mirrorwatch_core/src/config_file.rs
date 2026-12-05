@@ -22,6 +22,8 @@ pub struct Settings {
     pub reserve_gb: u64,
     /// The zstd level of stored files.
     pub zstd_level: i32,
+    /// How many items a pass checks at once.
+    pub parallel_checks: usize,
 }
 
 /// What the dashboard sets on a watchlist entry.
@@ -150,6 +152,7 @@ impl ConfigFile {
                 ("min_free_gb", i64::try_from(settings.min_free_gb)?),
                 ("reserve_gb", i64::try_from(settings.reserve_gb)?),
                 ("zstd_level", i64::from(settings.zstd_level)),
+                ("parallel_checks", i64::try_from(settings.parallel_checks)?),
             ];
             for (key, number) in numbers {
                 set_number(document, key, number);
@@ -403,6 +406,7 @@ mod tests {
             min_free_gb: 80,
             reserve_gb: 10,
             zstd_level: 9,
+            parallel_checks: 1,
         };
         fixture.file.set_settings(settings).unwrap();
         let written = fs::read_to_string(&fixture.file.path).unwrap();
@@ -428,12 +432,17 @@ mod tests {
             min_free_gb: 100,
             reserve_gb: 20,
             zstd_level: 12,
+            parallel_checks: 4,
         };
         file.set_settings(good).unwrap();
         let config = file.load().unwrap();
         assert_eq!(
-            (config.interval_minutes, config.zstd_level),
-            (30, 12),
+            (
+                config.interval_minutes,
+                config.zstd_level,
+                config.parallel_checks
+            ),
+            (30, 12, 4),
             "the new settings"
         );
         let written = fs::read_to_string(&file.path).unwrap();
@@ -444,6 +453,14 @@ mod tests {
             })
             .is_err(),
             "zstd 40"
+        );
+        assert!(
+            file.set_settings(Settings {
+                parallel_checks: 0,
+                ..good
+            })
+            .is_err(),
+            "no checks at once"
         );
         assert_eq!(
             fs::read_to_string(&file.path).unwrap(),

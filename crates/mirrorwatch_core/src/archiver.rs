@@ -2,10 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use futures::stream;
 use reqwest::Client;
+use tokio::sync::Mutex;
 use tokio::task;
 
 use crate::alert_card::{AlertCard, DROPPED_LIMIT, ForcedMove};
@@ -52,6 +55,63 @@ pub struct Archiver {
     github: GitHubClient,
     huggingface: HuggingFaceClient,
     discord: Option<DiscordWebhook>,
+    /// Held while alerts are sent, so two checks that end together don't send one twice.
+    delivering: Mutex<()>,
+    /// The room downloads in progress hold on the disk.
+    space: SpaceHeld,
+}
+
+/// The bytes that downloads in progress may still need, which no other download may count as
+/// free.
+#[derive(Debug, Default)]
+struct SpaceHeld(AtomicU64);
+
+impl SpaceHeld {
+    /// Holds `needed` bytes until the reservation drops, unless that would leave less than
+    /// `reserve` of `free`, beside the room already held. A download's own bytes count twice
+    /// while it writes, once in `free` and once in its reservation, which errs toward refusing.
+    fn hold(&self, free: u64, reserve: u64, needed: u64) -> Result<Reservation<'_>> {
+        let mut held = self.0.load(Ordering::Acquire);
+        loop {
+            if free.saturating_sub(held) < needed.saturating_add(reserve) {
+                bail!(
+                    "{} more would leave less than the {} reserve; {} is free, {} of it held \
+                     for downloads in progress",
+                    disk_space::gigabytes(needed),
+                    disk_space::gigabytes(reserve),
+                    disk_space::gigabytes(free),
+                    disk_space::gigabytes(held)
+                );
+            }
+            match self.0.compare_exchange_weak(
+                held,
+                held + needed,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Ok(Reservation {
+                        held: &self.0,
+                        bytes: needed,
+                    });
+                }
+                Err(now) => held = now,
+            }
+        }
+    }
+}
+
+/// Room on the disk held for one download until it's dropped.
+#[derive(Debug)]
+struct Reservation<'space> {
+    held: &'space AtomicU64,
+    bytes: u64,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
 }
 
 /// How a pass went.
@@ -133,17 +193,22 @@ impl Archiver {
             }),
             config,
             database,
+            delivering: Mutex::new(()),
+            space: SpaceHeld::default(),
         })
     }
 
-    /// Checks every item on the watchlist once, one at a time, and sends the alerts that
-    /// queued. A failed item doesn't stop the pass. Each item's waiting request in `checks` is
-    /// dropped as the pass reaches it, since the pass checks it.
+    /// Checks every item on the watchlist once, `parallel_checks` at a time in the watchlist's
+    /// order, and sends the alerts each check queued as it ends. A failed item doesn't stop the
+    /// pass. Each item's waiting request in `checks` is dropped as the pass reaches it, since the
+    /// pass checks it.
     ///
     /// # Errors
     ///
     /// Fails only when the database or the temporary directory fails, not when an item does.
     pub async fn run_pass(&self, checks: &CheckRequests) -> Result<PassSummary> {
+        use futures::stream::StreamExt as _;
+
         let pass = self.database.start_pass(Timestamp::now()).await?;
         self.blobs.clear_temporary()?;
         let entries = self.config.entries();
@@ -162,14 +227,16 @@ impl Archiver {
                 "couldn't mark earlier force-pushes"
             );
         }
+        let mut checked = stream::iter(&entries)
+            .map(|entry| self.check_in_pass(entry, checks))
+            .buffer_unordered(self.config.parallel_checks);
         let mut failures = 0;
-        for entry in &entries {
-            checks.remove(&entry.item.key()).await;
-            if !self.check_entry(entry).await? {
+        while let Some(worked) = checked.next().await {
+            if !worked? {
                 failures += 1;
             }
-            self.deliver_alerts().await?;
         }
+        drop(checked);
         self.deliver_alerts().await?;
         self.database
             .finish_pass(pass, entries.len(), failures, Timestamp::now())
@@ -202,6 +269,15 @@ impl Archiver {
             }
         }
         Ok(checked)
+    }
+
+    /// Checks one item for a pass, dropping its waiting request, and sends the alerts that
+    /// queued. Returns whether the check worked.
+    async fn check_in_pass(&self, entry: &Entry, checks: &CheckRequests) -> Result<bool> {
+        checks.remove(&entry.item.key()).await;
+        let worked = self.check_entry(entry).await?;
+        self.deliver_alerts().await?;
+        Ok(worked)
     }
 
     /// Checks one item and records how it went. Returns whether the check worked.
@@ -317,7 +393,7 @@ impl Archiver {
         if self.observe(item, state, &observation).await? == Checked::Down {
             return Ok(Checked::Down);
         }
-        self.ensure_space(0)?;
+        drop(self.reserve_space(0)?);
         let known = self.database.current_refs(key).await?;
         let sync = self.git.sync(repo, &known, Timestamp::now()).await?;
         self.database
@@ -344,7 +420,7 @@ impl Archiver {
             lfs_owed |= newly_owed;
         }
         let lfs = if lfs_owed {
-            self.ensure_space(0)?;
+            drop(self.reserve_space(0)?);
             let refs = match &sync.snapshot {
                 Some(snapshot) if !owed_before => LfsRefs::Snapshot {
                     name: snapshot,
@@ -441,7 +517,7 @@ impl Archiver {
         let blob = if let Some(blob) = stored {
             blob
         } else {
-            self.ensure_space(asset.size)?;
+            let room = self.reserve_space(asset.size)?;
             let response = self.github.download_asset(asset).await?;
             let download = download::download(
                 response,
@@ -459,7 +535,9 @@ impl Archiver {
                     download.sha256
                 );
             }
-            self.blobs.insert(download).await?
+            let blob = self.blobs.insert(download).await?;
+            drop(room);
+            blob
         };
         let now = Timestamp::now();
         self.database.record_blob(blob, now).await?;
@@ -548,7 +626,7 @@ impl Archiver {
         let blob = if let Some(blob) = stored {
             blob
         } else {
-            self.ensure_space(size.unwrap_or(0))?;
+            let room = self.reserve_space(size.unwrap_or(0))?;
             let response = self
                 .huggingface
                 .download(model, revision, &file.path)
@@ -578,7 +656,9 @@ impl Archiver {
                     file.path
                 );
             }
-            self.blobs.insert(download).await?
+            let blob = self.blobs.insert(download).await?;
+            drop(room);
+            blob
         };
         self.database.record_blob(blob, Timestamp::now()).await?;
         self.database
@@ -598,22 +678,14 @@ impl Archiver {
         })
     }
 
-    /// Fails unless a download of `bytes` leaves the reserve free. A download can need twice
-    /// its size while it's compressed, so it counts twice. A git fetch, whose size isn't known
-    /// ahead, passes `0`, and only needs the reserve itself to be free.
-    fn ensure_space(&self, bytes: u64) -> Result<()> {
+    /// Holds room for a download of `bytes` until the reservation drops, and fails unless the
+    /// download leaves the reserve free beside the room other downloads in progress hold. A
+    /// download can need twice its size while it's compressed, so it counts twice. A git fetch,
+    /// whose size isn't known ahead, passes `0`, and only needs the reserve itself to be free.
+    fn reserve_space(&self, bytes: u64) -> Result<Reservation<'_>> {
         let free = disk_space::free_bytes(&self.config.data_dir)?;
         let reserve = self.config.reserve_gb.saturating_mul(GIGABYTE);
-        let needed = bytes.saturating_mul(2);
-        if free < needed.saturating_add(reserve) {
-            bail!(
-                "{} more would leave less than the {} reserve; {} is free",
-                disk_space::gigabytes(needed),
-                disk_space::gigabytes(reserve),
-                disk_space::gigabytes(free)
-            );
-        }
-        Ok(())
+        self.space.hold(free, reserve, bytes.saturating_mul(2))
     }
 
     /// The alert for the refs a sync found forced, or `None` when it found none. Only a ref that
@@ -725,6 +797,7 @@ impl Archiver {
     ///
     /// Fails only on a database error.
     pub async fn deliver_alerts(&self) -> Result<()> {
+        let _delivering = self.delivering.lock().await;
         for alert in self.database.pending_alerts().await? {
             tracing::warn!(alert = %alert.message, "alert");
             let delivery = Delivery {
@@ -749,5 +822,35 @@ impl Archiver {
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_held_for_one_download_is_not_free_for_another_until_it_ends() {
+        let space = SpaceHeld::default();
+        let first = space
+            .hold(100, 10, 50)
+            .expect("50 of 100 leaves the reserve");
+        assert!(
+            space.hold(100, 10, 50).is_err(),
+            "50 more would leave nothing beside the first"
+        );
+        let small = space
+            .hold(100, 10, 40)
+            .expect("40 more leaves exactly the reserve");
+        drop(first);
+        drop(small);
+        assert!(
+            space.hold(100, 10, 90).is_ok(),
+            "every reservation released its room"
+        );
+        assert!(
+            space.hold(100, 10, 91).is_err(),
+            "but the reserve still counts"
+        );
     }
 }

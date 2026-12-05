@@ -34,7 +34,7 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 | `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
 | `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
 | `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
-| `archiver` | One pass: each item in turn, availability, what changed, failure counting, alerts. |
+| `archiver` | One pass: the items, `parallel_checks` at a time, availability, what changed, failure counting, alerts. |
 | `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
 | `git_mirror` | The bare repository per GitHub repository, and `git` itself. |
 | `download`, `blob_store` | Streaming a file to disk while hashing it, and storing it by digest. |
@@ -189,9 +189,26 @@ forward, and never past the newest alert, so every device agrees on what's new.
   and work from a server only the tailnet reaches. `crates/mirrorwatch/web/scripts/render-logo.tsx`
   renders it from the dashboard's `IconMark`, and a test fails when the mark changes without a new
   render. The file must not move: posted messages keep pointing at it.
-- **One item at a time.** Requests go out one at a time, as GitHub asks. A large model download
-  delays the items after it until it finishes, and a stopped download starts over at the next
-  pass.
+- **One item at a time unless `parallel_checks` says more.** A pass starts the items in the
+  watchlist's order and keeps up to `parallel_checks` of them, 1 to 16, in progress; it defaults
+  to 1, as GitHub asks clients to send requests one at a time. Checking one at a time made a pass
+  over a few hundred repositories take 6 to 8 minutes, and the first pass after adding many,
+  which downloads all their releases, overran a 30-minute interval. GitHub's limits allow it: a
+  pass costs about one counted request per repository against the 5,000 an hour per token, and
+  16 at once is far below the 100 in flight. GitHub also allows 900 requests to its API a minute,
+  which 16 fast checks could pass, so each request a pass makes waits until 100 ms after the last,
+  600 a minute at most; checked one at a time, requests are already further apart. A 403 that
+  gives a `Retry-After`, GitHub's answer when a limit on requests at once or per minute is hit,
+  is waited out as a spent rate limit is. Checks at once share three things, each made safe:
+  - Alerts are sent by one check at a time, so two that end together don't send one twice.
+  - A download holds room on the disk, twice its size, until it's stored, and another download
+    counts that room as used, so downloads at once can't together eat into `reserve_gb`.
+  - Every write transaction starts with `BEGIN IMMEDIATE`, taking SQLite's write lock at once.
+    A plain `BEGIN` that read before writing fails at once, rather than waiting, when another
+    connection wrote in between.
+
+  A large model download still holds one of the places until it finishes, and a stopped
+  download starts over at the next pass.
 - **The dashboard runs in the same process and has no login.** It reads the same database and
   mirrors the passes write, so it needs no copy of either, and it can wake the pass loop for "Run
   now" and after an item is added. The deploy kit publishes it only on the host's Tailscale

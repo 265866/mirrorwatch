@@ -14,6 +14,10 @@ reserve_gb = 10
 # zstd level for stored release and model files, 1 to 19. Files that don't shrink stay as they are.
 zstd_level = 9
 
+# How many items a pass checks at once, 1 to 16. More finishes a pass sooner, and uses more of
+# the network, the disk and GitHub's rate limit at a time.
+parallel_checks = 1
+
 # Where you open the dashboard, such as http://100.64.0.1:3006. When set, each alert about an item
 # ends with a link to its page there, and a force-push alert links the comparison of each ref
 # before and after. Off unless set; the dashboard can't change it.

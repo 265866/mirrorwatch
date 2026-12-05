@@ -12,6 +12,10 @@ use serde::Deserialize;
 use crate::repo_name::RepoName;
 use crate::watched_item::WatchedItem;
 
+/// The most items a pass checks at once. GitHub allows 100 requests in flight per account and
+/// asks clients to keep well under it, and more checks at once than this mostly wait on the disk.
+pub const MAX_PARALLEL_CHECKS: usize = 16;
+
 /// The settings and the watchlist, read from `mirrorwatch.toml`. Unknown keys fail, so a typo
 /// can't quietly turn a setting off.
 #[derive(Debug, Clone, Deserialize)]
@@ -32,6 +36,9 @@ pub struct Config {
     /// The zstd level stored files are compressed at, 1 to 19.
     #[serde(default = "default_zstd_level")]
     pub zstd_level: i32,
+    /// How many items a pass checks at once, 1 to [`MAX_PARALLEL_CHECKS`].
+    #[serde(default = "default_parallel_checks")]
+    pub parallel_checks: usize,
     /// Where the dashboard is reached, such as `http://100.64.0.1:3006`, without a trailing
     /// `/`. When set, alerts about an item link its page there. The dashboard can't edit it.
     #[serde(default)]
@@ -128,6 +135,10 @@ fn default_zstd_level() -> i32 {
     9
 }
 
+fn default_parallel_checks() -> usize {
+    1
+}
+
 fn default_releases() -> bool {
     true
 }
@@ -190,6 +201,12 @@ impl Config {
         }
         if !(1..=19).contains(&config.zstd_level) {
             bail!("zstd_level must be 1 to 19, not {}", config.zstd_level);
+        }
+        if !(1..=MAX_PARALLEL_CHECKS).contains(&config.parallel_checks) {
+            bail!(
+                "parallel_checks must be 1 to {MAX_PARALLEL_CHECKS}, not {}",
+                config.parallel_checks
+            );
         }
         if let Some(url) = &config.dashboard_url {
             check_dashboard_url(url)?;
@@ -274,6 +291,7 @@ mod tests {
             config.endpoints.github_api, "https://api.github.com",
             "the default API"
         );
+        assert_eq!(config.parallel_checks, 1, "one item at a time by default");
         let entries = config.entries();
         let keys: Vec<String> = entries.iter().map(|entry| entry.item.key()).collect();
         assert_eq!(
@@ -318,6 +336,9 @@ mod tests {
             ),
             ("interval_minutes = 0", "no interval"),
             ("zstd_level = 22", "a zstd level past 19"),
+            ("parallel_checks = 0", "no checks at once"),
+            ("parallel_checks = 17", "more checks at once than allowed"),
+            ("parallel_checks = -1", "a negative count of checks"),
             (
                 "dashboard_url = \"mw.example.ts.net\"",
                 "a dashboard URL without a scheme",
@@ -334,6 +355,14 @@ mod tests {
         ];
         for (text, what) in cases {
             assert!(Config::parse(text).is_err(), "{what} should fail");
+        }
+    }
+
+    #[test]
+    fn parallel_checks_accepts_its_whole_range() {
+        for count in [1, MAX_PARALLEL_CHECKS] {
+            let config = Config::parse(&format!("parallel_checks = {count}")).unwrap();
+            assert_eq!(config.parallel_checks, count, "{count} at once");
         }
     }
 
