@@ -93,7 +93,9 @@ impl GitMirror {
 
     /// A `git` command in `git_dir`, which reads no system or user git settings, never prompts,
     /// gives up on a stalled connection, and sends the token only to the git host, in the
-    /// environment rather than the arguments.
+    /// environment rather than the arguments. The maintenance git starts after a fetch runs
+    /// before the fetch returns: started in the background, it would outlive its parent and
+    /// stay a zombie of mirrorwatch, the container's first process, which never waits for it.
     pub(crate) fn git(&self, git_dir: &Path) -> Command {
         use base64::Engine as _;
 
@@ -101,6 +103,8 @@ impl GitMirror {
             ("http.lowSpeedLimit".to_owned(), "1000".to_owned()),
             ("http.lowSpeedTime".to_owned(), "300".to_owned()),
             ("core.quotePath".to_owned(), "false".to_owned()),
+            ("maintenance.autoDetach".to_owned(), "false".to_owned()),
+            ("gc.autoDetach".to_owned(), "false".to_owned()),
         ];
         if let Some(token) = &self.token {
             let credential = STANDARD.encode(format!("x-access-token:{token}"));

@@ -32,6 +32,7 @@ use mirrorwatch_core::sha256_digest::Sha256Digest;
 use mirrorwatch_core::timestamp::Timestamp;
 use mirrorwatch_core::web_api::{self, WebOptions};
 use reqwest::Client;
+use rustix::process;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -580,6 +581,59 @@ fn a_force_push_keeps_the_history_it_replaced() {
             snapshots(&mirror).len(),
             2,
             "an unchanged upstream adds no snapshot"
+        );
+    });
+}
+
+/// The processes whose parent is this one, as `<pid> <name>`. Once every command the archiver
+/// ran has been waited for, any left is one it never waits for, which in the container, where
+/// mirrorwatch is the first process, stays a zombie for good.
+fn children_of_this_process() -> Vec<String> {
+    let me = process::getpid().as_raw_pid().to_string();
+    let mut children = Vec::new();
+    for entry in fs::read_dir("/proc")
+        .expect("/proc lists processes")
+        .flatten()
+    {
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((head, tail)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let parent = tail.split(' ').nth(1);
+        if parent == Some(me.as_str()) {
+            children.push(head.replacen(" (", " ", 1));
+        }
+    }
+    children
+}
+
+#[test]
+fn a_fetch_leaves_no_process_behind() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "a.txt", "first version");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        process::set_child_subreaper(Some(process::getpid())).expect(
+            "the test adopts orphans from here on, as the container's first process does, after \
+             the setup's own git commands left theirs to the system",
+        );
+        harness.pass(REPO_LIST).await;
+        assert_eq!(
+            snapshots(&harness.mirror("example-org/tool")).len(),
+            1,
+            "the pass fetched"
+        );
+        assert_eq!(
+            children_of_this_process(),
+            Vec::<String>::new(),
+            "git's background maintenance after a fetch must not outlive the fetch"
         );
     });
 }
