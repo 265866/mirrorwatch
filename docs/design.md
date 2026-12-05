@@ -152,7 +152,10 @@ forward, and never past the newest alert, so every device agrees on what's new.
   runs without the system or user git settings, never prompts, and gets the token through
   `GIT_CONFIG_*` environment variables as an `http.<github>/.extraheader`, so it isn't in the
   process arguments and goes only to the git host. `gc.pruneExpire=never` and the reflog settings
-  keep git's own maintenance from deleting anything.
+  keep git's own maintenance from deleting anything. That maintenance, which git starts after a
+  fetch, runs before the fetch returns (`maintenance.autoDetach=false`): run in the background,
+  it would outlive the fetch, and mirrorwatch, the container's first process, would inherit it
+  and never reap it, so each fetch left a zombie until the container hit its process limit.
 - **A content-addressed store, compressed per file.** Release files and model weights repeat
   across releases and revisions. Storing each by SHA-256 keeps one copy; a live run kept jq's 229
   release files as 212. Each file is compressed with zstd, with long-distance matching, only when
