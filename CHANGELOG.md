@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/265866/mirrorwatch/compare/v0.2.0...v0.3.0) - 2026-12-05
+
+### Added
+
+- keep release and model files in an encrypted S3-compatible bucket ([#9](https://github.com/265866/mirrorwatch/pull/9))
+
+### Other
+
+- count a download that breaks before its head as broken ([#11](https://github.com/265866/mirrorwatch/pull/11))
+
 ## [0.2.0](https://github.com/265866/mirrorwatch/compare/v0.1.0...v0.2.0) - 2026-12-05
 
 ### Added
