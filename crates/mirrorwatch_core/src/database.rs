@@ -137,6 +137,11 @@ ALTER TABLE alerts ADD COLUMN title TEXT;
 ALTER TABLE alerts ADD COLUMN description TEXT;
 ALTER TABLE alerts ADD COLUMN fields TEXT;
 ",
+    r"
+ALTER TABLE blobs ADD COLUMN uploaded_at TEXT;
+ALTER TABLE blobs ADD COLUMN uploaded_size INTEGER;
+ALTER TABLE blobs ADD COLUMN verified_at TEXT;
+",
 ];
 
 /// The flag that holds the id of the newest alert the owner has seen, on any device.
@@ -229,6 +234,17 @@ pub struct BlobRecord {
     pub compressed: bool,
 }
 
+/// A stored file and its copy in the bucket, if it has one.
+#[derive(Debug, Clone)]
+pub struct BlobCopies {
+    /// What the data disk holds, or held before the file went to the bucket only.
+    pub record: BlobRecord,
+    /// The size of its encrypted object in the bucket, once its upload was confirmed.
+    pub uploaded_size: Option<u64>,
+    /// When its object was last downloaded and found whole, as RFC 3339.
+    pub verified_at: Option<String>,
+}
+
 /// An alert waiting to be sent.
 #[derive(Debug, Clone)]
 pub struct PendingAlert {
@@ -251,6 +267,26 @@ pub struct FailureRun {
     pub count: u32,
     /// When the first of them ran.
     pub since: Option<Timestamp>,
+}
+
+fn blob_copies(row: &SqliteRow) -> Result<BlobCopies> {
+    let sha256: String = row.try_get("sha256")?;
+    let encoding: String = row.try_get("encoding")?;
+    let uploaded_size: Option<i64> = row.try_get("uploaded_size")?;
+    Ok(BlobCopies {
+        record: BlobRecord {
+            sha256: Sha256Digest::from_hex(&sha256)?,
+            size: u64::try_from(row.try_get::<i64, _>("size")?)?,
+            stored_size: u64::try_from(row.try_get::<i64, _>("stored_size")?)?,
+            compressed: match encoding.as_str() {
+                "zstd" => true,
+                "raw" => false,
+                other => bail!("blob {sha256} has an unknown encoding {other:?}"),
+            },
+        },
+        uploaded_size: uploaded_size.map(u64::try_from).transpose()?,
+        verified_at: row.try_get("verified_at")?,
+    })
 }
 
 /// Stores a size in an `INTEGER` column, which holds a signed 64-bit number.
@@ -749,6 +785,137 @@ impl Database {
         .bind(now.rfc3339())
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Every stored file and its copy in the bucket, oldest stored first.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error or a malformed row.
+    pub async fn blob_copies(&self) -> Result<Vec<BlobCopies>> {
+        let rows = sqlx::query(
+            "SELECT sha256, size, stored_size, encoding, uploaded_size, verified_at FROM blobs
+             ORDER BY stored_at, sha256",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(blob_copies).collect()
+    }
+
+    /// The stored file with this digest and its copy in the bucket, if it's recorded.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error or a malformed row.
+    pub async fn blob(&self, sha256: Sha256Digest) -> Result<Option<BlobCopies>> {
+        let row = sqlx::query(
+            "SELECT sha256, size, stored_size, encoding, uploaded_size, verified_at FROM blobs
+             WHERE sha256 = ?",
+        )
+        .bind(sha256.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(blob_copies).transpose()
+    }
+
+    /// Records that the bucket holds the file with this digest, as an object of
+    /// `uploaded_size` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn mark_uploaded(
+        &self,
+        sha256: Sha256Digest,
+        uploaded_size: u64,
+        now: Timestamp,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE blobs SET uploaded_at = ?, uploaded_size = ?, verified_at = NULL
+             WHERE sha256 = ?",
+        )
+        .bind(now.rfc3339())
+        .bind(to_sql(uploaded_size)?)
+        .bind(sha256.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records that the bucket no longer holds a usable copy of the file with this digest.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn mark_not_uploaded(&self, sha256: Sha256Digest) -> Result<()> {
+        sqlx::query(
+            "UPDATE blobs SET uploaded_at = NULL, uploaded_size = NULL, verified_at = NULL
+             WHERE sha256 = ?",
+        )
+        .bind(sha256.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records that the object of the file with this digest was downloaded and found whole.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn mark_verified(&self, sha256: Sha256Digest, now: Timestamp) -> Result<()> {
+        sqlx::query("UPDATE blobs SET verified_at = ? WHERE sha256 = ?")
+            .bind(now.rfc3339())
+            .bind(sha256.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Forgets every copy in the bucket, as when the bucket settings are cleared once the data
+    /// disk holds every file again. The objects stay in the bucket.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn forget_uploads(&self) -> Result<()> {
+        sqlx::query(
+            "UPDATE blobs SET uploaded_at = NULL, uploaded_size = NULL, verified_at = NULL
+             WHERE uploaded_size IS NOT NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// How many stored files the bucket holds.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error.
+    pub async fn uploaded_count(&self) -> Result<u64> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM blobs WHERE uploaded_size IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(u64::try_from(count)?)
+    }
+
+    /// Writes a consistent copy of the database to `path`, which must not exist, while the
+    /// service goes on writing.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error, or when `path` isn't valid UTF-8.
+    pub async fn copy_to(&self, path: &Path) -> Result<()> {
+        let Some(path) = path.to_str() else {
+            bail!("{} isn't valid UTF-8", path.display());
+        };
+        sqlx::query("VACUUM INTO ?")
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 

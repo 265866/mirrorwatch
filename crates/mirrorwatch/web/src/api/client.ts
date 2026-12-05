@@ -1,4 +1,4 @@
-import type { Kind, Pass, Settings, WatchlistEntry } from "./types";
+import type { Kind, Pass, Settings, StorageSettings, WatchlistEntry } from "./types";
 
 export class ApiError extends Error {
     constructor(
@@ -115,6 +115,8 @@ export const api = {
         request<unknown>("PUT", `/api/watchlist/${kind}/${namePath(name)}`, change),
     removeEntry: (kind: Kind, name: string) => request<unknown>("DELETE", `/api/watchlist/${kind}/${namePath(name)}`),
     saveSettings: (settings: Settings) => request<unknown>("PUT", "/api/settings", settings),
+    storage: "/api/storage",
+    saveStorage: (settings: StorageSettings) => request<unknown>("PUT", "/api/storage", settings),
     checkItem: (kind: Kind, name: string) => request<unknown>("POST", `/api/items/${kind}/${namePath(name)}/check`, {}),
     markAlertsSeen: (through: number) => request<{ seen_through: number }>("PUT", "/api/alerts/seen", { through }),
 };

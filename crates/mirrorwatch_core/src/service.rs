@@ -17,6 +17,8 @@ use tokio::time;
 use crate::alert_card::AlertCard;
 use crate::archiver::Archiver;
 use crate::check_requests::CheckRequests;
+use crate::cloud_store::CurrentCloud;
+use crate::cloud_sync::CloudSync;
 use crate::config::Config;
 use crate::database::Database;
 use crate::heartbeat::Heartbeat;
@@ -54,6 +56,8 @@ pub async fn run(
     let heartbeat = Heartbeat::from_env();
     let wake = Arc::new(Notify::new());
     let checks = Arc::new(CheckRequests::new());
+    let cloud = Arc::new(CurrentCloud::default());
+    let storage_wake = Arc::new(Notify::new());
     let router = web_api::router(
         &database,
         WebOptions {
@@ -64,6 +68,8 @@ pub async fn run(
             wake: wake.clone(),
             checks: checks.clone(),
             secrets: secrets.clone(),
+            cloud: cloud.clone(),
+            storage_wake: storage_wake.clone(),
         },
     )?;
     let listener = TcpListener::bind(web.listen).await?;
@@ -73,17 +79,18 @@ pub async fn run(
         github_token = secrets.github_token.is_some(),
         huggingface_token = secrets.huggingface_token.is_some(),
         discord = secrets.discord_webhook_url.is_some(),
+        storage = config.storage.mode.as_str(),
         dashboard = %web.listen,
         "starting"
     );
-    let work = pin!(passes(
-        config_path,
-        config,
-        &secrets,
-        &database,
-        &wake,
-        &checks
-    ));
+    let mut sync = CloudSync::new(&secrets, &database, &cloud, config_path);
+    let syncing = Box::pin(sync.run(config.clone(), &storage_wake));
+    let passing = passes(config_path, config, &secrets, &database, &wake, &checks);
+    let work = pin!(async {
+        match future::select(pin!(passing), syncing).await {
+            Either::Left((result, _)) | Either::Right((result, _)) => result,
+        }
+    });
     let beats = pin!(beat_forever(&heartbeat));
     let serve = pin!(async { Ok(axum::serve(listener, router).await?) });
     let shutdown = pin!(shutdown);

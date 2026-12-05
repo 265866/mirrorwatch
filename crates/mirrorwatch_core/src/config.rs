@@ -43,6 +43,9 @@ pub struct Config {
     /// `/`. When set, alerts about an item link its page there. The dashboard can't edit it.
     #[serde(default)]
     pub dashboard_url: Option<String>,
+    /// Where stored release and model files live.
+    #[serde(default)]
+    pub storage: Storage,
     /// The sites' addresses. Only tests and mirrors change them.
     #[serde(default)]
     pub endpoints: Endpoints,
@@ -76,6 +79,217 @@ impl Default for Endpoints {
             github_git: default_github_git(),
             huggingface: default_huggingface(),
         }
+    }
+}
+
+/// The most `upload_mbps` allows, 100 Gbit/s, which no link reaches.
+const MAX_UPLOAD_MBPS: u32 = 100_000;
+
+/// `[storage]`: where stored release and model files live. Git mirrors always stay on the data
+/// disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "StorageTable")]
+pub struct Storage {
+    /// Which copies to keep.
+    pub mode: StorageMode,
+    /// The bucket, when one is set up.
+    pub bucket: Option<Bucket>,
+    /// The most an upload sends, in Mbit/s, or 0 for no limit.
+    pub upload_mbps: u32,
+}
+
+/// Which copies of each stored file to keep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageMode {
+    /// Only on the data disk. Files already in the bucket are copied back.
+    #[default]
+    Local,
+    /// On the data disk and, encrypted, in the bucket.
+    Both,
+    /// Only in the bucket, once each upload is confirmed.
+    Cloud,
+}
+
+impl StorageMode {
+    /// Whether new files go to the bucket.
+    #[must_use]
+    pub fn uploads(self) -> bool {
+        matches!(self, Self::Both | Self::Cloud)
+    }
+
+    /// Its name in `mirrorwatch.toml`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Both => "both",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+/// An S3-compatible bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bucket {
+    /// The S3 endpoint, such as `https://s3.us-west-004.backblazeb2.com`, without a trailing `/`.
+    pub endpoint: String,
+    /// The bucket's name.
+    pub name: String,
+    /// The region the endpoint signs for, such as `us-west-004`.
+    pub region: String,
+    /// The prefix the objects go under, without a leading or trailing `/`; empty for the root.
+    pub prefix: String,
+}
+
+/// `[storage]` as written, and as the dashboard edits it, before its fields are checked
+/// together. A blank endpoint, bucket and region name no bucket.
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageTable {
+    /// Which copies to keep.
+    #[serde(default)]
+    pub mode: StorageMode,
+    /// The S3 endpoint.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    /// The bucket's name.
+    #[serde(default)]
+    pub bucket: Option<String>,
+    /// The region the endpoint signs for.
+    #[serde(default)]
+    pub region: Option<String>,
+    /// The prefix the objects go under.
+    #[serde(default = "default_prefix")]
+    pub prefix: String,
+    /// The most an upload sends, in Mbit/s, or 0 for no limit.
+    #[serde(default)]
+    pub upload_mbps: u32,
+}
+
+impl StorageTable {
+    /// The table that writes `storage`.
+    #[must_use]
+    pub fn from_storage(storage: &Storage) -> Self {
+        let bucket = storage.bucket.as_ref();
+        Self {
+            mode: storage.mode,
+            endpoint: bucket.map(|bucket| bucket.endpoint.clone()),
+            bucket: bucket.map(|bucket| bucket.name.clone()),
+            region: bucket.map(|bucket| bucket.region.clone()),
+            prefix: bucket.map_or_else(default_prefix, |bucket| bucket.prefix.clone()),
+            upload_mbps: storage.upload_mbps,
+        }
+    }
+}
+
+fn default_prefix() -> String {
+    "mirrorwatch".to_owned()
+}
+
+impl TryFrom<StorageTable> for Storage {
+    type Error = anyhow::Error;
+
+    fn try_from(table: StorageTable) -> Result<Self> {
+        let blank = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+        let bucket = match (
+            blank(table.endpoint),
+            blank(table.bucket),
+            blank(table.region),
+        ) {
+            (None, None, None) => None,
+            (Some(endpoint), Some(name), Some(region)) => {
+                Some(Bucket::try_new(&endpoint, &name, &region, &table.prefix)?)
+            }
+            _ => bail!("[storage] needs endpoint, bucket and region together, or none of them"),
+        };
+        if table.mode != StorageMode::Local && bucket.is_none() {
+            bail!(
+                "[storage] mode = \"{}\" needs endpoint, bucket and region",
+                table.mode.as_str()
+            );
+        }
+        if table.upload_mbps > MAX_UPLOAD_MBPS {
+            bail!(
+                "[storage] upload_mbps must be 0 to {MAX_UPLOAD_MBPS}, not {}",
+                table.upload_mbps
+            );
+        }
+        Ok(Self {
+            mode: table.mode,
+            bucket,
+            upload_mbps: table.upload_mbps,
+        })
+    }
+}
+
+impl Bucket {
+    /// A bucket, with each field checked.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the endpoint isn't an `http` or `https` URL with a host and no path, query
+    /// or fragment, the name isn't a valid S3 bucket name, the region is blank or holds a
+    /// character no region has, or the prefix holds a part that is empty, `.` or `..`, or a
+    /// character outside letters, digits, `-`, `_`, `.` and `/`.
+    pub fn try_new(endpoint: &str, name: &str, region: &str, prefix: &str) -> Result<Self> {
+        let endpoint = endpoint.trim().trim_end_matches('/');
+        let usable = Url::parse(endpoint).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        if !usable {
+            bail!(
+                "[storage] endpoint must be an http:// or https:// URL with no path, such as \
+                 https://s3.us-west-004.backblazeb2.com, not {endpoint:?}"
+            );
+        }
+        let name = name.trim();
+        let name_ok = (3..=63).contains(&name.len())
+            && name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-.".contains(&byte)
+            })
+            && name.starts_with(|first: char| first.is_ascii_alphanumeric())
+            && name.ends_with(|last: char| last.is_ascii_alphanumeric());
+        if !name_ok {
+            bail!(
+                "[storage] bucket must be 3 to 63 lowercase letters, digits, `-` and `.`, \
+                 starting and ending with a letter or digit, not {name:?}"
+            );
+        }
+        let region = region.trim();
+        if region.is_empty()
+            || !region
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            bail!(
+                "[storage] region must be letters, digits and `-`, such as us-west-004, not {region:?}"
+            );
+        }
+        let prefix = prefix.trim().trim_matches('/');
+        let prefix_ok = prefix.is_empty()
+            || (prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+                && prefix
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | "..")));
+        if !prefix_ok {
+            bail!(
+                "[storage] prefix must be letters, digits, `-`, `_`, `.` and `/`, with no empty, \
+                 `.` or `..` part, not {prefix:?}"
+            );
+        }
+        Ok(Self {
+            endpoint: endpoint.to_owned(),
+            name: name.to_owned(),
+            region: region.to_owned(),
+            prefix: prefix.to_owned(),
+        })
     }
 }
 
@@ -378,6 +592,91 @@ mod tests {
             config.dashboard_url.as_deref(),
             Some("https://mw.example.ts.net:3006"),
             "no trailing slash"
+        );
+    }
+
+    #[test]
+    fn storage_is_local_unless_set() {
+        let config = Config::parse("").unwrap();
+        assert_eq!(config.storage, Storage::default(), "local, no bucket");
+        assert!(!config.storage.mode.uploads(), "nothing goes up");
+    }
+
+    #[test]
+    fn a_bucket_parses_with_a_default_prefix() {
+        let config = Config::parse(
+            "[storage]\nmode = \"both\"\nendpoint = \"https://s3.us-west-004.backblazeb2.com/\"\n\
+             bucket = \"my-archive\"\nregion = \"us-west-004\"\nupload_mbps = 50",
+        )
+        .unwrap();
+        assert_eq!(config.storage.mode, StorageMode::Both, "the mode");
+        assert_eq!(config.storage.upload_mbps, 50, "the limit");
+        assert_eq!(
+            config.storage.bucket,
+            Some(Bucket {
+                endpoint: "https://s3.us-west-004.backblazeb2.com".to_owned(),
+                name: "my-archive".to_owned(),
+                region: "us-west-004".to_owned(),
+                prefix: "mirrorwatch".to_owned(),
+            }),
+            "the bucket, its endpoint without the trailing slash"
+        );
+    }
+
+    #[test]
+    fn storage_mistakes_fail() {
+        let bucket = "endpoint = \"https://s3.example\"\nbucket = \"my-archive\"\nregion = \"r1\"";
+        let cases = [
+            ("mode = \"cloud\"".to_owned(), "cloud without a bucket"),
+            ("mode = \"both\"".to_owned(), "both without a bucket"),
+            ("mode = \"remote\"".to_owned(), "an unknown mode"),
+            ("bucket = \"my-archive\"".to_owned(), "a bucket alone"),
+            (format!("{bucket}\nendpont = \"x\""), "a misspelled key"),
+            (
+                bucket.replace("https://s3.example", "s3.example"),
+                "an endpoint without a scheme",
+            ),
+            (
+                bucket.replace("https://s3.example", "https://s3.example/bucket"),
+                "an endpoint with a path",
+            ),
+            (
+                bucket.replace("my-archive", "My_Archive"),
+                "a bucket name S3 refuses",
+            ),
+            (
+                bucket.replace("my-archive", "ab"),
+                "a bucket name too short",
+            ),
+            (bucket.replace("r1", "r 1"), "a region with a space"),
+            (
+                format!("{bucket}\nprefix = \"a/../b\""),
+                "a prefix that climbs",
+            ),
+            (
+                format!("{bucket}\nprefix = \"a//b\""),
+                "a prefix with an empty part",
+            ),
+            (
+                format!("{bucket}\nupload_mbps = 100001"),
+                "an upload limit past 100 Gbit/s",
+            ),
+            (
+                format!("{bucket}\nupload_mbps = -1"),
+                "a negative upload limit",
+            ),
+        ];
+        for (table, what) in cases {
+            assert!(
+                Config::parse(&format!("[storage]\n{table}")).is_err(),
+                "{what} should fail"
+            );
+        }
+        let root = Config::parse(&format!("[storage]\n{bucket}\nprefix = \"/\"")).unwrap();
+        assert_eq!(
+            root.storage.bucket.map(|bucket| bucket.prefix),
+            Some(String::new()),
+            "a prefix of `/` is the bucket's root"
         );
     }
 

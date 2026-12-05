@@ -32,7 +32,11 @@ for each item you watch.
   turn a repository's releases on or off. The bin stops watching an item; the copies stay. Each
   change writes `mirrorwatch.toml`, and the next pass reads it.
 - **Settings.** How often a pass runs, the free space that alerts, the space downloads leave free,
-  and the zstd level. The theme, light, dark or the system's, is kept in this browser only.
+  and the zstd level. Under **Storage**, whether release and model files stay on the data disk, go
+  to an S3-compatible bucket as well, or live only in the bucket, the bucket's endpoint, name,
+  region and prefix, and an upload limit; beside them, how many files have which copies, whether
+  the secrets are set, and the last problem. Saving tests the bucket first. The theme, light, dark
+  or the system's, is kept in this browser only.
 
 ## Screenshots
 

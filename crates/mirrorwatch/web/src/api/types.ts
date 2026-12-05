@@ -231,6 +231,49 @@ export interface Settings {
     parallel_checks: number;
 }
 
+/** Which copies of each stored release or model file to keep. Git mirrors always stay on the data disk. */
+export type StorageMode = "local" | "both" | "cloud";
+
+/** The `[storage]` settings. Blank or null `endpoint`, `bucket` and `region` mean no bucket. */
+export interface StorageSettings {
+    mode: StorageMode;
+    endpoint: string | null;
+    bucket: string | null;
+    region: string | null;
+    prefix: string;
+    /** Mbit/s, or 0 for no limit. */
+    upload_mbps: number;
+}
+
+/** How many stored files have which copies. */
+export interface CopyCounts {
+    local_only: number;
+    both: number;
+    cloud_only: number;
+    /** Recorded files neither the data disk nor the bucket holds. */
+    missing: number;
+    /** Bytes on the data disk, as stored. */
+    local_bytes: number;
+    /** Bytes of the encrypted objects in the bucket. */
+    cloud_bytes: number;
+}
+
+/** `GET /api/storage` */
+export interface Storage {
+    settings: StorageSettings;
+    /** Which secrets `mirrorwatch.env` sets. The values never leave the server. */
+    secrets: { access_key_id: boolean; secret_access_key: boolean; archive_key: boolean };
+    /** The archive key's id, when it's set and valid. */
+    key_id: string | null;
+    /** Files were uploaded, so the endpoint, bucket, prefix and key can't change. */
+    locked: boolean;
+    copies: CopyCounts;
+    /** The last sync error, until a sync works. */
+    problem: string | null;
+    /** When the bucket was last listed and the database copied there. */
+    checked_at: string | null;
+}
+
 /** `GET /api/watchlist` */
 export interface Watchlist {
     entries: WatchlistEntry[];
@@ -327,4 +370,7 @@ export interface ApiError {
  * PUT    /api/watchlist/{kind}/{owner}/{name}  { note, releases }   edit
  * DELETE /api/watchlist/{kind}/{owner}/{name}                       stop watching; copies stay
  * PUT    /api/settings                   Settings
+ * GET    /api/storage                                              Storage
+ * PUT    /api/storage                    StorageSettings            tested with a small encrypted object first; 400 when it fails,
+ *                                                                  409 when it would orphan uploaded files
  */

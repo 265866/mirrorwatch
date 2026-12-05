@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use anyhow::{Result, bail};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::config::Config;
+use crate::config::{Config, Storage};
 use crate::download;
 use crate::watched_item::WatchedItem;
 
@@ -161,6 +161,43 @@ impl ConfigFile {
         })
     }
 
+    /// Sets `[storage]`, keeping the table's comments. Keys for a bucket are removed when
+    /// `storage` names none, and `upload_mbps` when it's 0.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `storage` in the file isn't a table, or the file can't be read, parsed or
+    /// written.
+    pub fn set_storage(&self, storage: &Storage) -> Result<()> {
+        self.edit(|document| {
+            let item = document
+                .entry("storage")
+                .or_insert_with(|| Item::Table(Table::new()));
+            let Some(table) = item.as_table_mut() else {
+                bail!("`storage` in the file isn't a [storage] table");
+            };
+            set_text(table, "mode", Some(storage.mode.as_str()));
+            let bucket = storage.bucket.as_ref();
+            set_text(
+                table,
+                "endpoint",
+                bucket.map(|bucket| bucket.endpoint.as_str()),
+            );
+            set_text(table, "bucket", bucket.map(|bucket| bucket.name.as_str()));
+            set_text(table, "region", bucket.map(|bucket| bucket.region.as_str()));
+            set_text(table, "prefix", bucket.map(|bucket| bucket.prefix.as_str()));
+            if storage.upload_mbps == 0 {
+                table.remove("upload_mbps");
+            } else {
+                table.insert(
+                    "upload_mbps",
+                    toml_edit::value(i64::from(storage.upload_mbps)),
+                );
+            }
+            Ok(())
+        })
+    }
+
     /// Applies `change` to the file, checks the result as the service would read it, and
     /// replaces the file whole, so the service never reads half of it.
     fn edit(&self, change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
@@ -215,6 +252,24 @@ fn set_number(document: &mut DocumentMut, key: &str, number: i64) {
         }
         None => {
             document.insert(key, toml_edit::value(number));
+        }
+    }
+}
+
+/// Sets `key` in `table` to `text`, keeping the comment beside it, or removes it for `None`.
+fn set_text(table: &mut Table, key: &str, text: Option<&str>) {
+    let Some(text) = text else {
+        table.remove(key);
+        return;
+    };
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(existing) => {
+            let decor = existing.decor().clone();
+            *existing = text.into();
+            *existing.decor_mut() = decor;
+        }
+        None => {
+            table.insert(key, toml_edit::value(text));
         }
     }
 }

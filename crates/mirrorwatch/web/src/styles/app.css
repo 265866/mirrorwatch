@@ -684,6 +684,16 @@ h1:focus {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent);
 }
 
+.input:disabled {
+    background: var(--bg);
+    color: var(--text-3);
+    cursor: not-allowed;
+}
+
+.input:disabled:hover {
+    border-color: var(--border-strong);
+}
+
 .input.invalid,
 .input-unit.invalid .input {
     border-color: var(--danger);
@@ -3489,6 +3499,22 @@ button.file-tag:hover {
 .setting-row .input-unit {
     width: 148px;
     flex-shrink: 0;
+}
+
+.setting-row .setting-text-input {
+    width: min(340px, 55vw);
+    flex-shrink: 1;
+}
+
+.storage-copies {
+    font-size: var(--fs-meta);
+    color: var(--text-2);
+    text-align: right;
+}
+
+.storage-problem {
+    text-align: right;
+    overflow-wrap: anywhere;
 }
 
 .saved {
