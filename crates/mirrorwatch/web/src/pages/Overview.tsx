@@ -24,8 +24,9 @@ import type { Disk, ItemSummary, Overview as OverviewData } from "../api/types";
 import { IconBranch, IconPlay } from "../components/icons";
 import { ReasonText, stateSentence } from "../components/StateReason";
 import { ItemStatus, KindIcon } from "../components/status";
+import { type Read, retryOf } from "../lib/data";
 import { refKind, refName } from "../lib/format";
-import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
+import { overview, runPassNow, usePassRequested } from "../lib/overview";
 import { navigate, withQuery } from "../lib/router";
 import { failureRun, itemBytes, itemHref, itemStatus } from "../lib/status";
 import { fullDate } from "../lib/times";
@@ -48,33 +49,27 @@ function needsAttention(item: ItemSummary, filter: StatusFilter) {
 }
 
 export function OverviewPage() {
-    const overview = useOverview();
-    const data = overview.data;
+    const read = overview.use();
+    const { data, error } = read;
     const [filter, setFilter] = useState<StatusFilter | null>(null);
     return (
         <Page
             title="Overview"
             documentTitle="mirrorwatch"
-            updatedAt={overview.updatedAt}
-            refreshError={overview.error}
-            refreshing={overview.loading}
-            onRefresh={refreshOverview}
-            headline={
-                data ? (
-                    <Situation data={data} running={overview.passRequested} error={overview.error} filter={filter} onFilter={setFilter} />
-                ) : (
-                    <LoadingHeadline error={overview.error} />
-                )
-            }
+            updatedAt={read.updatedAt}
+            refreshError={error}
+            refreshing={read.loading}
+            onRefresh={read.reload}
+            headline={data ? <Situation data={data} read={read} filter={filter} onFilter={setFilter} /> : <LoadingHeadline read={read} />}
         >
-            {data || !overview.error ? <Items items={data?.items ?? null} filter={filter} onClearFilter={() => setFilter(null)} /> : null}
+            {data || !error ? <Items items={data?.items ?? null} filter={filter} onClearFilter={() => setFilter(null)} /> : null}
         </Page>
     );
 }
 
 /** As tall as the headline that takes its place, so nothing under it moves. */
-function LoadingHeadline({ error }: { error: string | null }) {
-    if (error) return <Headline state="loading" title="" error={error} onRetry={() => void refreshOverview()} />;
+function LoadingHeadline({ read }: { read: Read<OverviewData> }) {
+    if (read.error) return <Headline state="loading" title="" error={read.error} onRetry={retryOf(read)} />;
     return (
         <Headline state="loading" title="Loading the overview" action={<RunButton running={false} disabled />}>
             <div className="disk-meter">
@@ -102,20 +97,22 @@ function situation(data: OverviewData, diskLow: boolean, filter: StatusFilter | 
     });
     if (diskLow) parts.push({ id: "disk", text: "disk low", state: "problem" });
     if (parts.length > 0) return { state: parts.some(({ state }) => state === "problem") ? "problem" : "warning", title: parts };
-    const unchecked = watched.filter((item) => item.availability === "unknown").length;
     if (watched.length === 0) return { state: "idle", title: "Nothing watched" };
-    if (unchecked > 0) return { state: "idle", title: `${watched.length - unchecked} up · ${unchecked} not checked yet` };
-    return { state: "good", title: `All ${watched.length} up` };
+    const unchecked = watched.filter((item) => item.availability === "unknown").length;
+    const up = watched.filter((item) => item.availability === "available").length;
+    const others = watched.length - unchecked - up;
+    if (up === watched.length) return { state: "good", title: `All ${up} up` };
+    return { state: "idle", title: [`${up} up`, unchecked > 0 ? `${unchecked} not checked yet` : "", others > 0 ? `${others} in another state` : ""].filter(Boolean).join(" · ") };
 }
 
-function Situation({ data, running, error, filter, onFilter }: { data: OverviewData; running: boolean; error: string | null; filter: StatusFilter | null; onFilter: (filter: StatusFilter | null) => void }) {
+function Situation({ data, read, filter, onFilter }: { data: OverviewData; read: Read<OverviewData>; filter: StatusFilter | null; onFilter: (filter: StatusFilter | null) => void }) {
     const { disk, last_pass: pass } = data;
-    const passRunning = running || (pass !== null && pass.finished_at === null);
+    const passRunning = usePassRequested() || (pass !== null && pass.finished_at === null);
     return (
         <Headline
             {...situation(data, disk.free_bytes < disk.min_free_gb * GB, filter, onFilter)}
-            error={error}
-            onRetry={() => void refreshOverview()}
+            error={read.error}
+            onRetry={retryOf(read)}
             detail={
                 <MetaRow>
                     <span>{formatCount(data.items.filter((item) => item.watched).length, "item")}</span>
@@ -148,6 +145,8 @@ function DiskMeter({ disk }: { disk: Disk }) {
     const total = Math.max(disk.total_bytes, 1);
     const used = disk.total_bytes - disk.free_bytes;
     const alertAt = disk.min_free_gb * GB;
+    // By the same comparisons as the headline's "disk low", which leave out the limit itself.
+    const tone = disk.free_bytes < alertAt ? "danger" : disk.free_bytes < alertAt * 2 ? "warning" : undefined;
     return (
         <div className="disk-meter">
             <Meter
@@ -155,7 +154,7 @@ function DiskMeter({ disk }: { disk: Disk }) {
                 value={used}
                 max={total}
                 valueText={`${formatPercent(used / total, { digits: 0 })} used, ${formatBytes(disk.free_bytes)} free of ${formatBytes(disk.total_bytes)}`}
-                thresholds={{ warning: total - alertAt * 2, danger: total - alertAt }}
+                tone={tone}
                 marker={{ value: Math.max(0, total - alertAt), label: `Alert below ${disk.min_free_gb} GB free` }}
             />
         </div>
@@ -172,22 +171,21 @@ const COLUMNS: TableColumn<ItemSummary>[] = [
         width: "2.7fr",
         cell: (item) => (
             <>
-                <KindIcon kind={item.kind} size={14} /> {item.name}
+                <KindIcon kind={item.kind} size={14} /> <span title={item.name}>{item.name}</span>
             </>
         ),
         card: { line: 1 },
     },
     { id: "status", header: "Status", width: "104px", cell: (item) => <ItemStatus item={item} />, card: { line: 1, side: "end" } },
-    { id: "reason", header: "Reason", width: "2.5fr", priority: 2, cell: reasonOf, card: { line: 3, side: "full" } },
-    { id: "rewritten", header: "Rewritten", width: "1.9fr", priority: 2, cell: (item) => <RewriteBadge item={item} />, card: { line: 4, side: "full" } },
-    { id: "note", header: "Note", kind: "muted", width: "1.3fr", priority: 4, cell: (item) => item.note, card: { line: 2, side: "full" } },
-    { id: "copy", header: "Last copy", kind: "muted", width: "84px", priority: 3, cell: (item) => <RelativeTime at={item.last_success_at} titlePrefix="Last copied" />, card: { line: 5, label: true } },
+    { id: "reason", header: "Reason", width: "2.5fr", cell: reasonOf, card: { line: 3, side: "full" } },
+    { id: "rewritten", header: "Rewritten", width: "2.1fr", wrap: true, cell: (item) => <RewriteBadge item={item} />, card: { line: 4, side: "full" } },
+    { id: "note", header: "Note", kind: "muted", width: "1.3fr", cell: (item) => item.note, card: { line: 2, side: "full" } },
+    { id: "copy", header: "Last copy", kind: "muted", width: "84px", cell: (item) => <RelativeTime at={item.last_success_at} titlePrefix="Last copied" />, card: { line: 5, label: true } },
     {
         id: "size",
         header: "Size",
         kind: "number",
         width: "72px",
-        priority: 3,
         cell: (item) => (itemBytes(item) > 0 ? <span title={`git ${formatBytes(item.git_bytes)} · files ${formatBytes(item.stored_bytes)}`}>{formatBytes(itemBytes(item))}</span> : null),
         card: { line: 5, side: "end" },
     },
@@ -243,23 +241,26 @@ function Items({ items, filter, onClearFilter }: { items: ItemSummary[] | null; 
             <FilterBar
                 label="Filter items"
                 search={
-                    <SearchField
-                        label="Filter items"
-                        placeholder="Filter"
-                        shortcut="/"
-                        value={search}
-                        onChange={setSearch}
-                        onEnter={() => {
-                            if (needle && sorted[0]) navigate(itemHref(sorted[0].kind, sorted[0].name));
-                        }}
-                        onKeyDown={(event) => {
-                            // One Escape clears the filter and leaves it, so the page's own keys work again.
-                            if (event.key !== "Escape") return;
-                            event.preventDefault();
-                            setSearch("");
-                            event.currentTarget.blur();
-                        }}
-                    />
+                    <div className="tip" title="Filter items; Enter opens the first match">
+                        <SearchField
+                            label="Filter items"
+                            placeholder="Filter"
+                            shortcut="/"
+                            value={search}
+                            onChange={setSearch}
+                            onEnter={() => {
+                                const top = watched[0] ?? unwatched[0];
+                                if (needle && top) navigate(itemHref(top.kind, top.name));
+                            }}
+                            onKeyDown={(event) => {
+                                // One Escape clears the filter and leaves it, so the page's own keys work again.
+                                if (event.key !== "Escape") return;
+                                event.preventDefault();
+                                setSearch("");
+                                event.currentTarget.blur();
+                            }}
+                        />
+                    </div>
                 }
                 result={filter ? `Showing ${FILTERS[filter].label} only` : undefined}
                 active={filter ? 1 : 0}
@@ -271,7 +272,7 @@ function Items({ items, filter, onClearFilter }: { items: ItemSummary[] | null; 
                     columns={COLUMNS}
                     rowKey={rowKey}
                     rowState={rowState}
-                    cardsBelow={720}
+                    cardsBelow={960}
                     loading={items === null}
                     loadingRows={7}
                     filtered={filter !== null || needle !== ""}

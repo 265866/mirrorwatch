@@ -1,8 +1,11 @@
-import { AppShell, ConfirmHost, IconBell, IconButton, IconKeyboard, IconLayout, IconList, IconSettings, type NavItem, RouteFocus, type Shortcut, ShortcutSheet, ToastHost, useShortcuts } from "pergola";
+import { AppShell, ConfirmHost, IconBell, IconButton, IconKeyboard, IconLayout, IconList, IconSettings, type NavItem, RouteFocus, type Shortcut, ShortcutSheet, ToastHost, useShortcuts, useUnsavedGuard } from "pergola";
 import { useState, type ReactNode } from "react";
-import { unseenCount, useAlerts } from "../lib/alertsStore";
-import { useOverview } from "../lib/overviewStore";
+import { unseenCount, useAlerts } from "../lib/alerts";
+import { useUnsavedNumbers } from "../lib/numbers";
+import { overview } from "../lib/overview";
 import { navigate, useLocation } from "../lib/router";
+import { useIsSavingStorage } from "../lib/storage";
+import { useUnsavedWatches } from "../lib/watches";
 import { IconMark } from "./icons";
 
 /** The links that `j` and `k` step through: a row's own link in a table or a list, and the app's rows. */
@@ -46,8 +49,11 @@ const SHEET = [
 export function Shell({ children }: { children: ReactNode }) {
     const { pathname } = useLocation();
     const alerts = useAlerts();
-    const version = useOverview().data?.version;
+    const version = overview.use().data?.version;
     const [sheet, setSheet] = useState(false);
+    // Drafts and running saves outlast a change of page, but not the tab.
+    const isUnsaved = [useUnsavedWatches(), useUnsavedNumbers(), useIsSavingStorage()].some(Boolean);
+    useUnsavedGuard(isUnsaved, { when: "close" });
     useShortcuts([{ keys: "?", label: "Show these shortcuts", run: () => setSheet(true) }, ...SHORTCUTS]);
     // One count in the navigation: new alerts. The Overview's headline already says what needs attention.
     const unseen = pathname === "/alerts" ? 0 : unseenCount(alerts.data, alerts.seen);

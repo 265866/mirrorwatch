@@ -2,11 +2,11 @@ import "./dom";
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { alert, OVERVIEW } from "./fixtures";
 
-const alert = (id: number) => ({ id, item_key: null, created_at: "2026-12-01T00:00:00Z", message: "Notice", delivered_at: null, card: null });
 const answers: Record<string, unknown> = {
     "/api/alerts": { alerts: [alert(3), alert(2), alert(1)], seen_through: 1 },
-    "/api/overview": { version: "1.2.3", items: [] },
+    "/api/overview": { ...OVERVIEW, items: [] },
 };
 const realFetch = globalThis.fetch;
 beforeAll(() => {

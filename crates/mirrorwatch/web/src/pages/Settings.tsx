@@ -1,9 +1,11 @@
-import { Badge, formatBytes, formatNumber, MetaRow, NumberField, Page, RelativeTime, SaveBar, Section, SegmentedControl, SettingRow, Skeleton, TextField, ThemeSwitch, toast, useUnsavedGuard } from "pergola";
-import { useRef, useState, type FormEvent } from "react";
-import { api } from "../api/client";
-import type { Settings, Storage, StorageMode, StorageSettings, Watchlist } from "../api/types";
-import { refreshOverview } from "../lib/overviewStore";
-import { retryOf, useApi } from "../lib/useApi";
+import { Badge, formatBytes, formatNumber, MetaRow, NumberField, Page, RelativeTime, SaveBar, Section, SegmentedControl, SettingRow, Skeleton, TextField, ThemeSwitch, useUnsavedGuard } from "pergola";
+import type { FormEvent } from "react";
+import type { Settings, Storage, StorageMode } from "../api/types";
+import { retryOf } from "../lib/data";
+import { NO_DRAFT, saveNumber, typeNumber, useNumbers } from "../lib/numbers";
+import { useOnLeave } from "../lib/session";
+import { discardStorage, editStorage, readWhole, saveStorage, storage as storageResource, useStorageDraft } from "../lib/storage";
+import { useWatchlist } from "../lib/watches";
 
 interface Field {
     key: keyof Settings;
@@ -22,22 +24,12 @@ const FIELDS: Field[] = [
     { key: "parallel_checks", label: "Check at once", help: "How many items a pass checks at the same time. More finishes a pass sooner and uses more network and disk.", min: 1, max: 16, unit: "items" },
 ];
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export function SettingsPage() {
-    const read = useApi<Watchlist>(api.watchlist);
+    const read = useWatchlist();
     return (
         <Page title="Settings" updatedAt={read.updatedAt} refreshError={read.error} refreshing={read.loading} onRefresh={read.reload}>
             <Section title="Checks" loading={read.loading} skeleton={<RowsSkeleton rows={FIELDS.length} />} error={read.error} onRetry={retryOf(read)}>
-                {read.data ? (
-                    <ServiceSettings
-                        settings={read.data.settings}
-                        onSaved={() => {
-                            read.reload();
-                            void refreshOverview();
-                        }}
-                    />
-                ) : null}
+                {read.data ? <ServiceSettings settings={read.data.settings} /> : null}
             </Section>
             <StorageSection />
             {/* A wide screen has the theme button in the sidebar. A phone has no sidebar. */}
@@ -61,66 +53,30 @@ function RowsSkeleton({ rows }: { rows: number }) {
     ));
 }
 
-/** Each number saves on its own when it is left or on Enter, and says "Saved" beside its name. */
-function ServiceSettings({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
-    // What the service has once every save so far is done. Each save sends all five numbers, so two
-    // in a row must not undo each other.
-    const latest = useRef(settings);
-    const queue = useRef(Promise.resolve());
-    const pending = useRef(0);
-    if (pending.current === 0) latest.current = settings;
-    const save = (change: Partial<Settings>) => {
-        pending.current += 1;
-        const saved = queue.current.then(async () => {
-            const next = { ...latest.current, ...change };
-            await api.saveSettings(next);
-            latest.current = next;
-        });
-        queue.current = saved
-            .catch(() => undefined)
-            .then(() => {
-                pending.current -= 1;
-            });
-        return saved.then(onSaved);
-    };
-    return FIELDS.map((field) => <NumberSetting key={field.key} field={field} saved={String(settings[field.key])} save={(value) => save({ [field.key]: value })} />);
-}
-
-function NumberSetting({ field, saved, save }: { field: Field; saved: string; save: (value: number) => Promise<void> }) {
-    // Null while the field shows what is saved, so a reload changes it only when nobody is editing it.
-    const [typed, setTyped] = useState<string | null>(null);
-    const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
-    const [error, setError] = useState<string | null>(null);
-    const commit = async (value: number) => {
-        setState("saving");
-        setError(null);
-        try {
-            await save(value);
-            setState("saved");
-        } catch (caught) {
-            setState("idle");
-            setError(errorText(caught));
-        }
-    };
-    if (typed === saved) setTyped(null);
-    return (
-        <SettingRow label={field.label} description={field.help} state={state} error={error}>
-            <NumberField
-                value={typed ?? saved}
-                savedValue={saved}
-                onValueChange={(text) => {
-                    setTyped(text);
-                    setState((now) => (now === "saved" ? "idle" : now));
-                    setError(null);
-                }}
-                onCommit={(value) => void commit(value)}
-                min={field.min}
-                max={field.max}
-                integer
-                unit={field.unit}
-            />
-        </SettingRow>
-    );
+/**
+ * Each number saves on its own when it is left or on Enter, and says "Saved" beside its name. What was
+ * typed, and why a save failed, are still there after a visit to another page.
+ */
+function ServiceSettings({ settings }: { settings: Settings }) {
+    const drafts = useNumbers();
+    return FIELDS.map(({ key, label, help, min, max, unit }) => {
+        const { text, sent, saved, error } = drafts[key] ?? NO_DRAFT;
+        const known = String(sent?.value ?? settings[key]);
+        return (
+            <SettingRow key={key} label={label} description={help} state={sent ? "saving" : saved ? "saved" : "idle"} error={error}>
+                <NumberField
+                    value={text ?? known}
+                    savedValue={known}
+                    onValueChange={(typed) => typeNumber(key, typed)}
+                    onCommit={(value) => saveNumber(key, label, value)}
+                    min={min}
+                    max={max}
+                    integer
+                    unit={unit}
+                />
+            </SettingRow>
+        );
+    });
 }
 
 const MODES: { value: StorageMode; label: string; help: string }[] = [
@@ -138,35 +94,15 @@ const TEXT_FIELDS: { key: "endpoint" | "bucket" | "region" | "prefix"; label: st
 
 /** Release and model files can live on the data disk, in an S3-compatible bucket, or both. Git mirrors stay on the disk. */
 function StorageSection() {
-    const read = useApi<Storage>(api.storage, 15_000);
+    const read = storageResource.use();
     return (
         <>
             <Section title="Storage" loading={read.loading} skeleton={<RowsSkeleton rows={3} />} error={read.error} onRetry={retryOf(read)}>
-                {read.data ? <StorageForm storage={read.data} onSaved={read.reload} /> : null}
+                {read.data ? <StorageForm storage={read.data} /> : null}
             </Section>
             {read.data ? <StorageStatus storage={read.data} /> : null}
         </>
     );
-}
-
-interface Draft {
-    mode: StorageMode;
-    endpoint: string;
-    bucket: string;
-    region: string;
-    prefix: string;
-    upload_mbps: string;
-}
-
-function toDraft(settings: StorageSettings): Draft {
-    return {
-        mode: settings.mode,
-        endpoint: settings.endpoint ?? "",
-        bucket: settings.bucket ?? "",
-        region: settings.region ?? "",
-        prefix: settings.prefix,
-        upload_mbps: String(settings.upload_mbps),
-    };
 }
 
 /** What saving will do, or what stands in its way before a bucket can be used. */
@@ -178,57 +114,33 @@ function storageHint(storage: Storage) {
     return "Saving tests the bucket with a small encrypted file first.";
 }
 
+const MOST_MBPS = 100_000;
+
 /** Saves all storage settings at once, after the service tests the bucket with a small encrypted object. */
-function StorageForm({ storage, onSaved }: { storage: Storage; onSaved: () => void }) {
-    const original = toDraft(storage.settings);
-    const [edits, setEdits] = useState<Partial<Draft>>({});
-    const [saving, setSaving] = useState(false);
-    const [failed, setFailed] = useState<string | null>(null);
-    // The draft that was saved last, until the service's own copy of it has been read.
-    const [saved, setSaved] = useState<Draft | null>(null);
-    const [read, setRead] = useState(storage);
-    if (read !== storage) {
-        setRead(storage);
-        // The service may have tidied a value, so what was saved gives way to what it answers.
-        if (saved) setEdits(Object.fromEntries(Object.entries(edits).filter(([key, value]) => saved[key as keyof Draft] !== value)));
-        setSaved(null);
-    }
-    const draft = { ...original, ...edits };
-    const changed = (Object.keys(draft) as (keyof Draft)[]).some((key) => draft[key] !== original[key]);
+function StorageForm({ storage }: { storage: Storage }) {
+    const { draft, changed, saving, error } = useStorageDraft(storage.settings);
     useUnsavedGuard(changed, { what: "the new storage settings" });
-    const limit = Number(draft.upload_mbps.trim());
-    const limitOk = draft.upload_mbps.trim() !== "" && Number.isInteger(limit) && limit >= 0 && limit <= 100_000;
+    // Leaving asks first, so what is left behind was given up. A save goes on, and says how it ended.
+    useOnLeave("/settings", discardStorage);
+    const limit = readWhole(draft.upload_mbps, MOST_MBPS);
     const noBucket = draft.endpoint.trim() === "" && draft.bucket.trim() === "" && draft.region.trim() === "";
     const modeError = draft.mode !== "local" && noBucket ? "Set up a bucket first" : undefined;
     // Uploaded files pin the endpoint, bucket and prefix. The bucket can still be cleared once
     // the data disk holds every file again, which the service checks too.
     const pinned = storage.locked && storage.copies.cloud_only > 0;
-    const edit = (change: Partial<Draft>) => {
-        setFailed(null);
-        setEdits({ ...edits, ...change });
+    // "1e2" becomes "100" once it is left, since the field itself reads digits only.
+    const tidyLimit = () => {
+        if (limit !== null && String(limit) !== draft.upload_mbps) editStorage({ upload_mbps: String(limit) });
     };
-    const save = async (event: FormEvent) => {
+    const save = (event: FormEvent) => {
         event.preventDefault();
-        if (!changed || saving || !limitOk || modeError) return;
-        setSaving(true);
-        setFailed(null);
-        try {
-            await api.saveStorage({ ...draft, upload_mbps: limit });
-            setSaved(draft);
-            toast({ tone: "ok", title: "Storage settings saved" });
-            onSaved();
-            void refreshOverview();
-        } catch (error) {
-            setFailed(errorText(error));
-        } finally {
-            setSaving(false);
-        }
+        if (changed && limit !== null && !modeError) saveStorage(draft, limit);
     };
     return (
-        <form id="storage-form" onSubmit={(event) => void save(event)} noValidate>
+        <form id="storage-form" onSubmit={save} onBlur={tidyLimit} noValidate>
             <p className="section-note">Where kept release and model files live. Files go to the bucket encrypted with your archive key. Git mirrors always stay on the data disk.</p>
             <SettingRow label="Keep files" description={MODES.find(({ value }) => value === draft.mode)?.help} error={modeError}>
-                <SegmentedControl label="Keep files" value={draft.mode} options={MODES} onChange={(mode) => edit({ mode })} />
+                <SegmentedControl label="Keep files" value={draft.mode} options={MODES} onChange={(mode) => editStorage({ mode })} />
             </SettingRow>
             {TEXT_FIELDS.map(({ key, label, help, placeholder }) => (
                 <SettingRow key={key} label={label} description={help}>
@@ -239,27 +151,24 @@ function StorageForm({ storage, onSaved }: { storage: Storage; onSaved: () => vo
                             placeholder={placeholder}
                             value={draft[key]}
                             lockedReason={pinned && key !== "region" ? "Some files are only in the bucket, so this can't change." : undefined}
-                            onValueChange={(value) => edit({ [key]: value })}
+                            onValueChange={(value) => editStorage({ [key]: value })}
                         />
                     </div>
                 </SettingRow>
             ))}
             <SettingRow label="Upload limit" description="The most an upload sends at once. 0 for no limit.">
-                <NumberField value={draft.upload_mbps} onValueChange={(value) => edit({ upload_mbps: value })} min={0} max={100_000} integer unit="Mbit/s" />
+                <NumberField value={draft.upload_mbps} onValueChange={(value) => editStorage({ upload_mbps: value })} min={0} max={MOST_MBPS} integer unit="Mbit/s" />
             </SettingRow>
             <p className="section-note">{storageHint(storage)}</p>
             <SaveBar
-                open={changed}
+                open={changed || saving}
                 placement="inline"
                 form="storage-form"
-                status="Not saved yet"
+                status={changed ? "Not saved yet" : "Saving"}
                 busy={saving}
-                error={failed}
-                disabledReason={modeError ?? (limitOk ? undefined : "The upload limit isn't a whole number from 0 to 100000")}
-                onDiscard={() => {
-                    setFailed(null);
-                    setEdits({});
-                }}
+                error={error}
+                disabledReason={modeError ?? (limit !== null ? undefined : "The upload limit isn't a whole number from 0 to 100000")}
+                onDiscard={discardStorage}
             />
         </form>
     );

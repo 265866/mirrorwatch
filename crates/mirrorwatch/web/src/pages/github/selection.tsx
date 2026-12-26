@@ -3,10 +3,10 @@ import { useRef } from "react";
 import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
 import { IconBranch } from "../../components/icons";
+import { retryOf, useRead } from "../../lib/data";
 import { compareRefs, refKind, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../../lib/router";
 import { useTimeLabels } from "../../lib/times";
-import { retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
 /** A picker gets a field to filter it once it has more options than this. */
@@ -39,7 +39,7 @@ export function useSelection(item: GithubDetail): Selection {
     const snapshot = params.get("snapshot") ?? item.snapshots[0]?.name ?? "";
     const oidParam = params.get("oid");
     // Without a snapshot in the URL this reads the newest, the same path the item page prefetched.
-    const refs = useApi<RefState[]>(item.snapshots.length > 0 ? repoApi(item.name).refs(params.get("snapshot") ?? undefined) : null);
+    const refs = useRead(item.snapshots.length > 0 ? repoApi(item.name).refs(params.get("snapshot") ?? undefined) : null);
     const refParam = params.get("ref");
     const ref = refs.data ? (refs.data.find((entry) => entry.ref === refParam) ?? (refParam ? null : defaultRef(refs.data, item.default_branch))) : null;
     const missingRef = refs.data && refParam && !ref && !oidParam ? `${refName(refParam)} isn't in this snapshot` : null;

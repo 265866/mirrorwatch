@@ -1,15 +1,15 @@
 import { Breadcrumbs, CopyButton, EmptyState, ErrorState, formatBytes, formatCount, IconDownload, IconExternalLink, LinkButton, List, ListRow, Menu, RelativeTime, Skeleton, useShortcuts } from "pergola";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { repoApi } from "../../api/client";
-import type { BlobView, Log, TreeEntry } from "../../api/types";
+import type { BlobView, TreeEntry } from "../../api/types";
 import { CodeSkeleton } from "../../components/CodeSkeleton";
 import { IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
 import { FileView, type LineRange } from "../../components/LazyDiff";
+import { prefetch, type Read, retryOf, useRead } from "../../lib/data";
 import { baseName, refName, shortOid } from "../../lib/format";
-import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
+import { hrefWithParams, Link, navigate, replaceHash, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
 import { scrollUnderSticky, stickyHeight } from "../../lib/sticky";
-import { prefetch, type Read, retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { Pickers, useSelection } from "./selection";
 
@@ -41,8 +41,7 @@ function useLineHash(): [LineRange | null, (range: LineRange | null) => void] {
     }, []);
     const update = useCallback((next: LineRange | null) => {
         setRange(next);
-        const url = window.location.pathname + window.location.search + hashFor(next);
-        window.history.replaceState(window.history.state, "", url);
+        replaceHash(hashFor(next));
     }, []);
     return [range, update];
 }
@@ -61,8 +60,8 @@ type Shown = { kind: "tree"; oid: string; path: string; data: TreeEntry[] } | { 
  */
 function useCodeView(name: string, oid: string | null, path: string, file: string | null) {
     const repo = repoApi(name);
-    const tree = useApi<TreeEntry[]>(oid && !file ? repo.tree(oid, path) : null);
-    const blob = useApi<BlobView>(oid && file ? repo.blob(oid, file) : null);
+    const tree = useRead(oid && !file ? repo.tree(oid, path) : null);
+    const blob = useRead(oid && file ? repo.blob(oid, file) : null);
     const read: Read<TreeEntry[]> | Read<BlobView> = file ? blob : tree;
     const current: Shown | null = !oid ? null : file ? (blob.data ? { kind: "blob", oid, path: file, data: blob.data } : null) : tree.data ? { kind: "tree", oid, path, data: tree.data } : null;
     const [kept, setKept] = useState<Shown | null>(null);
@@ -234,7 +233,7 @@ function useLastValue<T>(value: T | null | undefined): T | null {
 }
 
 function LastCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
-    const log = useApi<Log>(repoApi(name).log(oid, 0, path || null));
+    const log = useRead(repoApi(name).log(oid, 0, path || null));
     const latest = log.data?.commits[0];
     const commit = useLastValue(latest);
     if (log.error) return null;

@@ -4,8 +4,9 @@ import type { Alert, AlertCard, AlertField, AlertPart, ItemSummary } from "../ap
 import { Markdown } from "../components/Markdown";
 import { cleanError, ReasonText } from "../components/StateReason";
 import { ToneLabel } from "../components/status";
-import { alertsSeenThrough, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
-import { useOverview } from "../lib/overviewStore";
+import { markAlertsSeen, useAlerts } from "../lib/alerts";
+import { retryOf } from "../lib/data";
+import { overview } from "../lib/overview";
 import { Link } from "../lib/router";
 import { failureRun, itemHref, parseItemKey, type Tone } from "../lib/status";
 import { fullDate, useTimeLabels } from "../lib/times";
@@ -62,13 +63,16 @@ function parseAlert(alert: Alert): Parsed {
 export function AlertsPage() {
     const alerts = useAlerts();
     const list = alerts.data;
-    const items = useOverview().data?.items ?? [];
-    // What was read before this visit. Newer alerts stay marked until the next visit or Mark all read;
-    // the sidebar badge clears as soon as the page shows them.
-    const [readUntil, setReadUntil] = useState(alertsSeenThrough);
+    const items = overview.use().data?.items ?? [];
+    // What was read before this visit, known once the first list is here. Newer alerts stay marked until
+    // the next visit or Mark all read; the sidebar badge clears as soon as the page shows them.
+    const [readBefore, setReadUntil] = useState<number | null>(null);
+    if (list && readBefore === null) setReadUntil(alerts.seen);
+    const readUntil = readBefore ?? alerts.seen;
+    // After each read, so a marker the service didn't take is sent again.
     useEffect(() => {
-        if (list) markAlertsSeen();
-    }, [list]);
+        if (list) markAlertsSeen(list, alerts.seen);
+    }, [list, alerts.readAt]);
     const unread = list?.filter((alert) => alert.id > readUntil).length ?? 0;
     const times = useTimeLabels((list ?? []).map((alert) => alert.created_at));
     return (
@@ -78,10 +82,10 @@ export function AlertsPage() {
             updatedAt={alerts.updatedAt}
             refreshError={alerts.error}
             refreshing={alerts.loading}
-            onRefresh={refreshAlerts}
+            onRefresh={alerts.reload}
             actions={unread > 0 ? [{ id: "read", label: "Mark all read", onSelect: () => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => alert.id))) }] : []}
         >
-            <Section aria-label="Alerts" loading={alerts.loading} skeleton={<Skeleton lines={8} />} error={alerts.error} onRetry={() => void refreshAlerts()}>
+            <Section aria-label="Alerts" loading={alerts.loading} skeleton={<Skeleton lines={8} />} error={alerts.error} onRetry={retryOf(alerts)}>
                 {!list ? null : list.length === 0 ? (
                     <EmptyState look="line" title="No alerts yet" />
                 ) : (

@@ -1,10 +1,10 @@
 import { Badge, DataTable, EmptyState, ErrorState, IconButton, IconX, Pagination, RelativeTime, Section, type TableColumn } from "pergola";
 import { repoApi } from "../../api/client";
-import type { Commit, Log } from "../../api/types";
+import type { Commit } from "../../api/types";
+import { retryOf, useRead } from "../../lib/data";
 import { shortOid } from "../../lib/format";
 import { hrefWithParams, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { Pickers, useSelection } from "./selection";
 
@@ -15,7 +15,7 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
     const { params } = useLocation();
     const path = params.get("path");
     const skip = Math.max(0, Number(params.get("skip") ?? 0) || 0);
-    const log = useApi<Log>(selection.oid ? repoApi(item.name).log(selection.oid, skip, path) : null);
+    const log = useRead(selection.oid ? repoApi(item.name).log(selection.oid, skip, path) : null);
     const page = log.data;
     return (
         <>

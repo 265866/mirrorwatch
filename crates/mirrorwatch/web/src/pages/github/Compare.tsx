@@ -1,13 +1,13 @@
 import { Badge, Button, Callout, Combobox, type ComboboxOption, CopyButton, ErrorState, FieldGroup, formatCount, formatNumber, FormField, IconArrowLeft, IconArrowRight, IconDownload, LinkButton, Menu, MetaRow, RelativeTime, Section, SegmentedControl, Skeleton, TextField, useShortcuts } from "pergola";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ApiError, get, repoApi } from "../../api/client";
-import type { BlobView, CompareView, Patch, RefState, Resolved } from "../../api/types";
+import { ApiError, errorText, get, repoApi } from "../../api/client";
+import type { CompareView, RefState } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
 import { IconBranch, IconFolder, IconHistory } from "../../components/icons";
+import { retryOf, useRead } from "../../lib/data";
 import { compareRefs, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { CommitTable } from "./Commits";
 import { ChangeBadge, RefPicker, useSnapshotTimes } from "./selection";
@@ -30,7 +30,7 @@ function patchTotals(patch: string) {
  * Opened from a compare's "Only before" list, it says the force-push dropped it and where it was kept.
  */
 export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
-    const read = useApi<Patch>(oid ? repoApi(item.name).commit(oid) : null);
+    const read = useRead(oid ? repoApi(item.name).commit(oid) : null);
     const base = itemHref("github", item.name);
     const commit = read.data?.commit;
     const { params } = useLocation();
@@ -107,7 +107,7 @@ function diffLinks(item: GithubDetail, before: string | null, after: string): Di
         raw: (path, deleted) => repoApi(item.name).raw(at(deleted), path),
         load: async (file) => {
             const text = async (oid: string, path: string) => {
-                const blob = await get<BlobView>(repoApi(item.name).blob(oid, path));
+                const blob = await get(repoApi(item.name).blob(oid, path));
                 if (blob.text === null || blob.truncated) throw new Error(`${path} can't be shown as text`);
                 return { name: path, contents: blob.text };
             };
@@ -156,7 +156,7 @@ export function CompareTab({ item }: { item: GithubDetail }) {
         if (wasEditing.current && !editing) changeButton.current?.focus();
         wasEditing.current = editing;
     }, [editing]);
-    const read = useApi<CompareView>(from && to ? repoApi(item.name).compare(from, to) : null);
+    const read = useRead(from && to ? repoApi(item.name).compare(from, to) : null);
     const fallback = useMemo(() => defaultComparison(item, ref), [item, ref]);
     // With nothing chosen, the tab opens on its best guess, such as the last force-push, at once.
     useEffect(() => {
@@ -381,33 +381,43 @@ function RefForm({
 const HEX = /^[0-9a-f]{4,40}$/i;
 
 /** A commit id prefix through `/resolve`, or a branch or tag name from the newest snapshot. */
-async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | null): Promise<{ oid: string } | { error: string }> {
+async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | null, signal: AbortSignal): Promise<{ oid: string } | { error: string }> {
     const text = input.trim();
     if (!text) return { error: "Enter a commit, branch or tag" };
     const byName = refs?.find((ref) => ref.ref === text || refName(ref.ref) === text);
     if (byName) return { oid: byName.oid };
     if (!HEX.test(text)) return { error: `No branch or tag named ${text}` };
     try {
-        const resolved = await get<Resolved>(repoApi(item.name).resolve(text));
+        const resolved = await get(repoApi(item.name).resolve(text), signal);
         return { oid: resolved.oid };
     } catch (error) {
         if (error instanceof ApiError && error.status === 404) return { error: `No commit ${text} in this copy` };
         if (error instanceof ApiError && error.status === 400) return { error: `${text} matches several commits; add digits` };
-        return { error: error instanceof Error ? error.message : String(error) };
+        return { error: errorText(error) };
     }
 }
 
 function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: string; to: string; onDone: () => void }) {
-    const refs = useApi<RefState[]>(repoApi(item.name).refs());
+    const refs = useRead(repoApi(item.name).refs());
     const [fromText, setFromText] = useState(from);
     const [toText, setToText] = useState(to);
     const [errors, setErrors] = useState<{ from?: string; to?: string }>({});
     const [busy, setBusy] = useState(false);
+    // The question on its way. Its answer counts only for the text it was asked for, and while the form is open.
+    const asked = useRef<AbortController>(null);
+    const forget = () => {
+        asked.current?.abort();
+        asked.current = null;
+        setBusy(false);
+    };
+    useEffect(() => () => asked.current?.abort(), []);
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         if (busy) return;
+        const { signal } = (asked.current = new AbortController());
         setBusy(true);
-        const [a, b] = await Promise.all([resolveRev(item, fromText, refs.data), resolveRev(item, toText, refs.data)]);
+        const [a, b] = await Promise.all([resolveRev(item, fromText, refs.data, signal), resolveRev(item, toText, refs.data, signal)]);
+        if (signal.aborted) return;
         setBusy(false);
         const next = { from: "error" in a ? a.error : undefined, to: "error" in b ? b.error : undefined };
         if (!next.from && !next.to && "oid" in a && "oid" in b && a.oid === b.oid) next.to = "Both name the same commit";
@@ -424,6 +434,7 @@ function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: str
                 value={value}
                 onValueChange={(text) => {
                     set(text);
+                    forget();
                     if (errors[key]) setErrors({ ...errors, [key]: undefined });
                 }}
                 placeholder="commit id, branch or tag"

@@ -2,7 +2,8 @@
 // is the other side; change both together.
 
 export type Kind = "github" | "huggingface";
-export type Availability = "unknown" | "available" | "taken_down" | "gone";
+/** A newer service may send another word, which is shown as it is. */
+export type Availability = "unknown" | "available" | "taken_down" | "gone" | (string & {});
 
 /** One watched item, as the overview and the item page show it. */
 export interface ItemSummary {

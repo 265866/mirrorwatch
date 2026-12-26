@@ -28,6 +28,9 @@ export function itemStatus(item: ItemSummary): ItemStatus {
     return item.watched ? status : { ...status, attention: false };
 }
 
+/** `on_hold` as "On hold", for a state that only a newer service knows. */
+const wordOf = (state: string) => state.charAt(0).toUpperCase() + state.slice(1).replaceAll("_", " ");
+
 function baseStatus(item: ItemSummary): ItemStatus {
     if (item.availability === "taken_down") return { label: "Taken down", word: "Taken down", tone: "danger", rank: 0, attention: true };
     if (item.availability === "gone") return { label: "Gone", word: "Gone", tone: "gone", rank: 1, attention: true };
@@ -41,8 +44,9 @@ function baseStatus(item: ItemSummary): ItemStatus {
             attention,
         };
     }
-    if (item.availability === "unknown") return { label: "Not checked", word: "Not checked", tone: "neutral", rank: 4, attention: false };
-    return { label: "Up", word: "Up", tone: "ok", rank: 5, attention: false };
+    if (item.availability === "available") return { label: "Up", word: "Up", tone: "ok", rank: 5, attention: false };
+    const word = item.availability === "unknown" ? "Not checked" : wordOf(item.availability);
+    return { label: word, word, tone: "neutral", rank: 4, attention: false };
 }
 
 export function itemHref(kind: Kind, name: string) {

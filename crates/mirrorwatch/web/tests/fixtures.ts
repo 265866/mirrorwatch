@@ -44,3 +44,10 @@ export const STORAGE: Storage = {
     problem: null,
     checked_at: null,
 };
+
+export const DETAIL = { ...ITEM, releases_kept: true, default_branch: "refs/heads/main", snapshots: [], releases: [] };
+
+/** A second watched item, in what the service lists. */
+export const TWO: Watchlist = { ...WATCHLIST, entries: [...WATCHLIST.entries, { kind: "github", name: "owner/other", note: "Another", releases: true }] };
+
+export const alert = (id: number) => ({ id, item_key: null, created_at: "2026-12-01T00:00:00Z", message: `Notice ${id}`, delivered_at: null, card: null });

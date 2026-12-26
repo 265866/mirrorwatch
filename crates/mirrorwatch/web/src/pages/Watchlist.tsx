@@ -1,21 +1,19 @@
 import { Badge, Button, DataTable, EmptyState, IconButton, IconPencil, IconPlus, IconTrash, Page, Section, SegmentedControl, Spinner, Switch, type TableColumn, type TableRowState, TextField } from "pergola";
-import { useEffect, useRef, useState } from "react";
-import { api, get, lookupUrl } from "../api/client";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, get } from "../api/client";
 import type { ItemSummary, Kind, Lookup, Watchlist, WatchlistEntry } from "../api/types";
 import { ItemStatus, KindIcon, ToneLabel } from "../components/status";
-import { refreshOverview, useOverview } from "../lib/overviewStore";
-import { Link, navigate, useLocation } from "../lib/router";
+import { type Read, retryOf } from "../lib/data";
+import { overview } from "../lib/overview";
+import { historyKey, Link, navigate, useLocation } from "../lib/router";
+import { useOnLeave } from "../lib/session";
 import { itemHref, KIND_LABEL, parseItemKey } from "../lib/status";
 import { toastItem } from "../lib/toast";
-import { type Read, retryOf, useAction, useApi } from "../lib/useApi";
+import { dropNote, editNote, entryKey, forgetFailure, forgetRemoved, keepReleases, type NoteDraft, saveNote, stopWatching, typeNote, useWatchlist, useWork, watch, type Work } from "../lib/watches";
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/;
 const URL_PATTERN = /^(?:https?:\/\/)?(?:www\.)?(github\.com|huggingface\.co)\/([^/?#]*)\/?([^/?#]*)/i;
 const LOOKUP_DELAY_MS = 400;
-
-function entryKey(entry: { kind: Kind; name: string }) {
-    return `${entry.kind}:${entry.name.toLowerCase()}`;
-}
 
 /** `owner/name` and, for a pasted URL, the kind its site implies. */
 function parseInput(input: string): { name: string; kind: Kind | null } {
@@ -27,25 +25,16 @@ function parseInput(input: string): { name: string; kind: Kind | null } {
     return { name: `${url[2]}/${(url[3] ?? "").replace(/\.git$/i, "")}`, kind };
 }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export function WatchlistPage() {
-    const read = useApi<Watchlist>(api.watchlist);
-    // The row just added, or the one the typed name already has.
-    const [marked, setMarked] = useState<string | null>(null);
-    const changed = () => {
-        read.reload();
-        void refreshOverview();
-    };
-    const entries = read.data?.entries ?? [];
+    const read = useWatchlist();
+    // The row the typed name already has, or else the one just added.
+    const [matched, setMatched] = useState<string | null>(null);
+    const [added, setAdded] = useState<string | null>(null);
+    useOnLeave("/watchlist", forgetRemoved);
     return (
         <Page title="Watchlist" count={read.data?.entries.length} updatedAt={read.updatedAt} refreshError={read.error} refreshing={read.loading} onRefresh={read.reload}>
-            <AddRow
-                entries={entries}
-                onMatch={setMarked}
-                onAdded={changed}
-            />
-            <Entries read={read} marked={marked} onChanged={changed} />
+            <AddRow entries={read.data?.entries ?? []} onMatch={setMatched} onAdded={setAdded} />
+            <Entries read={read} marked={matched ?? added} />
         </Page>
     );
 }
@@ -63,7 +52,7 @@ function useLookup(name: string | null): LookupState | null {
         setState({ name, result: null, loading: true });
         const controller = new AbortController();
         const timer = window.setTimeout(() => {
-            get<Lookup>(lookupUrl(name), controller.signal).then(
+            get(api.lookup(name), controller.signal).then(
                 (result) => setState({ name, result, loading: false }),
                 () => {
                     if (!controller.signal.aborted) setState({ name, result: null, loading: false });
@@ -104,7 +93,7 @@ function lookupVerdict(result: Lookup | null, urlKind: Kind | null): Verdict | n
  * meanwhile adds once the lookup answers, with the kind it found. A name found nowhere takes a
  * second click; a name already watched collapses to one line that links to its item.
  */
-function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntry[]; onMatch: (key: string) => void; onAdded: () => void }) {
+function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntry[]; onMatch: (key: string | null) => void; onAdded: (key: string) => void }) {
     const { params } = useLocation();
     const preset = parseItemKey(params.get("add"));
     const [chosenKind, setChosenKind] = useState<Kind | null>(preset?.kind ?? null);
@@ -114,7 +103,6 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
     const [attempted, setAttempted] = useState(false);
     const [armed, setArmed] = useState(false);
     const [queued, setQueued] = useState(false);
-    const action = useAction();
     const field = useRef<HTMLInputElement>(null);
     const parsed = parseInput(input);
     const valid = NAME_PATTERN.test(parsed.name);
@@ -124,6 +112,8 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
     // A URL decides; then the user's own pick; then where the name was found; GitHub otherwise.
     const kind: Kind = parsed.kind ?? chosenKind ?? verdict?.kind ?? "github";
     const existing = valid ? entries.find((entry) => entryKey(entry) === entryKey({ kind, name: parsed.name })) : undefined;
+    const target = entryKey({ kind, name: parsed.name });
+    const { moving, failed } = useWork().get(target) ?? {};
     const problem = !input.trim() ? "Enter owner/name or a URL" : !valid ? "Use owner/name, or paste a GitHub or Hugging Face URL" : null;
     const open = input.trim() !== "";
     const missing = verdict?.missing === true;
@@ -131,19 +121,20 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
 
     const add = async () => {
         const entry: WatchlistEntry = { kind, name: parsed.name, note: note.trim() || null, releases: kind === "github" && releases };
-        if (await action.run(() => api.addEntry(entry))) {
-            setInput("");
-            setNote("");
-            setChosenKind(null);
-            setReleases(true);
-            setAttempted(false);
-            setArmed(false);
-            if (params.get("add")) navigate("/watchlist", { replace: true });
-            toastItem({ label: entry.name, href: itemHref(entry.kind, entry.name) }, "Added · first copy runs now", "ok");
-            onMatch(entryKey(entry));
-            onAdded();
-            field.current?.focus();
-        }
+        const from = historyKey();
+        if (!(await watch(entry, "/watchlist"))) return;
+        toastItem({ label: entry.name, href: itemHref(entry.kind, entry.name) }, "Added · first copy runs now", "ok");
+        // The person may have gone on to another page, or come back to this one.
+        if (historyKey() !== from) return;
+        if (params.get("add")) navigate("/watchlist", { replace: true });
+        setInput("");
+        setNote("");
+        setChosenKind(null);
+        setReleases(true);
+        setAttempted(false);
+        setArmed(false);
+        onAdded(entryKey(entry));
+        field.current?.focus();
     };
     // What one press of Enter or Add does, now that the lookup has answered.
     const settle = () => {
@@ -176,12 +167,10 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
         settle();
     }, [queued, looking]);
     const match = existing && entryKey(existing);
-    useEffect(() => {
-        if (match) onMatch(match);
-    }, [match, onMatch]);
+    useEffect(() => onMatch(match ?? null), [match, onMatch]);
 
     // One status line: an error, the lookup running, or what it found.
-    const error = (attempted ? problem : null) ?? action.error;
+    const error = (attempted ? problem : null) ?? (valid ? failed : null) ?? null;
     return (
         <form className="add-row" onSubmit={submit} noValidate>
             <div className="add-main">
@@ -199,7 +188,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                         setAttempted(false);
                         setArmed(false);
                         setQueued(false);
-                        action.clearError();
+                        forgetFailure(target);
                     }}
                     placeholder="owner/name or URL"
                     aria-label="Repository or model to add"
@@ -210,7 +199,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                     aria-describedby="add-lookup"
                 />
                 {open && !existing ? (
-                    <Button type="submit" variant={missing || looking || !valid ? "secondary" : "primary"} busy={action.busy} disabled={looking}>
+                    <Button type="submit" variant={missing || looking || !valid ? "secondary" : "primary"} busy={moving === "adding"} disabled={looking}>
                         {label}
                     </Button>
                 ) : null}
@@ -261,9 +250,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
 interface Row {
     entry: WatchlistEntry;
     summary: ItemSummary | null;
-    onEdit: () => void;
-    onRemove: () => void;
-    onChanged: () => void;
+    work: Work;
 }
 
 const rowKey = ({ entry }: Row) => entryKey(entry);
@@ -275,97 +262,67 @@ const COLUMNS: TableColumn<Row>[] = [
         width: "2fr",
         cell: ({ entry }) => (
             <>
-                <KindIcon kind={entry.kind} size={14} /> {entry.name}
+                <KindIcon kind={entry.kind} size={14} /> <span title={entry.name}>{entry.name}</span>
             </>
         ),
         card: { line: 1 },
     },
-    { id: "status", header: "Status", width: "112px", priority: 2, cell: ({ summary }) => (summary ? <ItemStatus item={summary} /> : null), card: { line: 1, side: "end" } },
+    { id: "status", header: "Status", width: "112px", cell: ({ summary }) => (summary ? <ItemStatus item={summary} /> : null), card: { line: 1, side: "end" } },
     {
         id: "note",
         header: "Note",
         width: "2.4fr",
         // The note itself is what you press to edit it.
-        cell: ({ entry, onEdit }) => (
-            <button type="button" className="note-button" data-note={entryKey(entry)} onClick={onEdit} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
+        cell: ({ entry }) => (
+            <button type="button" className="note-button" data-note={entryKey(entry)} onClick={() => editNote(entry)} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
                 {entry.note ?? <IconPencil size={13} />}
             </button>
         ),
         card: { line: 2, side: "full" },
     },
-    { id: "releases", header: "Releases", width: "120px", cell: ({ entry, onChanged }) => (entry.kind === "github" ? <ReleasesSwitch entry={entry} onChanged={onChanged} /> : <span title="Models have no releases">–</span>), card: { line: 3, label: true } },
+    { id: "releases", header: "Releases", width: "120px", cell: ({ entry, work }) => (entry.kind === "github" ? <ReleasesSwitch entry={entry} work={work} /> : <span title="Models have no releases">–</span>), card: { line: 3, label: true } },
     {
         id: "actions",
         header: <span className="pg-sr-only">Actions</span>,
         name: "Actions",
         kind: "actions",
         width: "44px",
-        cell: ({ entry, onRemove }) => <IconButton size="sm" label={`Stop watching ${entry.name}`} title="Stop watching; the copies stay" icon={<IconTrash size={14} />} onClick={onRemove} />,
+        cell: ({ entry, work }) => <IconButton size="sm" label={`Stop watching ${entry.name}`} title="Stop watching; the copies stay" icon={<IconTrash size={14} />} busy={work.moving === "removing"} onClick={() => stopWatching(entry)} />,
         card: { line: 3, side: "end" },
     },
 ];
 
-/** Finds what to focus once the table has drawn the row again. */
-function focusNote(key: string) {
-    window.setTimeout(() => document.querySelector<HTMLElement>(`[data-note="${CSS.escape(key)}"]`)?.focus());
-}
+/** The row's note, by which the row is found once the table has drawn it again. */
+const noteButton = (key: string) => document.querySelector<HTMLElement>(`[data-note="${CSS.escape(key)}"]`);
+
+const IDLE: Work = {};
 
 /** The watchlist as a table. A removed row stays, with Undo, until the page is left. */
-function Entries({ read, marked, onChanged }: { read: Read<Watchlist>; marked: string | null; onChanged: () => void }) {
+function Entries({ read, marked }: { read: Read<Watchlist>; marked: string | null }) {
+    const work = useWork();
+    const summaries = new Map(overview.use().data?.items.map((item) => [entryKey(item), item]) ?? []);
     const entries = read.data?.entries ?? [];
-    const overview = useOverview();
-    const summaries = new Map(overview.data?.items.map((item) => [entryKey(item), item]) ?? []);
-    const [removed, setRemoved] = useState<Map<string, WatchlistEntry>>(new Map());
-    const [editing, setEditing] = useState<string | null>(null);
     const live = new Set(entries.map(entryKey));
-    const shown = [...entries, ...[...removed.values()].filter((entry) => !live.has(entryKey(entry)))].sort((a, b) => a.name.localeCompare(b.name));
+    const removed = [...work.values()].flatMap((one) => (one.removed && !live.has(entryKey(one.removed)) ? [one.removed] : []));
+    const rows = [...entries, ...removed]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((entry): Row => ({ entry, summary: summaries.get(entryKey(entry)) ?? null, work: work.get(entryKey(entry)) ?? IDLE }));
 
     useEffect(() => {
-        if (marked) document.querySelector(`[data-note="${CSS.escape(marked)}"]`)?.scrollIntoView({ block: "nearest" });
+        if (marked) noteButton(marked)?.scrollIntoView({ block: "nearest" });
     }, [marked, entries.length]);
 
-    const remove = async (target: WatchlistEntry) => {
-        try {
-            await api.removeEntry(target.kind, target.name);
-        } catch (error) {
-            toastItem({ label: target.name }, `Couldn't stop watching: ${errorText(error)}`, "danger");
-            return;
-        }
-        setRemoved((previous) => new Map(previous).set(entryKey(target), target));
-        onChanged();
-    };
-    // Undo puts the entry back exactly as it was: its note and its releases setting.
-    const undo = async (target: WatchlistEntry) => {
-        try {
-            await api.addEntry({ kind: target.kind, name: target.name, note: target.note, releases: target.releases });
-        } catch (error) {
-            toastItem({ label: target.name }, `Couldn't watch it again: ${errorText(error)}`, "danger");
-            return;
-        }
-        setRemoved((previous) => {
-            const next = new Map(previous);
-            next.delete(entryKey(target));
-            return next;
+    // Undo puts the entry back exactly as it was, and gives the focus it had to the row.
+    const undo = async (entry: WatchlistEntry) => {
+        if (!(await watch(entry, ""))) return;
+        setTimeout(() => {
+            if (document.activeElement === document.body) noteButton(entryKey(entry))?.closest('[role="row"]')?.querySelector<HTMLElement>(".pg-table-link")?.focus();
         });
-        onChanged();
     };
-    const rowState = ({ entry }: Row): TableRowState => {
+    const rowState = ({ entry, work: { moving, note } }: Row): TableRowState => {
         const key = entryKey(entry);
-        if (removed.has(key) && !live.has(key)) return { removed: { text: <RemovedText name={entry.name} />, onUndo: () => void undo(entry) } };
-        if (editing === key) {
-            return {
-                editor: (
-                    <NoteEditor
-                        entry={entry}
-                        onDone={(changed) => {
-                            setEditing(null);
-                            focusNote(key);
-                            if (changed) onChanged();
-                        }}
-                    />
-                ),
-            };
-        }
+        if (!live.has(key)) return { removed: { text: <RemovedText name={entry.name} />, onUndo: moving ? undefined : () => void undo(entry) } };
+        if (note) return { editor: <NoteEditor entry={entry} draft={note} /> };
         return { href: itemHref(entry.kind, entry.name), fresh: marked === key };
     };
     return (
@@ -373,9 +330,10 @@ function Entries({ read, marked, onChanged }: { read: Read<Watchlist>; marked: s
             <DataTable
                 label="Watched items"
                 columns={COLUMNS}
-                rows={shown.map((entry) => ({ entry, summary: summaries.get(entryKey(entry)) ?? null, onEdit: () => setEditing(entryKey(entry)), onRemove: () => void remove(entry), onChanged }))}
+                rows={rows}
                 rowKey={rowKey}
                 rowState={rowState}
+                cardsBelow={720}
                 loading={read.loading && !read.data}
                 loadingRows={6}
                 error={read.error}
@@ -395,43 +353,41 @@ function RemovedText({ name }: { name: string }) {
 }
 
 /** A row's note while it is edited: Enter or leaving the field saves it, Escape drops the change. */
-function NoteEditor({ entry, onDone }: { entry: WatchlistEntry; onDone: (changed: boolean) => void }) {
-    const [note, setNote] = useState(entry.note ?? "");
-    const action = useAction();
-    const over = useRef(false);
-    const save = async () => {
-        if (over.current) return;
-        const next = note.trim() || null;
-        const changed = next !== entry.note;
-        if (changed && !(await action.run(() => api.editEntry(entry.kind, entry.name, { note: next, releases: entry.releases })))) return;
-        over.current = true;
-        onDone(changed);
-    };
+function NoteEditor({ entry, draft }: { entry: WatchlistEntry; draft: NoteDraft }) {
+    const key = entryKey(entry);
+    const field = useRef<HTMLInputElement>(null);
+    // An editor that closes under the focus hands it to the note. One that closes later leaves it where it went.
+    useLayoutEffect(() => {
+        const input = field.current;
+        return () => {
+            if (input === document.activeElement) setTimeout(() => noteButton(key)?.focus());
+        };
+    }, [key]);
     return (
         <div className="note-editor">
             <span>
                 <KindIcon kind={entry.kind} size={14} /> {entry.name}
             </span>
             <TextField
-                autoFocus
+                ref={field}
+                autoFocus={draft.sent === null && draft.error === null}
                 size="sm"
-                value={note}
-                onValueChange={setNote}
+                value={draft.text}
+                onValueChange={(text) => typeNote(key, text)}
                 placeholder="Note"
                 aria-label={`Note for ${entry.name}`}
-                invalid={action.error !== null}
-                onBlur={() => void save()}
+                invalid={draft.error !== null}
+                onBlur={() => saveNote(entry)}
                 onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) void save();
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) saveNote(entry);
                     if (event.key !== "Escape") return;
                     event.preventDefault();
-                    over.current = true;
-                    onDone(false);
+                    dropNote(key);
                 }}
             />
-            {action.error ? (
+            {draft.error ? (
                 <span className="danger" role="alert">
-                    {action.error}
+                    {draft.error}
                 </span>
             ) : null}
         </div>
@@ -439,30 +395,10 @@ function NoteEditor({ entry, onDone }: { entry: WatchlistEntry; onDone: (changed
 }
 
 /** Saves at once. It shows the new value meanwhile, and goes back if saving fails. */
-function ReleasesSwitch({ entry, onChanged }: { entry: WatchlistEntry; onChanged: () => void }) {
-    const [wanted, setWanted] = useState<boolean | null>(null);
-    const [saved, setSaved] = useState(false);
-    const action = useAction();
-    useEffect(() => setWanted(null), [entry.releases]);
-    useEffect(() => {
-        if (!saved) return;
-        const timer = window.setTimeout(() => setSaved(false), 1800);
-        return () => window.clearTimeout(timer);
-    }, [saved]);
-    const change = async (releases: boolean) => {
-        setWanted(releases);
-        setSaved(false);
-        if (await action.run(() => api.editEntry(entry.kind, entry.name, { note: entry.note, releases }))) {
-            setSaved(true);
-            onChanged();
-        } else {
-            setWanted(null);
-            toastItem({ label: entry.name }, "Couldn't change releases", "danger");
-        }
-    };
+function ReleasesSwitch({ entry, work: { releases, saved } }: { entry: WatchlistEntry; work: Work }) {
     return (
         <span className="releases-switch">
-            <Switch size="sm" hideLabel label={`Keep releases for ${entry.name}`} checked={wanted ?? entry.releases} busy={action.busy} onChange={(value) => void change(value)} />
+            <Switch size="sm" hideLabel label={`Keep releases for ${entry.name}`} checked={releases ?? entry.releases} busy={releases !== undefined} onChange={(value) => keepReleases(entry, value)} />
             <span className="ok" role="status">
                 {saved ? "Saved" : ""}
             </span>

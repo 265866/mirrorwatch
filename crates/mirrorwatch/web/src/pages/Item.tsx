@@ -18,19 +18,21 @@ import {
     Tabs,
     useShortcuts,
 } from "pergola";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, get, itemPath, repoApi } from "../api/client";
+import { useEffect, type ReactNode } from "react";
+import { api, repoApi } from "../api/client";
 import type { ItemDetail, ItemSummary, Kind } from "../api/types";
 import { CodeSkeleton } from "../components/CodeSkeleton";
 import { IconBranch } from "../components/icons";
 import { ReasonText, stateSentence } from "../components/StateReason";
 import { ItemStatus, KindIcon } from "../components/status";
+import { checkNow, useIsChecking } from "../lib/checks";
+import { prefetch, retryOf, useRead } from "../lib/data";
 import { refKind, refName, shortOid } from "../lib/format";
-import { refreshOverview, useOverview } from "../lib/overviewStore";
+import { overview } from "../lib/overview";
 import { Link, navigate, useLocation, withQuery } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
 import { toastItem } from "../lib/toast";
-import { prefetch, retryOf, useAction, useApi } from "../lib/useApi";
+import { entryKey, useWork, watch } from "../lib/watches";
 import { CodeTab } from "./github/Code";
 import { CommitsTab } from "./github/Commits";
 import { CommitPage, CompareTab } from "./github/Compare";
@@ -58,11 +60,11 @@ function deepView(kind: Kind, rest: string[], params: URLSearchParams): string |
  * for a repository, its refs are read side by side.
  */
 export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest: string[] }) {
-    const read = useApi<ItemDetail>(itemPath(kind, name));
-    const overview = useOverview();
+    const read = useRead(api.item(kind, name));
+    const items = overview.use().data?.items;
     const { params } = useLocation();
     const detail = read.data;
-    const known = overview.data?.items.find((entry) => entry.kind === kind && entry.name === name) ?? null;
+    const known = items?.find((entry) => entry.kind === kind && entry.name === name) ?? null;
     const summary: ItemSummary | null = detail ?? known;
     // Once the overview says the repository has a copy, its refs are read alongside the item.
     const hasCopy = kind === "github" && (known?.versions ?? 0) > 0;
@@ -113,18 +115,14 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
             </Page>
         );
     }
-    const onChanged = () => {
-        read.reload();
-        void refreshOverview();
-    };
-    return <KnownItem strip={strip} deep={deep !== null} item={summary} detail={detail} error={read.error} onRetry={retryOf(read)} rest={rest} onChanged={onChanged} />;
+    return <KnownItem strip={strip} deep={deep !== null} item={summary} detail={detail} error={read.error} onRetry={retryOf(read)} rest={rest} />;
 }
 
 type Strip = Pick<Parameters<typeof Page>[0], "title" | "crumbs" | "back" | "updatedAt" | "refreshing" | "onRefresh">;
 
 /** The header paints from the overview's copy of the item. `detail` is what the page itself reads. */
-function KnownItem({ strip, deep, item, detail, error, onRetry, rest, onChanged }: { strip: Strip; deep: boolean; item: ItemSummary; detail: ItemDetail | null; error: string | null; onRetry?: () => void; rest: string[]; onChanged: () => void }) {
-    const { actions, error: watchError } = useItemActions(item, detail, onChanged);
+function KnownItem({ strip, deep, item, detail, error, onRetry, rest }: { strip: Strip; deep: boolean; item: ItemSummary; detail: ItemDetail | null; error: string | null; onRetry?: () => void; rest: string[] }) {
+    const { actions, error: watchError } = useItemActions(item, detail);
     const tabs = useRepositoryTabs(item, detail?.kind === "github" ? detail : null, rest[0] ?? "code");
     const facts = item.note || item.last_success_at || !hasStatusLine(item);
     return (
@@ -167,68 +165,15 @@ function KnownItem({ strip, deep, item, detail, error, onRetry, rest, onChanged 
     );
 }
 
-/** Whether the page is still showing this item, so a toast doesn't link to where you already are. */
-function onItemPage(item: ItemSummary) {
-    return window.location.pathname.startsWith(itemHref(item.kind, item.name));
-}
-
-/**
- * Checks one item now through `POST …/check`, then reads the item every second until its
- * `last_checked_at` moves, and says what changed.
- */
-function useItemCheck(item: ItemSummary, onDone: () => void) {
-    const [checking, setChecking] = useState(false);
-    const running = useRef(false);
-    const run = async () => {
-        if (running.current) return;
-        running.current = true;
-        setChecking(true);
-        const before = item.last_checked_at;
-        const about = `${item.kind}:${item.name}`;
-        const subject = () => (onItemPage(item) ? { label: item.name } : { label: item.name, href: itemHref(item.kind, item.name) });
-        try {
-            await api.checkItem(item.kind, item.name);
-            const deadline = Date.now() + 5 * 60_000;
-            while (Date.now() < deadline) {
-                await new Promise((resolve) => window.setTimeout(resolve, 1000));
-                const after = await get<ItemDetail>(itemPath(item.kind, item.name));
-                if (after.last_checked_at === before) continue;
-                const status = itemStatus(after);
-                const copied = after.last_success_at !== item.last_success_at;
-                const message =
-                    after.availability === "available" && after.consecutive_failures === 0
-                        ? item.consecutive_failures > 0 || item.availability !== "available"
-                            ? `Back up${copied ? " · copied" : ""}`
-                            : `Up${copied ? " · copied" : " · no change"}`
-                        : status.label;
-                toastItem(subject(), message, status.tone, about);
-                onDone();
-                return;
-            }
-            toastItem(subject(), "Check still running", "neutral", about);
-        } catch (error) {
-            toastItem(subject(), `Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, "danger", about);
-        } finally {
-            running.current = false;
-            setChecking(false);
-        }
-    };
-    return { checking, run: () => void run() };
-}
-
 /** Puts an item back on the watchlist with its note, and its releases setting when known. */
-function useWatchAgain(item: ItemSummary, detail: ItemDetail | null, onDone: () => void) {
-    const action = useAction();
+function useWatchAgain(item: ItemSummary, detail: ItemDetail | null) {
+    const { moving, failed } = useWork().get(entryKey(item)) ?? {};
     const releases = detail?.kind === "github" ? detail.releases_kept : item.kind === "github";
-    const run = () =>
-        void action
-            .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases }))
-            .then((ok) => {
-                if (!ok) return;
-                toastItem({ label: item.name }, "Watched again", "ok", `${item.kind}:${item.name}`);
-                onDone();
-            });
-    return { busy: action.busy, error: action.error, run };
+    const run = async () => {
+        const isWatched = await watch({ kind: item.kind, name: item.name, note: item.note, releases }, window.location.pathname);
+        if (isWatched) toastItem({ label: item.name }, "Watched again", "ok", `${item.kind}:${item.name}`);
+    };
+    return { busy: moving === "adding", error: item.watched ? null : (failed ?? null), run: () => void run() };
 }
 
 /** Code, Commits and Compare keep the snapshot and ref on screen. From a commit, Commits goes back to its list, filter included. */
@@ -314,15 +259,15 @@ function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest:
 }
 
 /** Check now is always in the same place. On a phone everything but Watch again is in the page's menu. */
-function useItemActions(item: ItemSummary, detail: ItemDetail | null, onChanged: () => void) {
-    const check = useItemCheck(item, onChanged);
-    const watch = useWatchAgain(item, detail, onChanged);
+function useItemActions(item: ItemSummary, detail: ItemDetail | null) {
+    const isChecking = useIsChecking(item.key);
+    const again = useWatchAgain(item, detail);
     const actions: PageAction[] = [];
-    if (!item.watched) actions.push({ id: "watch", label: "Watch again", icon: <IconPlus size={14} />, primary: true, busy: watch.busy, onSelect: watch.run });
-    actions.push({ id: "check", label: check.checking ? "Checking…" : "Check now", icon: <IconRefresh size={14} />, keep: true, busy: check.checking, onSelect: check.run });
-    if (item.kind === "github" && item.versions > 0) actions.push({ id: "bundle", label: "Bundle", icon: <IconDownload size={14} />, href: repoApi(item.name).bundle(), download: true });
+    if (!item.watched) actions.push({ id: "watch", label: "Watch again", icon: <IconPlus size={14} />, primary: true, busy: again.busy, onSelect: again.run });
+    actions.push({ id: "check", label: isChecking ? "Checking…" : "Check now", icon: <IconRefresh size={14} />, keep: true, busy: isChecking, onSelect: () => void checkNow(item) });
+    if (item.kind === "github" && item.versions > 0) actions.push({ id: "bundle", label: "Git bundle", icon: <IconDownload size={14} />, href: repoApi(item.name).bundle(), download: true });
     actions.push({ id: "upstream", label: `Open on ${KIND_LABEL[item.kind]}`, href: upstreamUrl(item.kind, item.name), external: true });
-    return { actions, error: watch.error };
+    return { actions, error: again.error };
 }
 
 function hasStatusLine(item: ItemSummary) {
