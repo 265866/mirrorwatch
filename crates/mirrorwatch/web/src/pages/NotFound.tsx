@@ -7,6 +7,7 @@ export function NotFoundPage() {
             headline={
                 <EmptyState
                     look="page"
+                    icon={<span className="mono">404</span>}
                     title="No page here"
                     action={
                         <LinkButton variant="primary" href="/">

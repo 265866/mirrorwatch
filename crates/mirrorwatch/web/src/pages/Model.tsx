@@ -157,7 +157,9 @@ function Revision({
                                 file={file}
                                 href={blobUrl(file.sha256, baseName(file.path))}
                                 open={showing !== null}
-                                onOpenChange={(next) => (next ? show(false) : closeFile())}
+                                // From its change, the name goes to the file itself.
+                                onOpenChange={(next) => (next || showing === "diff" ? show(false) : closeFile())}
+                                text={viewable(file)}
                                 tag={
                                     !changed.includes(file) ? null : diffable ? (
                                         <Badge title="Diff with the previous revision" pressed={showing === "diff"} onPressedChange={(on) => (on ? show(true) : closeFile())}>

@@ -80,9 +80,10 @@ function ReleaseCard({ name: repo, release, latest, openAsset }: { name: string;
                 <List label={`Files of ${release.tag_name}`}>
                     {release.assets.map((asset) => {
                         const textual = TEXT_ASSET.test(asset.name);
+                        const text = textual && asset.size <= TEXT_OPEN_MAX;
                         return (
-                            <StoredFileRow key={asset.id} name={asset.name} file={asset} href={blobUrl(asset.sha256, asset.name)} open={asset.id === openAsset} onOpenChange={(open) => setOpenAsset(open ? asset.id : null)}>
-                                <InlineFile name={asset.name} file={asset} text={textual && asset.size <= TEXT_OPEN_MAX} tooLarge={textual} onClose={closeAsset} />
+                            <StoredFileRow key={asset.id} name={asset.name} file={asset} href={blobUrl(asset.sha256, asset.name)} open={asset.id === openAsset} onOpenChange={(open) => setOpenAsset(open ? asset.id : null)} text={text}>
+                                <InlineFile name={asset.name} file={asset} text={text} tooLarge={textual} onClose={closeAsset} />
                             </StoredFileRow>
                         );
                     })}

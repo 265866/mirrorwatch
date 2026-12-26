@@ -356,6 +356,13 @@ time {
     flex: 0 1 280px;
 }
 
+/* Text and its copy button on one line, level with the text beside them. */
+.digest {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
 /* Carries a tooltip for what is in it, and no box of its own. */
 .tip {
     display: contents;

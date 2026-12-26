@@ -61,7 +61,10 @@ export function InlinePanel({ name, file, what, onClose, children }: { name: str
                 <MetaRow className="muted">
                     {what}
                     <span>stored {storedAs(file)}</span>
-                    <CopyButton size="sm" showLabel value={file.sha256} label="Copy SHA-256" />
+                    <span className="mono digest" title={`sha256 ${file.sha256}`}>
+                        sha256 {file.sha256.slice(0, 12)}…
+                        <CopyButton size="sm" value={file.sha256} label="Copy SHA-256" />
+                    </span>
                 </MetaRow>
             }
         >
