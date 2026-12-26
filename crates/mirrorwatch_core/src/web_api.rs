@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::Result;
 use axum::body::{self, Body};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing};
@@ -18,8 +18,12 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use tokio::sync::Notify;
 use tokio::task;
+use tower_http::compression::predicate::SizeAbove;
+use tower_http::compression::{CompressionLayer, Predicate};
+use tower_http::services::ServeFile;
 
 use crate::archiver::DATA_BYTES_FLAG;
 use crate::blob_store::BlobStore;
@@ -54,6 +58,12 @@ pub const NEXT_PASS_FLAG: &str = "next_pass_at";
 /// The header every request that changes something carries. A cross-site form or `fetch`
 /// can't send it without a CORS preflight, which the server never answers.
 const CSRF_HEADER: &str = "x-mirrorwatch";
+
+/// The smallest answer worth packing: a smaller one fits in one packet either way.
+const PACK_FROM_BYTES: u16 = 1024;
+
+/// The folder of the UI's build whose files carry a hash of their content in their names.
+const HASHED: &str = "assets";
 
 /// What the handlers share.
 #[derive(Debug)]
@@ -224,8 +234,21 @@ pub fn router(database: &Database, options: WebOptions) -> Result<Router> {
         .route("/api/storage", routing::get(storage).put(set_storage))
         .route("/api/{*rest}", routing::any(no_route))
         .fallback(routing::get(web_ui))
+        .layer(packed())
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state))
+}
+
+/// Packs JSON answers with Brotli or gzip, as the caller accepts. Downloads and files shown as
+/// text go out as they're stored, since most are archives and any can be larger than memory, and
+/// the UI's build packed its own files.
+fn packed() -> CompressionLayer<impl Predicate> {
+    let is_json = |_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions| {
+        headers
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value == "application/json")
+    };
+    CompressionLayer::new().compress_when(SizeAbove::new(PACK_FROM_BYTES).and(is_json))
 }
 
 #[cfg_attr(
@@ -381,6 +404,37 @@ fn host_allowed(host: &str, allowed: &[String]) -> bool {
             .any(|allowed| allowed.eq_ignore_ascii_case(&name))
 }
 
+/// `value` as JSON, or a 304 with no body when `asked`, the request's headers, names this same
+/// JSON as one the caller holds. The tag is a SHA-256 of the whole answer, so two that differ never
+/// share one, and weak, since a packed copy carries it too. `no-cache` has the browser keep the
+/// answer and ask with its tag each time, which the UI's plain `fetch` needs no part in.
+fn unless_held(asked: &HeaderMap, value: &impl Serialize) -> ApiResult<Response> {
+    use sha2::Digest as _;
+
+    let text = serde_json::to_string(value).map_err(anyhow::Error::from)?;
+    let digest = Sha256Digest::from_bytes(Sha256::digest(&text).into());
+    let tag = format!("W/\"{digest}\"");
+    let held = asked
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|held| held.trim() == "*" || held.trim() == tag);
+    let headers = [
+        (header::ETAG, tag),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        (header::VARY, header::ACCEPT_ENCODING.to_string()),
+    ];
+    if held {
+        return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
+    }
+    let json = [(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    )];
+    Ok((headers, json, text).into_response())
+}
+
 async fn no_route() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "no such API route")
 }
@@ -404,14 +458,14 @@ struct Overview {
     version: &'static str,
 }
 
-async fn overview(State(state): Shared) -> ApiResult<Json<Overview>> {
+async fn overview(State(state): Shared, asked: HeaderMap) -> ApiResult<Response> {
     let config = state.config.load().ok();
     let data_bytes = state
         .query
         .flag(DATA_BYTES_FLAG)
         .await?
         .and_then(|value| value.parse().ok());
-    Ok(Json(Overview {
+    let overview = Overview {
         items: state.query.items().await?,
         disk: Disk {
             free_bytes: disk_space::free_bytes(&state.data_dir)?,
@@ -424,7 +478,8 @@ async fn overview(State(state): Shared) -> ApiResult<Json<Overview>> {
         next_pass_at: state.query.flag(NEXT_PASS_FLAG).await?,
         interval_minutes: config.as_ref().map_or(0, |config| config.interval_minutes),
         version: env!("CARGO_PKG_VERSION"),
-    }))
+    };
+    unless_held(&asked, &overview)
 }
 
 /// The `{kind}/{owner}/{name}` of an item route.
@@ -957,11 +1012,12 @@ struct Alerts {
     seen_through: i64,
 }
 
-async fn alerts(State(state): Shared) -> ApiResult<Json<Alerts>> {
-    Ok(Json(Alerts {
+async fn alerts(State(state): Shared, asked: HeaderMap) -> ApiResult<Response> {
+    let alerts = Alerts {
         alerts: state.query.alerts().await?,
         seen_through: state.database.alerts_seen_through().await?,
-    }))
+    };
+    unless_held(&asked, &alerts)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1294,7 +1350,9 @@ async fn set_storage(
 }
 
 /// Serves the built web UI: the file the path names, or `index.html` for any other path, so
-/// the UI's own routes load on a reload.
+/// the UI's own routes load on a reload. A missing file of a build is a 404, or a page an upgrade
+/// left open would get HTML for the script it asks for. A file goes out as the copy the build packed, if there is
+/// one the caller accepts.
 async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
     let Some(root) = &state.web_dir else {
         return Err(ApiError::new(
@@ -1303,20 +1361,69 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
         ));
     };
     let wanted = web_file(root, request.uri().path());
-    let (path, cache) = match wanted.filter(|path| path.is_file()) {
-        Some(path) => (path, "public, max-age=3600"),
-        None => (root.join("index.html"), "no-cache"),
+    let path = match wanted.filter(|path| path.is_file()) {
+        Some(path) => path,
+        None if names_built_file(request.uri().path()) => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "this build has no such file",
+            ));
+        }
+        None => root.join("index.html"),
     };
-    let bytes = fs::read(&path)
-        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "the web UI isn't built"))?;
-    let mut response = Response::new(Body::from(bytes));
+    let cache = if path.starts_with(root.join(HASHED)) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let served = ServeFile::new(&path)
+        .precompressed_br()
+        .precompressed_gzip()
+        .try_call(without_conditions(&request))
+        .await
+        .map_err(anyhow::Error::from)?;
+    if served.status() != StatusCode::OK {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "the web UI isn't built",
+        ));
+    }
+    let mut response = served.map(Body::new);
     let response_headers = response.headers_mut();
+    response_headers.remove(header::ACCEPT_RANGES);
+    response_headers.remove(header::LAST_MODIFIED);
+    response_headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     response_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type(&path)),
     );
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Ok(response)
+}
+
+/// Whether `uri_path` can only name a file of a build: anything in `assets/`, or a script or
+/// stylesheet anywhere but under `/items/`, where the UI's routes end in the names of repositories
+/// and their files, such as `chart.js`.
+fn names_built_file(uri_path: &str) -> bool {
+    let path = FsPath::new(uri_path.trim_start_matches('/'));
+    path.starts_with(HASHED)
+        || !path.starts_with("items")
+            && path.extension().is_some_and(|extension| {
+                extension == "js" || extension == "mjs" || extension == "css"
+            })
+}
+
+/// `request` with only its method and `Accept-Encoding`. A file's time can't tell two builds
+/// apart, so it must not answer a conditional request, and a range gets the whole file.
+fn without_conditions(request: &Request) -> Request {
+    let mut plain = Request::new(Body::empty());
+    request.method().clone_into(plain.method_mut());
+    for accepted in request.headers().get_all(header::ACCEPT_ENCODING) {
+        plain
+            .headers_mut()
+            .append(header::ACCEPT_ENCODING, accepted.clone());
+    }
+    plain
 }
 
 /// The file under `root` that `uri_path` names, or `None` when it would leave `root`.
