@@ -1,6 +1,7 @@
 // `bun run build`: builds the UI into dist/, with everything but index.html in assets/ under names
 // that carry a hash of the content, since browsers keep assets/ for a year.
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { BunPlugin } from "bun";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pack } from "./pack";
@@ -10,48 +11,76 @@ const dist = join(web, "dist");
 const assets = join(dist, "assets");
 const temp = mkdtempSync(join(tmpdir(), "mirrorwatch-web-"));
 
-/** Pergola's stylesheet with only the parts the app uses. */
-function trimmedStyles() {
-    const file = join(temp, "pergola.css");
-    const done = Bun.spawnSync(["bun", join(web, "node_modules/pergola/css-cli.ts"), join(web, "src"), "--out", file], { stderr: "inherit" });
-    if (done.exitCode !== 0) throw new Error("pergola-css failed");
-    return file;
+const hashOf = (content: string | Uint8Array) => Bun.hash(content).toString(36);
+const written = (path: string) => readFileSync(path, "utf8");
+
+async function run(options: Parameters<typeof Bun.build>[0]) {
+    const built = await Bun.build({ outdir: dist, minify: true, publicPath: "/", ...options });
+    for (const log of built.logs) console.log(log);
+    return built.outputs.map(({ path }) => path);
+}
+
+/** Pergola's stylesheet with only the parts the app uses, and its fonts as files, which Bun would write into it. */
+const pergola: BunPlugin = {
+    name: "pergola",
+    setup(build) {
+        const styles = join(temp, "pergola.css");
+        const trimmed = Bun.spawnSync(["bun", join(web, "node_modules/pergola/css-cli.ts"), join(web, "src"), "--out", styles], { stderr: "inherit" });
+        if (trimmed.exitCode !== 0) throw new Error("pergola-css failed");
+        build.onResolve({ filter: /^pergola\/styles\.css$/ }, () => ({ path: styles }));
+        build.onResolve({ filter: /\.woff2$/ }, ({ path, importer }) => {
+            const file = resolve(importer, "..", path);
+            const name = `${basename(path, ".woff2")}-${hashOf(readFileSync(file))}.woff2`;
+            copyFileSync(file, join(assets, name));
+            return { path: `/assets/${name}`, external: true };
+        });
+    },
+};
+
+/**
+ * Writes the stylesheet and returns its address. It is built apart from the page, for Bun as its
+ * target: for a browser, Bun rewrites light-dark() and writes each :is() three times, for browsers
+ * that Pergola doesn't support.
+ */
+async function buildStyles() {
+    const [path = ""] = await run({ entrypoints: [join(web, "src/styles/app.css")], outdir: temp, target: "bun", plugins: [pergola] });
+    const css = written(path);
+    const name = `app-${hashOf(css)}.css`;
+    writeFileSync(join(assets, name), css);
+    return `/assets/${name}`;
+}
+
+/**
+ * Has the browser fetch the scripts that the first one imports along with it, where it would ask for
+ * them only once it has read the first. The other pages' script comes along too, after everything else.
+ */
+function preloads(html: string, paths: string[]) {
+    const entry = /<script type="module"[^>]* src="\/([^"]+)"/.exec(html)?.[1];
+    const pages = paths.find((path) => path.endsWith(".js") && /\bexport\s*\{[^}]*\bWatchlistPage\b/.test(written(path)));
+    if (!entry || !pages) throw new Error("the build has no first script, or none for the other pages");
+    const importsOf = (path: string) => [...written(path).matchAll(/(?:^|[;\n])import(?:[^"'()]*?from)?\s*["']([^"']+)["']/g)].map(([, to]) => join(dist, String(to)));
+    const first = new Set(importsOf(join(dist, entry)));
+    const later = [pages, ...importsOf(pages)].filter((path) => !first.has(path) && path !== join(dist, entry));
+    const link = (path: string, more = "") => `<link rel="modulepreload" crossorigin href="${path.slice(dist.length)}"${more}>`;
+    return [...[...first].map((path) => link(path)), ...later.map((path) => link(path, ' fetchpriority="low"'))].join("");
 }
 
 try {
     rmSync(dist, { recursive: true, force: true });
-    const styles = trimmedStyles();
-    const fonts = new Map<string, string>();
-    const built = await Bun.build({
+    const paths = await run({
         entrypoints: [join(web, "index.html")],
         root: web,
-        outdir: dist,
-        minify: true,
         splitting: true,
-        publicPath: "/",
         define: { "process.env.NODE_ENV": '"production"' },
         naming: { entry: "[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
-        plugins: [
-            {
-                name: "pergola",
-                setup(build) {
-                    build.onResolve({ filter: /^pergola\/styles\.css$/ }, () => ({ path: styles }));
-                    // Bun writes a font into the stylesheet, which then holds back the first paint. As
-                    // a file it comes after, and only the pages that need its letters ask for it.
-                    build.onResolve({ filter: /\.woff2$/ }, ({ path, importer }) => {
-                        const file = resolve(importer, "..", path);
-                        const name = `${basename(path, ".woff2")}-${Bun.hash(readFileSync(file)).toString(36)}.woff2`;
-                        fonts.set(name, file);
-                        return { path: `/assets/${name}`, external: true };
-                    });
-                },
-            },
-        ],
+        external: ["*.css"],
     });
-    for (const log of built.logs) console.log(log);
-    for (const [name, file] of fonts) copyFileSync(file, join(assets, name));
+    const page = join(dist, "index.html");
+    const styles = await buildStyles();
+    const html = written(page);
+    writeFileSync(page, html.replace("./src/styles/app.css", styles).replace("</head>", () => `${preloads(html, paths)}</head>`));
+    if (!written(page).includes(`href="${styles}"`)) throw new Error("index.html doesn't link the stylesheet");
     pack(assets);
-    for (const { path, size } of built.outputs) if (/index-[^/]*\.(?:css|js)$|Diff-/.test(path) && size > 60_000) console.log(`${path.slice(dist.length + 1)}  ${(size / 1000).toFixed(1)} kB`);
 } finally {
     rmSync(temp, { recursive: true, force: true });
 }

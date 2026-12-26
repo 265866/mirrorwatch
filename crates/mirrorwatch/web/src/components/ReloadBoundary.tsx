@@ -16,11 +16,16 @@ export function asMissingScript(error: unknown, what: string): unknown {
  * Shows a Reload button in place of a part of the app that failed. A missing script means the page
  * was left open across an upgrade, since the new build no longer has the old one's.
  */
-export class ReloadBoundary extends Component<{ children: ReactNode }, { error: unknown; failed: boolean }> {
+export class ReloadBoundary extends Component<{ page?: string; children: ReactNode }, { error: unknown; failed: boolean }> {
     override state: { error: unknown; failed: boolean } = { error: undefined, failed: false };
 
     static getDerivedStateFromError(error: unknown) {
         return { error, failed: true };
+    }
+
+    /** Another page is another try. */
+    override componentDidUpdate(before: { page?: string }) {
+        if (this.state.failed && before.page !== this.props.page) this.setState({ error: undefined, failed: false });
     }
 
     override render() {

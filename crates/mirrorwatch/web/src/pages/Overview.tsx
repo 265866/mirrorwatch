@@ -63,16 +63,32 @@ export function OverviewPage() {
                 data ? (
                     <Situation data={data} running={overview.passRequested} error={overview.error} filter={filter} onFilter={setFilter} />
                 ) : (
-                    <Headline state="loading" title="Loading the overview" error={overview.error} onRetry={() => void refreshOverview()} />
+                    <LoadingHeadline error={overview.error} />
                 )
             }
         >
-            {data ? <Items items={data.items} filter={filter} onClearFilter={() => setFilter(null)} /> : overview.error ? null : (
-                <Section aria-label="Items">
-                    <DataTable label="Items" columns={COLUMNS} rows={[]} rowKey={rowKey} loading loadingRows={7} />
-                </Section>
-            )}
+            {data || !overview.error ? <Items items={data?.items ?? null} filter={filter} onClearFilter={() => setFilter(null)} /> : null}
         </Page>
+    );
+}
+
+/** As tall as the headline that takes its place, so nothing under it moves. */
+function LoadingHeadline({ error }: { error: string | null }) {
+    if (error) return <Headline state="loading" title="" error={error} onRetry={() => void refreshOverview()} />;
+    return (
+        <Headline state="loading" title="Loading the overview" action={<RunButton running={false} disabled />}>
+            <div className="disk-meter">
+                <Meter label="Disk" value={null} valueText="Loading" marker={{ value: 1, label: "Alert level" }} />
+            </div>
+        </Headline>
+    );
+}
+
+function RunButton({ running, disabled }: { running: boolean; disabled?: boolean }) {
+    return (
+        <Button variant="primary" icon={<IconPlay size={12} />} busy={running} busyLabel="Running…" disabled={disabled} title={running ? "A pass is running" : "Check every item now"} onClick={() => void runPassNow()}>
+            Run pass
+        </Button>
     );
 }
 
@@ -120,11 +136,7 @@ function Situation({ data, running, error, filter, onFilter }: { data: OverviewD
                     <span title={`Kept copies on this disk; downloads stop short of the last ${disk.reserve_gb} GB`}>archive {formatBytes(disk.data_bytes)}</span>
                 </MetaRow>
             }
-            action={
-                <Button variant="primary" icon={<IconPlay size={12} />} busy={passRunning} busyLabel="Running…" title={passRunning ? "A pass is running" : "Check every item now"} onClick={() => void runPassNow()}>
-                    Run pass
-                </Button>
-            }
+            action={<RunButton running={passRunning} />}
         >
             <DiskMeter disk={disk} />
         </Headline>
@@ -205,10 +217,11 @@ function RewriteBadge({ item }: { item: ItemSummary }) {
     );
 }
 
-function Items({ items, filter, onClearFilter }: { items: ItemSummary[]; filter: StatusFilter | null; onClearFilter: () => void }) {
+/** The list. `items` is null until the first read, which draws placeholders in the same places. */
+function Items({ items, filter, onClearFilter }: { items: ItemSummary[] | null; filter: StatusFilter | null; onClearFilter: () => void }) {
     const [showUnwatched, setShowUnwatched] = useState(false);
     const [search, setSearch] = useState("");
-    if (items.length === 0) {
+    if (items?.length === 0) {
         return (
             <EmptyState
                 title="Nothing watched"
@@ -222,7 +235,7 @@ function Items({ items, filter, onClearFilter }: { items: ItemSummary[]; filter:
     }
     const needle = search.trim().toLowerCase();
     const matches = (item: ItemSummary) => (!filter || needsAttention(item, filter)) && (!needle || item.name.toLowerCase().includes(needle) || (item.note ?? "").toLowerCase().includes(needle));
-    const sorted = items.filter(matches).sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
+    const sorted = (items ?? []).filter(matches).sort((a, b) => itemStatus(a).rank - itemStatus(b).rank || a.name.localeCompare(b.name));
     const watched = sorted.filter((item) => item.watched);
     const unwatched = sorted.filter((item) => !item.watched);
     return (
@@ -259,6 +272,8 @@ function Items({ items, filter, onClearFilter }: { items: ItemSummary[]; filter:
                     rowKey={rowKey}
                     rowState={rowState}
                     cardsBelow={720}
+                    loading={items === null}
+                    loadingRows={7}
                     filtered={filter !== null || needle !== ""}
                     noMatch={needle ? `No item matches “${search}”` : "No item"}
                     {...(unwatched.length > 0
