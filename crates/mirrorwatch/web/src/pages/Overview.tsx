@@ -71,7 +71,22 @@ export function OverviewPage() {
 function LoadingHeadline({ read }: { read: Read<OverviewData> }) {
     if (read.error) return <Headline state="loading" title="" error={read.error} onRetry={retryOf(read)} />;
     return (
-        <Headline state="loading" title="Loading the overview" action={<RunButton running={false} disabled />}>
+        <Headline
+            state="loading"
+            title="Loading the overview"
+            // Not seen. On a phone the facts take two lines, so the usual ones hold their place.
+            detail={
+                <div aria-hidden="true" style={{ visibility: "hidden" }}>
+                    <MetaRow>
+                        <span>8 items</span>
+                        <span>last pass 12 min ago</span>
+                        <span>next in 48 min</span>
+                        <span>archive 20.8 MB</span>
+                    </MetaRow>
+                </div>
+            }
+            action={<RunButton running={false} disabled />}
+        >
             <div className="disk-meter">
                 <Meter label="Disk" value={null} valueText="Loading" marker={{ value: 1, label: "Alert level" }} />
             </div>
