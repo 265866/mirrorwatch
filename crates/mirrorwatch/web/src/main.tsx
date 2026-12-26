@@ -8,6 +8,8 @@ if (root === null) throw new Error("index.html has no #app element");
 // The build has drawn the Overview into its page. Other addresses start empty.
 if (root.firstChild) hydrateRoot(root, <App />);
 else createRoot(root).render(<App />);
+// index.html offers Reload when this is missing once the page has loaded.
+document.documentElement.dataset.started = "";
 // A page that can't load says so when it is opened.
 loadPages().catch(() => undefined);
 preloadDiff();

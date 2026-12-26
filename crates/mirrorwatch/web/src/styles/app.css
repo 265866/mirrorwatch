@@ -356,6 +356,20 @@ time {
     flex: 0 1 280px;
 }
 
+/* Carries a tooltip for what is in it, and no box of its own. */
+.tip {
+    display: contents;
+}
+
+/* Outside the app, for when its script didn't come. */
+.no-start:not([hidden]) {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    padding: 20vh 16px;
+    text-align: center;
+}
+
 /* The note is its own edit control. An empty one is a pencil. */
 .note-button {
     display: block;
