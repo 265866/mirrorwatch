@@ -28,6 +28,8 @@
         <link rel="preload" as="fetch" crossorigin href="/api/alerts">
     </head>
     <body>
+        <!-- The first date a page writes takes long, so the browser gets ready for it while the script is on its way. -->
+        <script>window.requestIdleCallback?.(() => new Intl.DateTimeFormat().format())</script>
         <div id="app"></div>
         <div id="no-start" class="no-start" role="alert" hidden>
             <p>The dashboard didn't start. It may have been updated since you opened the page.</p>
