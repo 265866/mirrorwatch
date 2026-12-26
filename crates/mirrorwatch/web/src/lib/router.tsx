@@ -1,3 +1,4 @@
+import { confirmLeave, hasUnsaved } from "pergola";
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from "react";
 
 const listeners = new Set<() => void>();
@@ -16,13 +17,24 @@ function newKey() {
     return Math.random().toString(36).slice(2, 10);
 }
 
-function currentKey(): string {
-    const state: unknown = window.history.state;
-    if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") return state.key;
-    const key = newKey();
-    window.history.replaceState({ key }, "");
-    return key;
+/** What each history entry holds: a key for its scroll position, and its place in the history. */
+interface Entry {
+    key: string;
+    index: number;
 }
+
+function currentEntry(): Entry {
+    const state: unknown = window.history.state;
+    if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") {
+        return { key: state.key, index: "index" in state && typeof state.index === "number" ? state.index : 0 };
+    }
+    const entry = { key: newKey(), index: 0 };
+    window.history.replaceState(entry, "");
+    return entry;
+}
+
+/** The place in the history of the page on screen. */
+let position = currentEntry().index;
 
 let scrollFrame = 0;
 window.addEventListener(
@@ -31,7 +43,7 @@ window.addEventListener(
         if (scrollFrame) return;
         scrollFrame = window.requestAnimationFrame(() => {
             scrollFrame = 0;
-            positions.set(currentKey(), window.scrollY);
+            positions.set(currentEntry().key, window.scrollY);
         });
     },
     { passive: true },
@@ -59,14 +71,35 @@ function restoreScroll(target: number) {
 // A click on a `#fragment` link also fires popstate. Only a change of path or query is a new page;
 // a fragment alone is left to the browser's own scroll to that anchor.
 let lastPage = window.location.pathname + window.location.search;
+const pathOf = (page: string) => new URL(page, window.location.origin).pathname;
+
+/** What to do about the next popstate: "back" only put the address back, and "go" was already allowed. */
+let expected: "back" | "go" | null = null;
 
 window.addEventListener("popstate", () => {
+    const why = expected;
+    expected = null;
+    if (why === "back") return;
     const page = window.location.pathname + window.location.search;
+    const { key, index } = currentEntry();
+    const by = index - position;
+    // The browser has already moved, so the address goes back while the question is open.
+    if (why !== "go" && by !== 0 && hasUnsaved() && window.location.pathname !== pathOf(lastPage)) {
+        expected = "back";
+        window.history.go(-by);
+        void confirmLeave().then((leave) => {
+            if (!leave) return;
+            expected = "go";
+            window.history.go(by);
+        });
+        return;
+    }
     const fragmentOnly = page === lastPage;
     lastPage = page;
+    position = index;
     if (fragmentOnly) return;
     notify();
-    restoreScroll(positions.get(currentKey()) ?? 0);
+    restoreScroll(positions.get(key) ?? 0);
 });
 
 function subscribe(listener: () => void) {
@@ -80,17 +113,29 @@ function snapshot() {
 
 /**
  * Goes to `to`. A new page starts at the top; a change of query on the same page keeps the
- * scroll, unless `scroll` says otherwise.
+ * scroll, unless `scroll` says otherwise. Asks first when that would lose something unsaved.
  */
 export function navigate(to: string, options: { replace?: boolean; scroll?: "top" | "keep" } = {}) {
     if (to === snapshot()) return;
-    const samePath = new URL(to, window.location.origin).pathname === window.location.pathname;
-    positions.set(currentKey(), window.scrollY);
-    if (options.replace) window.history.replaceState({ key: currentKey() }, "", to);
-    else window.history.pushState({ key: newKey() }, "", to);
+    if (pathOf(to) === window.location.pathname || !hasUnsaved()) {
+        move(to, options);
+        return;
+    }
+    void confirmLeave().then((leave) => {
+        if (leave) move(to, options);
+    });
+}
+
+function move(to: string, { replace, scroll }: { replace?: boolean; scroll?: "top" | "keep" }) {
+    const samePath = pathOf(to) === window.location.pathname;
+    const entry = currentEntry();
+    positions.set(entry.key, window.scrollY);
+    if (replace) window.history.replaceState(entry, "", to);
+    else window.history.pushState({ key: newKey(), index: entry.index + 1 } satisfies Entry, "", to);
+    position = currentEntry().index;
     lastPage = window.location.pathname + window.location.search;
     stopRestoring();
-    if ((options.scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
+    if ((scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
     notify();
 }
 

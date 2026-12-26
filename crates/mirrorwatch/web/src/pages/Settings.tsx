@@ -1,4 +1,4 @@
-import { Badge, formatBytes, formatNumber, MetaRow, NumberField, Page, RelativeTime, SaveBar, Section, SegmentedControl, SettingRow, Skeleton, TextField, ThemeSwitch, toast } from "pergola";
+import { Badge, formatBytes, formatNumber, MetaRow, NumberField, Page, RelativeTime, SaveBar, Section, SegmentedControl, SettingRow, Skeleton, TextField, ThemeSwitch, toast, useUnsavedGuard } from "pergola";
 import { useRef, useState, type FormEvent } from "react";
 import { api } from "../api/client";
 import type { Settings, Storage, StorageMode, StorageSettings, Watchlist } from "../api/types";
@@ -195,6 +195,7 @@ export function StorageForm({ storage, onSaved }: { storage: Storage; onSaved: (
     }
     const draft = { ...original, ...edits };
     const changed = (Object.keys(draft) as (keyof Draft)[]).some((key) => draft[key] !== original[key]);
+    useUnsavedGuard(changed, { what: "the new storage settings" });
     const limit = Number(draft.upload_mbps.trim());
     const limitOk = draft.upload_mbps.trim() !== "" && Number.isInteger(limit) && limit >= 0 && limit <= 100_000;
     const noBucket = draft.endpoint.trim() === "" && draft.bucket.trim() === "" && draft.region.trim() === "";
