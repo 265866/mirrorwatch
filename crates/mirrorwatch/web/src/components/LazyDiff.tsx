@@ -1,6 +1,6 @@
+import { Skeleton } from "pergola";
 import { lazy, Suspense, type ComponentProps } from "react";
 import { asMissingScript, ReloadBoundary } from "./ReloadBoundary";
-import { SkeletonList } from "./ui";
 
 export type { DiffLinks, LineRange } from "./Diff";
 
@@ -24,7 +24,7 @@ const LazyFileView = lazy(() => loadDiff().then((module) => ({ default: module.F
 const LazyPatchView = lazy(() => loadDiff().then((module) => ({ default: module.PatchView })));
 const LazyTextDiff = lazy(() => loadDiff().then((module) => ({ default: module.TextDiff })));
 
-const fallback = <SkeletonList rows={10} meta={false} />;
+const fallback = <Skeleton lines={10} />;
 
 export function FileView(props: ComponentProps<typeof LazyFileView>) {
     return (

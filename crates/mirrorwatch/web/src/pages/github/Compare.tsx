@@ -1,18 +1,16 @@
-import { CopyButton } from "pergola";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Badge, Button, Callout, Combobox, type ComboboxOption, CopyButton, ErrorState, FieldGroup, formatCount, formatNumber, FormField, IconArrowLeft, IconArrowRight, IconDownload, LinkButton, Menu, MetaRow, RelativeTime, Section, SegmentedControl, Skeleton, TextField, useShortcuts } from "pergola";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
-import type { BlobView, Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
+import type { BlobView, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
-import { IconArrowLeft, IconArrowRight, IconBranch, IconDownload, IconFolder, IconHistory } from "../../components/icons";
-import { Badge, ErrorState, Menu, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
-import { compareRefs, formatCount, plural, refName, shortOid } from "../../lib/format";
+import { IconBranch, IconFolder, IconHistory } from "../../components/icons";
+import { compareRefs, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useApi } from "../../lib/useApi";
+import { retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
-import { CommitRow } from "./Commits";
-import { ChangeBadge, RefPicker, useSnapshotTime } from "./selection";
-import { Picker, type PickerOption } from "../../components/Picker";
+import { CommitTable } from "./Commits";
+import { ChangeBadge, RefPicker, useSnapshotTimes } from "./selection";
 
 /** The changes' size, from the patch text: files, added lines, removed lines. */
 function patchTotals(patch: string) {
@@ -41,69 +39,46 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
     const links = diffLinks(item, parent, oid);
     const totals = useMemo(() => (read.data ? patchTotals(read.data.patch) : null), [read.data]);
     const context = { snapshot: params.get("snapshot"), ref: params.get("ref"), path };
-    if (read.error && !read.data) return <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />;
+    if (read.error && !read.data) return <ErrorState error={read.error} onRetry={retryOf(read)} />;
     return (
         <>
-            <div className="commit-head">
-                <div className="commit-head-line">
-                    {read.data ? <h2 className="commit-head-subject">{commit?.subject ?? shortOid(oid)}</h2> : <Skeleton width="45%" height={18} />}
-                    <div className="commit-head-actions">
-                        {path ? (
-                            <Link className="btn sm hide-phone" href={withQuery(`${base}/commits`, context)} title={`Commits that changed ${path}`}>
-                                <IconHistory size={14} />
-                                File history
-                            </Link>
-                        ) : null}
-                        {commit?.parents.map((parentOid, index) => (
-                            <Link key={parentOid} className="btn sm" href={withQuery(`${base}/commit/${parentOid}`, context)} title={`Parent commit ${parentOid}`}>
-                                <IconArrowLeft size={14} />
-                                <span>
-                                    {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"}
-                                    <span className="hash"> {shortOid(parentOid)}</span>
-                                </span>
-                            </Link>
-                        ))}
-                        <Link className="btn sm hide-phone" href={withQuery(base, { oid })}>
-                            <IconFolder size={14} />
-                            Browse files
-                        </Link>
-                        <a className="btn sm" href={repoApi(item.name).archive(oid)} download title={`The code at ${shortOid(oid)} as .tar.gz`}>
-                            <IconDownload size={14} />
-                            .tar.gz
-                        </a>
-                        {/* A phone keeps one compact row: Parent, .tar.gz, and the rest in ⋯. */}
-                        <Menu
-                            label="Commit actions"
-                            className="phone-only"
-                            items={[
-                                ...(path ? [{ label: "File history", icon: <IconHistory size={14} />, href: withQuery(`${base}/commits`, context) }] : []),
-                                { label: "Browse files", icon: <IconFolder size={14} />, href: withQuery(base, { oid }) },
-                            ]}
-                        />
-                    </div>
-                </div>
-                {read.data ? (
-                    <Meta className="commit-head-meta">
-                        {commit ? <span>{commit.author}</span> : null}
-                        {commit ? <When at={commit.authored_at} /> : null}
-                        <span className="oid">
-                            <span className="hash">{shortOid(oid)}</span>
-                            <CopyButton value={oid} label="Copy full commit id" />
+            <header className="commit-head">
+                {read.data ? <h2>{commit?.subject ?? shortOid(oid)}</h2> : <Skeleton width="45%" height={18} />}
+                <MetaRow className="muted">
+                    {commit?.author}
+                    {commit ? <RelativeTime at={commit.authored_at} /> : null}
+                    <span className="mono">
+                        {shortOid(oid)} <CopyButton size="sm" value={oid} label="Copy full commit id" />
+                    </span>
+                    {totals ? (
+                        <span>
+                            {formatCount(totals.files, "file")}
+                            {totals.added ? <span className="added"> +{formatNumber(totals.added)}</span> : null}
+                            {totals.removed ? <span className="removed"> −{formatNumber(totals.removed)}</span> : null}
                         </span>
-                        {totals ? (
-                            <span className="commit-head-totals">
-                                {plural(totals.files, "file")}
-                                {totals.added ? <span className="added num"> +{formatCount(totals.added)}</span> : null}
-                                {totals.removed ? <span className="removed num"> −{formatCount(totals.removed)}</span> : null}
-                            </span>
-                        ) : null}
-                    </Meta>
-                ) : (
-                    <Skeleton width="35%" />
-                )}
-                <DroppedNote item={item} />
-            </div>
-            {read.data ? <PatchView key={oid} patch={read.data.patch} truncated={read.data.truncated} links={links} totals={false} /> : <SkeletonList rows={10} meta={false} />}
+                    ) : null}
+                </MetaRow>
+                <div className="commit-head-actions">
+                    {commit?.parents.map((parentOid, index) => (
+                        <LinkButton key={parentOid} size="sm" icon={<IconArrowLeft size={14} />} href={withQuery(`${base}/commit/${parentOid}`, context)} title={`Parent commit ${parentOid}`}>
+                            {commit.parents.length > 1 ? `Parent ${index + 1}` : "Parent"} <span className="mono">{shortOid(parentOid)}</span>
+                        </LinkButton>
+                    ))}
+                    <LinkButton size="sm" icon={<IconDownload size={14} />} href={repoApi(item.name).archive(oid)} download title={`The code at ${shortOid(oid)} as .tar.gz`}>
+                        .tar.gz
+                    </LinkButton>
+                    <Menu
+                        label="Commit actions"
+                        size="sm"
+                        items={[
+                            ...(path ? [{ id: "history", label: "File history", icon: <IconHistory size={14} />, href: withQuery(`${base}/commits`, context) }] : []),
+                            { id: "browse", label: "Browse files", icon: <IconFolder size={14} />, href: withQuery(base, { oid }) },
+                        ]}
+                    />
+                </div>
+            </header>
+            <DroppedNote item={item} />
+            {read.data ? <PatchView key={oid} patch={read.data.patch} truncated={read.data.truncated} links={links} totals={false} /> : <Skeleton lines={10} />}
         </>
     );
 }
@@ -111,17 +86,15 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
 /** "Dropped from master by force-push · kept in snapshot Dec 1, 17:42", for a commit opened from a compare's "Only before". */
 function DroppedNote({ item }: { item: GithubDetail }) {
     const { params } = useLocation();
-    const time = useSnapshotTime(item.snapshots).label;
+    const time = useSnapshotTimes(item.snapshots);
     const ref = params.get("ref");
     const from = params.get("from");
     if (params.get("dropped") !== "1" || !ref || !from) return null;
     const kept = refHistory(item).get(ref)?.find((value) => value.oid === from);
-    const snapshot = kept ? item.snapshots.find((entry) => entry.name === kept.snapshot) : undefined;
     return (
-        <span className="badge event dropped-note">
-            <IconBranch size={11} />
-            Dropped from {refName(ref)} by force-push{snapshot ? ` · kept in snapshot ${time(snapshot)}` : ""}
-        </span>
+        <Callout look="line" tone="warning" icon={<IconBranch size={16} />}>
+            Dropped from {refName(ref)} by force-push{kept ? ` · kept in snapshot ${time(kept.snapshot)}` : ""}
+        </Callout>
     );
 }
 
@@ -195,32 +168,32 @@ export function CompareTab({ item }: { item: GithubDetail }) {
             {showForm ? (
                 <CompareForm key={`${ref ?? ""}:${from}:${to}`} item={item} initialRef={ref} from={from} to={to} onDone={() => setEditing(false)} />
             ) : (
-                <div className="compare-bar">
-                    <span className="compare-range mono">
-                        {ref ? <span className="compare-ref">{refName(ref)}</span> : null}
+                <div className="toolbar">
+                    <span className="compare-range">
+                        {ref ? <strong>{refName(ref)}</strong> : null}
                         <Link className="link" href={`${itemHref("github", item.name)}/commit/${from}`}>
                             {shortOid(from)}
                         </Link>
-                        <IconArrowRight size={14} className="icon faint" />
+                        <IconArrowRight size={14} />
                         <Link className="link" href={`${itemHref("github", item.name)}/commit/${to}`}>
                             {shortOid(to)}
                         </Link>
                     </span>
-                    <button ref={changeButton} type="button" className="btn sm" onClick={() => setEditing(true)}>
+                    <Button ref={changeButton} size="sm" onClick={() => setEditing(true)}>
                         Change
-                    </button>
+                    </Button>
                 </div>
             )}
             {from && to ? (
                 read.error && !read.data ? (
-                    <ErrorState message={read.error} status={read.errorStatus} onRetry={read.reload} />
+                    <ErrorState error={read.error} onRetry={retryOf(read)} />
                 ) : read.data ? (
                     <>
                         <CommitLists item={item} view={read.data} refFull={ref} from={from} to={to} forced={wasForced(item, ref, from, to)} />
                         <PatchView key={`${from}:${to}`} patch={read.data.patch} truncated={read.data.truncated} links={diffLinks(item, from, to)} />
                     </>
                 ) : (
-                    <SkeletonList rows={10} meta={false} />
+                    <Skeleton lines={10} />
                 )
             ) : null}
         </>
@@ -235,45 +208,25 @@ function CommitLists({ item, view, refFull, from, to, forced }: { item: GithubDe
     const rewritten = forced || removed.length > 0;
     if (removed.length === 0 && added.length === 0) return null;
     // A commit opened from here keeps the compare in its URL, so its page can say where it came from.
-    const list = (commits: Commit[], dropped: boolean) => (
-        <div className="list">
-            {commits.map((commit) => (
-                <CommitRow key={commit.oid} commit={commit} href={withQuery(`${base}/commit/${commit.oid}`, { ref: refFull, from, to, dropped: dropped && forced ? "1" : null })} />
-            ))}
-        </div>
-    );
+    const list = (label: string, commits: typeof removed, dropped: boolean) =>
+        commits.length === 0 ? null : (
+            <Section title={label} headingLevel={3} count={commits.length}>
+                <CommitTable label={label} commits={commits} hrefOf={(commit) => withQuery(`${base}/commit/${commit.oid}`, { ref: refFull, from, to, dropped: dropped && forced ? "1" : null })} />
+            </Section>
+        );
     return (
-        <section className="compare-commits" aria-label="Commits">
+        <>
             {rewritten ? (
-                <div className="banner event">
-                    <IconBranch size={14} />
-                    <span className="banner-text">
-                        <strong>{name ? `${name} was force-pushed` : "History was rewritten"}</strong>
-                        {" · "}
-                        {plural(removed.length, "commit")} dropped, {plural(added.length, "commit")} added
-                        {view.more ? " (lists cut at 50)" : ""}
-                    </span>
-                </div>
+                <Callout look="line" tone="warning" icon={<IconBranch size={16} />} title={name ? `${name} was force-pushed` : "History was rewritten"}>
+                    {formatCount(removed.length, "commit")} dropped, {formatCount(added.length, "commit")} added
+                    {view.more ? " (lists cut at 50)" : ""}
+                </Callout>
             ) : null}
-            <div className={removed.length > 0 && added.length > 0 ? "compare-columns" : undefined}>
-                {removed.length > 0 ? (
-                    <div>
-                        <h3 className="section-title">
-                            Only before <span className="count">{removed.length}</span>
-                        </h3>
-                        {list(removed, true)}
-                    </div>
-                ) : null}
-                {added.length > 0 ? (
-                    <div>
-                        <h3 className="section-title">
-                            {removed.length > 0 ? "Only after" : "Commits"} <span className="count">{added.length}</span>
-                        </h3>
-                        {list(added, false)}
-                    </div>
-                ) : null}
+            <div className="compare-lists">
+                {list("Only before", removed, true)}
+                {list(removed.length > 0 ? "Only after" : "Commits", added, false)}
             </div>
-        </section>
+        </>
     );
 }
 
@@ -317,48 +270,37 @@ function CompareForm({
         [history, item.default_branch],
     );
     const [mode, setMode] = useState<Mode>(refs.length > 0 && (initialRef || !from) ? "ref" : "commits");
-    // The switch sits in the form's own row, before its fields.
     const modeSwitch = (
-        <div className="field">
-            <span className="field-label">Compare</span>
-            <Segmented
-                label="Compare"
-                value={mode}
-                onChange={setMode}
-                options={[
-                    { value: "ref", label: "A ref over time" },
-                    { value: "commits", label: "Two commits" },
-                ]}
-            />
-        </div>
+        <SegmentedControl
+            label="Compare"
+            size="sm"
+            value={mode}
+            onChange={setMode}
+            options={[
+                { value: "ref", label: "A ref over time" },
+                { value: "commits", label: "Two commits" },
+            ]}
+        />
     );
     // Opening the panel moves focus into it; Escape closes it.
     const panel = useRef<HTMLDivElement>(null);
     useEffect(() => {
-        panel.current?.querySelector<HTMLElement>("[role=radio][aria-checked=true], button")?.focus();
+        panel.current?.querySelector<HTMLElement>("input:checked, button")?.focus();
     }, []);
+    useShortcuts([{ keys: "Escape", label: "Close the form", run: onDone, whileTyping: true }]);
     return (
-        <div
-            ref={panel}
-            className="compare-form"
-            onKeyDown={(event) => {
-                if (event.key === "Escape" && !event.defaultPrevented && !(event.target instanceof Element && event.target.closest(".picker-pop"))) {
-                    event.preventDefault();
-                    onDone();
-                }
-            }}
-        >
+        <div ref={panel} className="panel padded stack-tight">
+            {modeSwitch}
             {mode === "ref" ? (
-                <RefForm item={item} refs={refs} history={history} initialRef={initialRef} from={from} to={to} onDone={onDone} modeSwitch={modeSwitch} />
+                <RefForm item={item} refs={refs} history={history} initialRef={initialRef} from={from} to={to} onDone={onDone} />
             ) : (
-                <CommitsForm item={item} from={from} to={to} onDone={onDone} modeSwitch={modeSwitch} />
+                <CommitsForm item={item} from={from} to={to} onDone={onDone} />
             )}
         </div>
     );
 }
 
 function RefForm({
-    modeSwitch,
     item,
     refs,
     history,
@@ -374,21 +316,13 @@ function RefForm({
     from: string;
     to: string;
     onDone: () => void;
-    modeSwitch: ReactNode;
 }) {
-    const time = useSnapshotTime(item.snapshots).label;
+    const time = useSnapshotTimes(item.snapshots);
     const [ref, setRef] = useState(initialRef && refs.includes(initialRef) ? initialRef : (refs[0] ?? ""));
     const values = history.get(ref) ?? [];
     const [fromOid, setFromOid] = useState(values.some((value) => value.oid === from) ? from : (values.at(-2)?.oid ?? ""));
     const [toOid, setToOid] = useState(values.some((value) => value.oid === to) ? to : (values.at(-1)?.oid ?? ""));
-    if (refs.length === 0) {
-        return (
-            <div className="form-row">
-                {modeSwitch}
-                <span className="empty-inline">No branch or tag has changed between snapshots</span>
-            </div>
-        );
-    }
+    if (refs.length === 0) return <p className="muted">No branch or tag has changed between snapshots</p>;
 
     const changeRef = (next: string) => {
         setRef(next);
@@ -404,40 +338,42 @@ function RefForm({
         }
     };
     const snapshotOf = (name: string) => item.snapshots.find((snapshot) => snapshot.name === name);
-    const valueOptions: PickerOption<string>[] = [...values].reverse().map((value) => {
+    const label = (value: RefValue) => `${shortOid(value.oid)} ${time(value.snapshot)}`;
+    const valueOptions: ComboboxOption[] = [...values].reverse().map((value) => {
         const snapshot = snapshotOf(value.snapshot);
         const change = snapshot?.changes.find((candidate) => candidate.ref === ref);
         const initial = snapshot !== undefined && snapshot === item.snapshots.at(-1);
-        const when = snapshot ? time(snapshot) : "";
         return {
             value: value.oid,
-            text: `${value.oid} ${when}`,
-            label: (
-                <>
-                    <span className="hash">{shortOid(value.oid)}</span> {when}
-                </>
+            label: label(value),
+            search: value.oid,
+            content: (
+                <span className="chips">
+                    <span className="mono">{shortOid(value.oid)}</span> {time(value.snapshot)}
+                    {initial ? <Badge>initial copy</Badge> : change ? <ChangeBadge change={change} /> : null}
+                </span>
             ),
-            chips: initial ? <Badge>initial copy</Badge> : change ? <ChangeBadge change={change} /> : undefined,
         };
     });
+    const same = fromOid !== "" && fromOid === toOid;
     return (
-        <form className="form-row" onSubmit={submit}>
-            {modeSwitch}
-            <div className="field">
-                <span className="field-label">Branch or tag</span>
-                <RefPicker refs={refs} value={ref} defaultBranch={item.default_branch} onChange={changeRef} />
+        <form className="stack-tight" onSubmit={submit}>
+            <FieldGroup legend="What to compare" hideLegend direction="row">
+                <FormField label="Branch or tag">
+                    <RefPicker refs={refs} value={ref} defaultBranch={item.default_branch} onChange={changeRef} />
+                </FormField>
+                <FormField label="From">
+                    <Combobox size="sm" value={fromOid || null} options={valueOptions} onChange={setFromOid} searchFrom={9} />
+                </FormField>
+                <FormField label="To">
+                    <Combobox size="sm" value={toOid || null} options={valueOptions} onChange={setToOid} searchFrom={9} />
+                </FormField>
+            </FieldGroup>
+            <div>
+                <Button type="submit" variant="primary" disabled={!fromOid || !toOid || same} disabledReason={same ? "Pick two different values" : undefined}>
+                    Compare
+                </Button>
             </div>
-            <div className="field">
-                <span className="field-label">From</span>
-                <Picker label="From" value={fromOid} options={valueOptions} onChange={setFromOid} />
-            </div>
-            <div className="field">
-                <span className="field-label">To</span>
-                <Picker label="To" value={toOid} options={valueOptions} onChange={setToOid} />
-            </div>
-            <button type="submit" className="btn primary" disabled={!fromOid || !toOid || fromOid === toOid} title={fromOid === toOid ? "Pick two different values" : undefined}>
-                Compare
-            </button>
         </form>
     );
 }
@@ -461,13 +397,12 @@ async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | 
     }
 }
 
-function CommitsForm({ item, from, to, onDone, modeSwitch }: { item: GithubDetail; from: string; to: string; onDone: () => void; modeSwitch: ReactNode }) {
+function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: string; to: string; onDone: () => void }) {
     const refs = useApi<RefState[]>(repoApi(item.name).refs());
     const [fromText, setFromText] = useState(from);
     const [toText, setToText] = useState(to);
     const [errors, setErrors] = useState<{ from?: string; to?: string }>({});
     const [busy, setBusy] = useState(false);
-    const formId = useId();
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         if (busy) return;
@@ -483,42 +418,31 @@ function CommitsForm({ item, from, to, onDone, modeSwitch }: { item: GithubDetai
         }
     };
     const field = (key: "from" | "to", label: string, value: string, set: (value: string) => void) => (
-        <div className="field grow">
-            <label className="field-label" htmlFor={`${formId}-${key}`}>
-                {label}
-            </label>
-            <input
-                id={`${formId}-${key}`}
-                aria-describedby={errors[key] ? `${formId}-${key}-error` : undefined}
-                className={errors[key] ? "input mono invalid" : "input mono"}
+        <FormField label={label} error={errors[key]}>
+            <TextField
+                mono
                 value={value}
-                onChange={(event) => {
-                    set(event.target.value);
+                onValueChange={(text) => {
+                    set(text);
                     if (errors[key]) setErrors({ ...errors, [key]: undefined });
                 }}
                 placeholder="commit id, branch or tag"
-                spellCheck={false}
-                autoCapitalize="off"
                 autoComplete="off"
                 maxLength={64}
-                aria-invalid={errors[key] ? true : undefined}
             />
-            {errors[key] ? (
-                <span className="form-error" id={`${formId}-${key}-error`}>
-                    {errors[key]}
-                </span>
-            ) : null}
-        </div>
+        </FormField>
     );
     return (
-        <form className="form-row" onSubmit={(event) => void submit(event)} noValidate>
-            {modeSwitch}
-            {field("from", "From", fromText, setFromText)}
-            {field("to", "To", toText, setToText)}
-            <button type="submit" className="btn primary" disabled={busy || !fromText.trim() || !toText.trim()}>
-                {busy ? <Spinner /> : null}
-                Compare
-            </button>
+        <form className="stack-tight" onSubmit={(event) => void submit(event)} noValidate>
+            <FieldGroup legend="What to compare" hideLegend direction="row">
+                {field("from", "From", fromText, setFromText)}
+                {field("to", "To", toText, setToText)}
+            </FieldGroup>
+            <div>
+                <Button type="submit" variant="primary" busy={busy} disabled={!fromText.trim() || !toText.trim()}>
+                    Compare
+                </Button>
+            </div>
         </form>
     );
 }

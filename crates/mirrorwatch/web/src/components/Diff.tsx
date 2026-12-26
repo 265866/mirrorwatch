@@ -1,12 +1,10 @@
 import { getFiletypeFromFileName, getSharedHighlighter, hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
-import { useTheme } from "pergola";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { formatBytes, formatCount, plural } from "../lib/format";
-import { Link } from "../lib/router";
+import { Badge, Button, EmptyState, formatBytes, formatCount, formatNumber, IconButton, IconChevronRight, useMediaQuery, useTheme } from "pergola";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { scrollUnderSticky, stickyHeight } from "../lib/sticky";
 import { asMissingScript } from "./ReloadBoundary";
-import { IconChevronRight, IconFile } from "./icons";
-import { Badge } from "./ui";
+import { IconFile } from "./icons";
 
 export interface LineRange {
     start: number;
@@ -38,21 +36,11 @@ const LINE_TINT_CSS = `
 `;
 
 // Below this width code and diff lines wrap, so a change isn't cut off at the right edge.
-const NARROW = window.matchMedia("(max-width: 600px)");
-
-function useNarrow() {
-    return useSyncExternalStore(
-        (listener) => {
-            NARROW.addEventListener("change", listener);
-            return () => NARROW.removeEventListener("change", listener);
-        },
-        () => NARROW.matches,
-    );
-}
+const NARROW = "(max-width: 600px)";
 
 function useCodeOptions() {
     const { mode } = useTheme();
-    const narrow = useNarrow();
+    const narrow = useMediaQuery(NARROW);
     return useMemo(() => ({ theme: THEMES, themeType: mode, overflow: narrow ? "wrap" : "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [mode, narrow]);
 }
 
@@ -86,7 +74,7 @@ const HIGHLIGHT_MAX = 128_000;
 /** "Showing first 128 kB of 900 kB · Download full file". */
 export function TruncatedNote({ shown, total, downloadHref }: { shown: number; total: number; downloadHref?: string }) {
     return (
-        <p className="notice-line">
+        <p className="truncated muted">
             Showing first {formatBytes(shown)} of {formatBytes(total)}
             {downloadHref ? (
                 <>
@@ -100,13 +88,17 @@ export function TruncatedNote({ shown, total, downloadHref }: { shown: number; t
     );
 }
 
-/** Scrolls the first selected line into view, below the sticky tabs and file bar. */
+/** Scrolls a line of code into view, clear of the tabs, the file's own bar and a few lines more. */
+function showRow(row: Element) {
+    window.scrollTo(0, Math.max(0, row.getBoundingClientRect().top + window.scrollY - stickyHeight() - 100));
+}
+
+/** Scrolls the first selected line into view. */
 function scrollToLine(host: HTMLElement | null, line: number) {
     const root = host?.querySelector("diffs-container")?.shadowRoot ?? host?.shadowRoot;
     const row = root?.querySelector(`[data-line="${line}"]`);
     if (!(row instanceof HTMLElement)) return false;
-    const top = row.getBoundingClientRect().top + window.scrollY - 140;
-    window.scrollTo(0, Math.max(0, top));
+    showRow(row);
     return true;
 }
 
@@ -186,7 +178,7 @@ export function FileView({
                 <pre className="code-preview" aria-hidden="true">
                     {preview.map((line, index) => (
                         <span key={index} className="code-preview-line">
-                            <span className="code-preview-number">{index + 1}</span>
+                            <span className="line-number">{index + 1}</span>
                             {line || " "}
                         </span>
                     ))}
@@ -323,13 +315,13 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
                 const section = document.getElementById(fileId(next.index));
                 const row = next.lines ? section?.querySelector("diffs-container")?.shadowRoot?.querySelector(`[data-line="${next.lines.start}"]`) : null;
                 if (row instanceof HTMLElement) {
-                    window.scrollTo(0, Math.max(0, row.getBoundingClientRect().top + window.scrollY - 160));
+                    showRow(row);
                     window.clearInterval(timer);
                 } else if (!next.lines && section) {
-                    section.scrollIntoView({ block: "start" });
+                    scrollUnderSticky(section);
                     window.clearInterval(timer);
                 } else if (tries > 60) {
-                    section?.scrollIntoView({ block: "start" });
+                    if (section) scrollUnderSticky(section);
                     window.clearInterval(timer);
                 }
             }, 50);
@@ -344,7 +336,7 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
         window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + (next ? anchorHash(index, lines) : ""));
     };
 
-    if (files.length === 0) return <p className="empty card">No changes</p>;
+    if (files.length === 0) return <EmptyState title="No changes" />;
     const plain = patch.length > HIGHLIGHT_MAX;
     const toggle = (index: number) =>
         setOpen((previous) => {
@@ -363,15 +355,15 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
                                 <span className="diff-mark" data-type={file.type} title={STATUS[file.type]}>
                                     {MARK[file.type]}
                                 </span>
-                                <span className="mono diff-file-path">
+                                <span className="diff-file-path">
                                     <PathName path={file.name} />
                                 </span>
                                 {isBinary(file) ? (
                                     <span className="faint">binary</span>
                                 ) : (
                                     <span className="diff-file-counts">
-                                        {counts[index]?.added ? <span className="added num">+{counts[index]?.added}</span> : null}
-                                        {counts[index]?.removed ? <span className="removed num">−{counts[index]?.removed}</span> : null}
+                                        {counts[index]?.added ? <span className="added">+{counts[index]?.added}</span> : null}
+                                        {counts[index]?.removed ? <span className="removed">−{counts[index]?.removed}</span> : null}
                                     </span>
                                 )}
                             </a>
@@ -385,21 +377,21 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
             {/* The summary spans the full width, so the file list and the first diff start on one line. */}
             {showTotals || files.length > 1 || truncated || plain ? (
                 <div className="diff-summary-head">
-                    <span className="strong">{files.length === 1 ? "1 file" : `${formatCount(files.length)} files`}</span>
-                    {showTotals && totals.added ? <span className="added num">+{formatCount(totals.added)}</span> : null}
-                    {showTotals && totals.removed ? <span className="removed num">−{formatCount(totals.removed)}</span> : null}
-                    {truncated ? <span className="tone-warning">showing the first 2.1 MB</span> : null}
+                    <strong>{formatCount(files.length, "file")}</strong>
+                    {showTotals && totals.added ? <span className="added">+{formatNumber(totals.added)}</span> : null}
+                    {showTotals && totals.removed ? <span className="removed">−{formatNumber(totals.removed)}</span> : null}
+                    {truncated ? <span className="warning">showing the first 2.1 MB</span> : null}
                     {plain ? <span className="faint">plain text: over 128 kB</span> : null}
                     {files.length > 1 && !plain ? (
                         <span className="diff-summary-actions">
                             {open.size === files.length ? (
-                                <button type="button" className="btn sm" onClick={() => setOpen(new Set())}>
+                                <Button size="sm" onClick={() => setOpen(new Set())}>
                                     Collapse all
-                                </button>
+                                </Button>
                             ) : (
-                                <button type="button" className="btn sm" onClick={() => setOpen(new Set(files.map((_, index) => index)))}>
+                                <Button size="sm" onClick={() => setOpen(new Set(files.map((_, index) => index)))}>
                                     Expand all
-                                </button>
+                                </Button>
                             )}
                         </span>
                     ) : null}
@@ -407,9 +399,9 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
             ) : null}
             <div className={fileList ? "diff-grid with-files" : "diff-grid"}>
                 {fileList}
-            <div className="diff-body">
+                <div className="diff-body">
                 {plain ? (
-                    <div className="card">
+                    <div className="panel">
                         <PlainPatch patch={patch} />
                     </div>
                 ) : (
@@ -427,7 +419,7 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
                         />
                     ))
                 )}
-            </div>
+                </div>
             </div>
         </div>
     );
@@ -528,11 +520,11 @@ function DiffFile({
     const deleted = file.type === "deleted";
     const whole = deleted || file.type === "new";
     return (
-        <section className="card diff-file" id={id} aria-label={file.name}>
-            <div className={open ? "diff-file-head open" : "diff-file-head"}>
+        <section className="panel diff-file" id={id} aria-label={file.name}>
+            <div className="diff-file-head">
                 <button type="button" className="diff-file-toggle" aria-expanded={open} onClick={onToggle}>
-                    <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                    <span className="diff-file-name mono">
+                    <IconChevronRight size={14} className="chevron" />
+                    <span className="diff-file-name">
                         {file.prevName && file.prevName !== file.name ? <span className="faint">{file.prevName} → </span> : null}
                         <PathName path={file.name} />
                     </span>
@@ -540,20 +532,18 @@ function DiffFile({
                     {binary ? <Badge>binary</Badge> : null}
                     <span className="diff-file-counts">
                         {binary ? null : whole ? (
-                            <span className={deleted ? "removed num" : "added num"}>{plural(lines.added + lines.removed, "line")}</span>
+                            <span className={deleted ? "removed" : "added"}>{formatCount(lines.added + lines.removed, "line")}</span>
                         ) : (
                             <>
-                                {lines.added ? <span className="added num">+{formatCount(lines.added)}</span> : null}
-                                {lines.removed ? <span className="removed num">−{formatCount(lines.removed)}</span> : null}
+                                {lines.added ? <span className="added">+{formatNumber(lines.added)}</span> : null}
+                                {lines.removed ? <span className="removed">−{formatNumber(lines.removed)}</span> : null}
                             </>
                         )}
                     </span>
                     {open ? null : <span className="diff-file-show">Show</span>}
                 </button>
                 {links ? (
-                    <Link className="btn icon sm ghost" href={links.view(file.name, deleted)} title={deleted ? "View the file before this change" : "View the file at this commit"} aria-label={`View ${file.name}`}>
-                        <IconFile size={14} />
-                    </Link>
+                    <IconButton size="sm" href={links.view(file.name, deleted)} label={`View ${file.name}`} title={deleted ? "View the file before this change" : "View the file at this commit"} icon={<IconFile size={14} />} />
                 ) : null}
             </div>
             {open ? (
@@ -572,7 +562,7 @@ function DiffFile({
 /** An image shows itself from the raw file; any other binary file says so. */
 function BinaryPreview({ file, links }: { file: FileDiffMetadata; links?: DiffLinks }) {
     const deleted = file.type === "deleted";
-    if (!links || !IMAGE.test(file.name)) return <p className="empty">Binary file</p>;
+    if (!links || !IMAGE.test(file.name)) return <EmptyState look="line" title="Binary file" />;
     const raw = links.raw(file.name, deleted);
     return (
         <div className="binary-preview">
@@ -587,7 +577,7 @@ function BinaryPreview({ file, links }: { file: FileDiffMetadata; links?: DiffLi
 export function TextDiff({ name, before, after }: { name: string; before: string; after: string }) {
     const options = useCodeOptions();
     useHighlighter(name, before !== after);
-    if (before === after) return <p className="empty">Same text</p>;
+    if (before === after) return <EmptyState look="line" title="Same text" />;
     return (
         <div className="code-host">
             <MultiFileDiff

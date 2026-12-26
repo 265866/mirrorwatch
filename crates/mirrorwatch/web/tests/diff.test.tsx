@@ -73,7 +73,7 @@ for (const error of [new RangeError("bad table"), new TypeError("x is not a func
             broken = error;
             const said = await show(view);
             expect(said).toContain("Something went wrong in this view.");
-            expect(said).toContain("Reload");
+            expect(document.querySelector("button")?.textContent).toBe("Reload");
             expect(said).not.toContain("updated");
         });
 

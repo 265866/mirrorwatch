@@ -1,5 +1,5 @@
+import { Button, ErrorState } from "pergola";
 import { Component, type ReactNode } from "react";
-import { IconCircleAlert } from "./icons";
 
 /** A script of this build that the server didn't give. */
 export class MissingScript extends Error {}
@@ -25,18 +25,17 @@ export class ReloadBoundary extends Component<{ children: ReactNode }, { error: 
 
     override render() {
         if (!this.state.failed) return this.props.children;
+        const missing = this.state.error instanceof MissingScript;
         return (
-            <div className="error-state" role="alert">
-                <IconCircleAlert size={15} />
-                <span>
-                    {this.state.error instanceof MissingScript
-                        ? "This view couldn't load. mirrorwatch may have been updated since you opened the page."
-                        : "Something went wrong in this view."}
-                </span>
-                <button type="button" className="btn sm" onClick={() => window.location.reload()}>
-                    Reload
-                </button>
-            </div>
+            <ErrorState
+                title={missing ? "This view couldn't load" : "Something went wrong in this view."}
+                error={missing ? "mirrorwatch may have been updated since you opened the page." : undefined}
+                action={
+                    <Button size="sm" onClick={() => window.location.reload()}>
+                        Reload
+                    </Button>
+                }
+            />
         );
     }
 }

@@ -1,17 +1,14 @@
-import type { ReactNode } from "react";
+import { Badge, DataTable, EmptyState, ErrorState, IconButton, IconX, Pagination, RelativeTime, Section, type TableColumn } from "pergola";
 import { repoApi } from "../../api/client";
 import type { Commit, Log } from "../../api/types";
-import { IconChevronLeft, IconChevronRight, IconX } from "../../components/icons";
-import { Empty, ErrorState, Meta, SkeletonList, When } from "../../components/ui";
 import { shortOid } from "../../lib/format";
-import { hrefWithParams, Link, useLocation, withQuery } from "../../lib/router";
+import { hrefWithParams, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useApi } from "../../lib/useApi";
+import { retryOf, useApi } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 import { Pickers, useSelection } from "./selection";
 
 const PAGE = 50;
-
 
 export function CommitsTab({ item }: { item: GithubDetail }) {
     const selection = useSelection(item);
@@ -20,88 +17,68 @@ export function CommitsTab({ item }: { item: GithubDetail }) {
     const skip = Math.max(0, Number(params.get("skip") ?? 0) || 0);
     const log = useApi<Log>(selection.oid ? repoApi(item.name).log(selection.oid, skip, path) : null);
     const page = log.data;
-    const base = itemHref("github", item.name);
     return (
         <>
             <div className="toolbar">
                 <Pickers item={item} selection={selection} resetOnChange={["skip"]} />
                 {path ? (
-                    <span className="filter-chip">
-                        <span className="faint">History of</span>
-                        <span className="mono">{path}</span>
-                        <Link className="btn icon sm ghost" href={hrefWithParams({ path: null, skip: null })} aria-label="Show every commit" title="Show every commit">
-                            <IconX size={13} />
-                        </Link>
+                    <span className="path-filter">
+                        <Badge mono title={`Commits that changed ${path}`}>
+                            History of {path}
+                        </Badge>
+                        <IconButton size="sm" label="Show every commit" icon={<IconX size={13} />} href={hrefWithParams({ path: null, skip: null })} />
                     </span>
                 ) : null}
             </div>
-            {selection.error ? <ErrorState message={selection.error} status={selection.errorStatus} onRetry={selection.retry} /> : null}
-            <section className="list commit-list" aria-label="Commits" aria-busy={(!page && !log.error) || undefined}>
-                {log.error && !page ? (
-                    <ErrorState message={log.error} status={log.errorStatus} onRetry={log.reload} />
-                ) : !page ? (
-                    selection.error ? null : <SkeletonList rows={10} />
-                ) : page.commits.length === 0 ? (
-                    <Empty>{path ? `No commits changed ${path}` : "No commits"}</Empty>
-                ) : (
-                    page.commits.map((commit) => (
-                        <CommitRow
-                            key={commit.oid}
-                            commit={commit}
-                            href={withQuery(`${base}/commit/${commit.oid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}
-                        />
-                    ))
-                )}
-            </section>
+            {selection.error ? <ErrorState error={selection.error} onRetry={selection.retry} /> : null}
+            {selection.error && !page ? null : (
+                <Section aria-label="Commits">
+                    <CommitTable
+                        label="Commits"
+                        commits={page?.commits ?? []}
+                        hrefOf={(commit) => withQuery(`${itemHref("github", item.name)}/commit/${commit.oid}`, { snapshot: params.get("snapshot"), ref: params.get("ref"), path })}
+                        loading={!page && !log.error}
+                        error={page ? null : log.error}
+                        onRetry={retryOf(log)}
+                        empty={path ? `No commits changed ${path}` : "No commits"}
+                    />
+                </Section>
+            )}
             {page && (skip > 0 || page.more) ? (
-                <nav className="pager" aria-label="Pages">
-                    <span className="num faint">
-                        {skip + 1}–{skip + page.commits.length}
-                    </span>
-                    <PageLink enabled={skip > 0} href={hrefWithParams({ skip: Math.max(0, skip - PAGE) || null })}>
-                        <IconChevronLeft size={14} />
-                        Newer
-                    </PageLink>
-                    <PageLink enabled={page.more} href={hrefWithParams({ skip: skip + page.commits.length })}>
-                        Older
-                        <IconChevronRight size={14} />
-                    </PageLink>
-                </nav>
+                <Pagination
+                    label="Pages"
+                    range={`${skip + 1}–${skip + page.commits.length}`}
+                    newer={skip > 0 ? { href: hrefWithParams({ skip: Math.max(0, skip - PAGE) || null }) } : null}
+                    older={page.more ? { href: hrefWithParams({ skip: skip + page.commits.length }) } : null}
+                />
             ) : null}
         </>
     );
 }
 
-function PageLink({ enabled, href, children }: { enabled: boolean; href: string; children: ReactNode }) {
-    if (!enabled) {
-        return (
-            <button type="button" className="btn sm" disabled>
-                {children}
-            </button>
-        );
-    }
-    return (
-        <Link className="btn sm" href={href} scroll="top">
-            {children}
-        </Link>
-    );
-}
+const COLUMNS: TableColumn<Commit>[] = [
+    { id: "subject", header: "Subject", width: "4fr", cell: (commit) => commit.subject, card: { line: 1 } },
+    { id: "author", header: "Author", kind: "muted", width: "116px", cell: (commit) => commit.author, card: { line: 2 } },
+    { id: "commit", header: "Commit", kind: "code", width: "64px", cell: (commit) => shortOid(commit.oid), card: { line: 2, side: "end" } },
+    { id: "date", header: "Date", kind: "muted", width: "76px", cell: (commit) => <RelativeTime at={commit.authored_at} />, card: { line: 1, side: "end" } },
+];
 
-/** One line: the subject, then author and hash, then the date in its own right-aligned column. */
-export function CommitRow({ commit, href, badge }: { commit: Commit; href: string; badge?: ReactNode }) {
+const rowKey = (commit: Commit) => commit.oid;
+
+/** One line per commit: the subject, which opens it, then who, which and when. */
+export function CommitTable({ label, commits, hrefOf, loading, error, onRetry, empty }: { label: string; commits: readonly Commit[]; hrefOf: (commit: Commit) => string; loading?: boolean; error?: string | null; onRetry?: () => void; empty?: string }) {
     return (
-        <Link className="list-row commit-row" href={href} data-row>
-            <span className="commit-subject">
-                <span className="commit-subject-text">{commit.subject}</span>
-                {badge}
-            </span>
-            <Meta className="commit-meta">
-                <span className="commit-author">{commit.author}</span>
-                <span className="hash">{shortOid(commit.oid)}</span>
-            </Meta>
-            <span className="commit-date">
-                <When at={commit.authored_at} />
-            </span>
-        </Link>
+        <DataTable
+            label={label}
+            columns={COLUMNS}
+            rows={commits}
+            rowKey={rowKey}
+            rowState={(commit) => ({ href: hrefOf(commit) })}
+            loading={loading}
+            loadingRows={10}
+            error={error}
+            onRetry={onRetry}
+            empty={empty ? <EmptyState look="line" title={empty} /> : undefined}
+        />
     );
 }

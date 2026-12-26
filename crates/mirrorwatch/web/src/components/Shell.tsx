@@ -1,4 +1,4 @@
-import { AppShell, ConfirmHost, IconBell, IconButton, IconKeyboard, IconLayout, IconList, IconSettings, type NavItem, Page as PergolaPage, RouteFocus, type Shortcut, ShortcutSheet, ToastHost, useShortcuts } from "pergola";
+import { AppShell, ConfirmHost, IconBell, IconButton, IconKeyboard, IconLayout, IconList, IconSettings, type NavItem, RouteFocus, type Shortcut, ShortcutSheet, ToastHost, useShortcuts } from "pergola";
 import { useState, type ReactNode } from "react";
 import { unseenCount, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
@@ -74,19 +74,5 @@ export function Shell({ children }: { children: ReactNode }) {
         >
             {children}
         </AppShell>
-    );
-}
-
-export interface Crumb {
-    href: string;
-    label: string;
-}
-
-/** The pages that haven't moved to Pergola's `Page` yet. */
-export function Page({ title, crumbs, updatedAt, refreshing, onRefresh, actions, head, children }: { title: string; crumbs?: Crumb[]; updatedAt?: number | null; refreshing?: boolean; onRefresh?: () => void; actions?: ReactNode; head?: ReactNode; bar?: ReactNode; children: ReactNode }) {
-    return (
-        <PergolaPage title={title} crumbs={crumbs} updatedAt={updatedAt} refreshing={refreshing} onRefresh={onRefresh} stripEnd={actions} headline={head ?? <></>} documentTitle={title === "Overview" ? "mirrorwatch" : undefined}>
-            {children}
-        </PergolaPage>
     );
 }
