@@ -42,7 +42,7 @@ GitHub's 60 API requests an hour, and without the gated models Hugging Face hold
   and every ref change, release, model revision, stored file, alert and pass, ready for a
   dashboard to read.
 
-[![The dashboard's overview with invented data: six watched items, one repository taken down by a DMCA notice, one model failing its checks, and the data disk's free space](docs/screenshots/overview-desktop.png)](docs/usage.md#screenshots)
+[![The dashboard's overview with invented data: eight watched items, one repository taken down by a DMCA notice, one deleted, two items failing their checks, and the data disk's free space](docs/screenshots/overview-desktop.png)](docs/usage.md#screenshots)
 
 The [screenshots](docs/usage.md#screenshots) show every page of the dashboard, on a desktop and a
 phone, with invented data.
