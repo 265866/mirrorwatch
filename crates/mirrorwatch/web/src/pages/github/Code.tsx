@@ -153,8 +153,8 @@ export function CodeTab({ item }: { item: GithubDetail }) {
     const archive = selection.oid ? repo.archive(selection.oid) : undefined;
     const { shown } = view;
     let body: ReactNode;
-    if (!selection.oid) {
-        body = selection.error ? null : <Placeholder />;
+    if (!selection.oid && selection.error) {
+        body = null;
     } else if (shown?.kind === "blob") {
         body = <Blob name={item.name} oid={shown.oid} path={shown.path} view={shown.data} />;
     } else if (shown) {
@@ -164,6 +164,8 @@ export function CodeTab({ item }: { item: GithubDetail }) {
                 <Tree entries={shown.data} path={shown.path} hrefWith={hrefWith} />
             </>
         );
+    } else if (!selection.oid) {
+        body = <Placeholder />;
     } else if (file) {
         body = <Blob name={item.name} oid={selection.oid} path={file} view={null} failure={view.failed ? view.read : undefined} />;
     } else {

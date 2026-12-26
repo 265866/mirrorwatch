@@ -34,6 +34,15 @@ export const word =
     (value, at) =>
         words.find((one) => one === value) ?? (typeof value === "string" && other !== undefined ? other : refuse(at, words.join(" or ")));
 
+/** An answer that names what it is about. One about something else counts as a failed read, whatever else it holds. */
+export const about =
+    <T>(shape: Shape<T>, what: string, isAsked: (answer: T) => boolean): Shape<T> =>
+    (value, at) => {
+        const answer = shape(value, at);
+        if (!isAsked(answer)) throw new BadAnswer(`The service answered about something other than ${what}`);
+        return answer;
+    };
+
 /** An object with at least these fields. The others pass as they are, so the service can add some. */
 export const object =
     <T>(fields: { [K in keyof T]-?: Shape<T[K]> }): Shape<T> =>

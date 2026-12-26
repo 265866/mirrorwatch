@@ -148,6 +148,109 @@ test("what is typed while a note is saved stays an edit", async () => {
     expect(field("Note for owner/tool")).toBeNull();
 });
 
+test("an item on its way off the list can't be edited", async () => {
+    const removal = held<unknown>(null);
+    answers["DELETE /api/watchlist/github/owner/tool"] = removal;
+    await press("Stop watching owner/tool");
+    await press("Edit the note for owner/tool");
+    expect(field("Note for owner/tool")).toBeNull();
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Keep releases for owner/tool"]')?.click());
+    await removal.release("no room");
+    expect(writes).toHaveLength(1);
+    await press("Edit the note for owner/tool");
+    expect(field("Note for owner/tool")).not.toBeNull();
+    await key(field("Note for owner/tool"), "Escape");
+});
+
+test("Undo restores what another device changed, and an edit keeps it", async () => {
+    list = [{ ...TOOL, note: "updated elsewhere", releases: false }, { ...OTHER, note: "also updated" }];
+    await press("Stop watching owner/tool");
+    await act(async () => undo()[0]?.click());
+    await settle();
+    expect(writes.at(-1)?.body).toEqual({ ...TOOL, note: "updated elsewhere", releases: false });
+    answers["PUT /api/watchlist/github/owner/other"] = DONE;
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Keep releases for owner/other"]')?.click());
+    await settle();
+    expect(writes.at(-1)?.body).toEqual({ note: "also updated", releases: false });
+});
+
+test("a change whose answer was lost is what Undo restores", async () => {
+    const lost = held<unknown>(null);
+    answers["PUT /api/watchlist/github/owner/tool"] = () => {
+        list = [{ ...TOOL, releases: false }, OTHER];
+        return lost();
+    };
+    await act(async () => document.querySelector<HTMLElement>('[aria-label="Keep releases for owner/tool"]')?.click());
+    await press("Stop watching owner/tool");
+    await lost.release("the line dropped");
+    await settle();
+    await act(async () => undo()[0]?.click());
+    await settle();
+    expect(writes.at(-1)).toEqual({ to: "POST /api/watchlist", body: { ...TOOL, releases: false } });
+});
+
+test("a removal whose answer was lost still offers Undo", async () => {
+    answers["DELETE /api/watchlist/github/owner/tool"] = () => {
+        deleted("owner/tool");
+        return "the line dropped";
+    };
+    await press("Stop watching owner/tool");
+    expect(watched("owner/tool")).toBe(false);
+    expect(undo()).toHaveLength(1);
+    await go("/settings");
+});
+
+test("a note goes back to the old text also after a save whose answer was lost", async () => {
+    answers["PUT /api/watchlist/github/owner/tool"] = "the line dropped";
+    await press("Edit the note for owner/tool");
+    await type(field("Note for owner/tool"), "new");
+    await key(field("Note for owner/tool"), "Enter");
+    answers["PUT /api/watchlist/github/owner/tool"] = DONE;
+    await type(field("Note for owner/tool"), "A tool");
+    await key(field("Note for owner/tool"), "Enter");
+    expect(writes.map(({ body }) => (body as WatchlistEntry).note)).toEqual(["new", "A tool"]);
+});
+
+/** Types a name that exists on GitHub, and waits for the lookup. */
+const enter = async (name: string) => {
+    answers[`/api/lookup?${new URLSearchParams({ name })}`] = { github: "found", huggingface: "missing" };
+    await type(field("Repository or model to add"), name);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+};
+
+test("an add that ends while the next one is typed leaves that alone", async () => {
+    await enter("owner/first");
+    const adding = held<unknown>(null);
+    answers["POST /api/watchlist"] = adding;
+    await press("Add owner/first");
+    await enter("owner/second");
+    await type(field("Note"), "second entry");
+    await adding.release(added({ kind: "github", name: "owner/first", note: null, releases: true }));
+    expect(watched("owner/first")).toBe(true);
+    expect(field("Repository or model to add")?.value).toBe("owner/second");
+    expect(field("Note")?.value).toBe("second entry");
+});
+
+test("an add that fails while the next one is typed says which one", async () => {
+    await enter("owner/third");
+    const adding = held<unknown>(null);
+    answers["POST /api/watchlist"] = adding;
+    await press("Add owner/third");
+    await enter("owner/fourth");
+    await adding.release("no room for it");
+    expect(words()).toContain("owner/third · Couldn't watch it: no room for it");
+    expect(field("Repository or model to add")?.value).toBe("owner/fourth");
+});
+
+test("an answer about another item than the one added isn't taken", async () => {
+    await enter("owner/fifth");
+    answers["POST /api/watchlist"] = () => added({ kind: "github", name: "owner/stray", note: null, releases: true });
+    list = TWO.entries;
+    await press("Add owner/fifth");
+    expect(words()).toContain("something other than owner/fifth");
+    expect(field("Repository or model to add")?.value).toBe("owner/fifth");
+});
+
 test("an add that ends on another page leaves that page open, and says what came of it", async () => {
     Object.assign(answers, { "/api/lookup?name=owner%2Fnew": { github: "found", huggingface: "missing" } });
     await go("/settings");

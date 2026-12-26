@@ -91,9 +91,9 @@ function itemPath(kind: Kind, name: string) {
 export function repoApi(name: string) {
     const base = itemPath("github", name);
     return {
-        refs: (snapshot?: string) => ({ path: snapshot ? `${base}/refs?${query({ snapshot })}` : `${base}/refs`, shape: shapes.refs }),
-        tree: (oid: string, path: string) => ({ path: `${base}/tree?${query({ oid, path })}`, shape: shapes.tree }),
-        blob: (oid: string, path: string) => ({ path: `${base}/blob?${query({ oid, path })}`, shape: shapes.blob }),
+        refs: (snapshot: string) => ({ path: `${base}/refs?${query({ snapshot })}`, shape: shapes.refs }),
+        tree: (oid: string, path: string) => ({ path: `${base}/tree?${query({ oid, path })}`, shape: shapes.tree(path) }),
+        blob: (oid: string, path: string) => ({ path: `${base}/blob?${query({ oid, path })}`, shape: shapes.blob(path) }),
         log: (oid: string, skip: number, path?: string | null) => ({ path: `${base}/log?${query(path ? { oid, skip, path } : { oid, skip })}`, shape: shapes.log }),
         commit: (oid: string) => ({ path: `${base}/commit?${query({ oid })}`, shape: shapes.patch }),
         compare: (from: string, to: string) => ({ path: `${base}/compare?${query({ from, to })}`, shape: shapes.compare }),
@@ -125,16 +125,17 @@ export const api = {
     alerts: { path: "/api/alerts", shape: shapes.alerts } satisfies Endpoint<Alerts>,
     watchlist: { path: "/api/watchlist", shape: shapes.watchlist } satisfies Endpoint<Watchlist>,
     storage: { path: "/api/storage", shape: shapes.storage } satisfies Endpoint<Storage>,
-    item: (kind: Kind, name: string): Endpoint<ItemDetail> => ({ path: itemPath(kind, name), shape: shapes.itemDetail(kind) }),
+    item: (kind: Kind, name: string): Endpoint<ItemDetail> => ({ path: itemPath(kind, name), shape: shapes.itemDetail(kind, name) }),
     /** Where `owner/name` exists, to pick the kind when adding. */
     lookup: (name: string): Endpoint<Lookup> => ({ path: `/api/lookup?${query({ name })}`, shape: shapes.lookup }),
     startPass: () => send("POST", "/api/passes", {}),
-    addEntry: (entry: WatchlistEntry) => request("POST", { path: "/api/watchlist", shape: shapes.watchlistEntry }, entry),
+    addEntry: (entry: WatchlistEntry) => request("POST", { path: "/api/watchlist", shape: shapes.addedEntry(entry) }, entry),
     editEntry: (kind: Kind, name: string, change: { note: string | null; releases: boolean }) => send("PUT", `/api/watchlist/${kind}/${namePath(name)}`, change),
     removeEntry: (kind: Kind, name: string) => send("DELETE", `/api/watchlist/${kind}/${namePath(name)}`),
     saveSettings: (settings: Settings) => send("PUT", "/api/settings", settings),
     saveStorage: (settings: StorageSettings) => send("PUT", "/api/storage", settings),
-    checkItem: (kind: Kind, name: string) => send("POST", `${itemPath(kind, name)}/check`, {}),
+    /** Asks for a check. The answer names the request, and the item says how the check for it ended. */
+    checkItem: (kind: Kind, name: string) => request("POST", { path: `${itemPath(kind, name)}/check`, shape: shapes.checkRequest }, {}),
     markAlertsSeen: (through: number) => request("PUT", { path: "/api/alerts/seen", shape: shapes.alertsSeen }, { through }),
 };
 

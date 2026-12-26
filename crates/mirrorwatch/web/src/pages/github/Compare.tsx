@@ -386,7 +386,7 @@ async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | 
     if (!text) return { error: "Enter a commit, branch or tag" };
     const byName = refs?.find((ref) => ref.ref === text || refName(ref.ref) === text);
     if (byName) return { oid: byName.oid };
-    if (!HEX.test(text)) return { error: `No branch or tag named ${text}` };
+    if (!HEX.test(text)) return { error: refs ? `No branch or tag named ${text}` : "The branches and tags aren't here yet" };
     try {
         const resolved = await get(repoApi(item.name).resolve(text), signal);
         return { oid: resolved.oid };
@@ -398,7 +398,8 @@ async function resolveRev(item: GithubDetail, input: string, refs: RefState[] | 
 }
 
 function CommitsForm({ item, from, to, onDone }: { item: GithubDetail; from: string; to: string; onDone: () => void }) {
-    const refs = useRead(repoApi(item.name).refs());
+    const newest = item.snapshots[0]?.name;
+    const refs = useRead(newest ? repoApi(item.name).refs(newest) : null);
     const [fromText, setFromText] = useState(from);
     const [toText, setToText] = useState(to);
     const [errors, setErrors] = useState<{ from?: string; to?: string }>({});

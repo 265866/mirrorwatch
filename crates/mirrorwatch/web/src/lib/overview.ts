@@ -26,8 +26,7 @@ export async function runPassNow() {
     if (passRequested.get()) return;
     passRequested.set(true);
     try {
-        await overview.reload();
-        const before = overview.get()?.last_pass ?? null;
+        const { last_pass: before } = await overview.fresh();
         await api.startPass();
         const deadline = Date.now() + 30 * 60_000;
         while (Date.now() < deadline) {

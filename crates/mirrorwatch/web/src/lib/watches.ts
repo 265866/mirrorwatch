@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import { api, errorText } from "../api/client";
-import type { Kind, WatchlistEntry } from "../api/types";
+import type { WatchlistEntry } from "../api/types";
 import { changed, resource } from "./data";
 import { overview } from "./overview";
 import { inTurn, isOpen, session } from "./session";
@@ -12,8 +12,8 @@ export const watchlist = resource(api.watchlist);
 
 export interface NoteDraft {
     text: string;
-    /** The note when its editor opened. */
-    was: string | null;
+    /** The note the service last said it holds, or nothing after a save that failed, which may have reached it. */
+    was?: string | null;
     /** The text on its way to the service, the newest of several. */
     sent: { text: string } | null;
     error: string | null;
@@ -40,7 +40,9 @@ export const useWork = work.use;
 const SAVED_MS = 1800;
 const nameless: Work = {};
 
-export function entryKey(entry: { kind: Kind; name: string }) {
+type Item = Pick<WatchlistEntry, "kind" | "name">;
+
+export function entryKey(entry: Item) {
     return `${entry.kind}:${entry.name.toLowerCase()}`;
 }
 
@@ -54,8 +56,17 @@ function update(key: string, change: Work) {
     work.set(all);
 }
 
-/** The entry as the service last confirmed it. Changes to it are made one after another, so none sends an older value back. */
-const confirmed = (entry: WatchlistEntry) => watchlist.get()?.entries.find((one) => entryKey(one) === entryKey(entry)) ?? entry;
+/** The entry as the service holds it now, or nothing when it isn't watched. */
+const held = async (entry: WatchlistEntry) => (await watchlist.fresh()).entries.find((one) => entryKey(one) === entryKey(entry));
+
+/** Writes what `change` makes of the entry as the service holds it now. */
+async function rewrite(entry: WatchlistEntry, change: Partial<WatchlistEntry>) {
+    const now = await held(entry);
+    if (!now) throw new Error("It isn't watched any more");
+    const next = { ...now, ...change };
+    await api.editEntry(entry.kind, entry.name, { note: next.note, releases: next.releases });
+    return next;
+}
 
 /** Shows the entry as a write has left it, or gone, and reads what else that changed. */
 function confirm(entry: WatchlistEntry, next: WatchlistEntry | null) {
@@ -69,26 +80,30 @@ function confirm(entry: WatchlistEntry, next: WatchlistEntry | null) {
 }
 
 /** A failed write may still have reached the service, so the list is read again. */
-function report(entry: WatchlistEntry, what: string, error: unknown) {
+function report(entry: Item, what: string, error: unknown) {
     toastItem({ label: entry.name, href: itemHref(entry.kind, entry.name) }, `${what}: ${errorText(error)}`, "danger");
     watchlist.changed();
 }
 
-/** Puts an item on the watchlist, or back on it. Says whether it is there now. A second press while it runs does nothing. */
-export async function watch(entry: WatchlistEntry, shownOn: string): Promise<boolean> {
-    const key = entryKey(entry);
+/**
+ * Puts an item on the watchlist, or back on it, as `compose` says in its turn. Says whether it is there
+ * now. A second press while it runs does nothing. A failure is said in a toast unless `isShown`, when it
+ * comes, says that it shows in its own place.
+ */
+export async function watch(item: Item, compose: () => WatchlistEntry | Promise<WatchlistEntry>, isShown = () => false): Promise<boolean> {
+    const key = entryKey(item);
     if (at(key).moving) return false;
     update(key, { moving: "adding", failed: undefined });
     return inTurn(key, async () => {
         try {
-            const added = await api.addEntry(entry);
+            const added = await api.addEntry(await compose());
             update(key, { moving: undefined, removed: undefined });
-            confirm(entry, added);
+            confirm(added, added);
             return true;
         } catch (error) {
             update(key, { moving: undefined, failed: errorText(error) });
-            if (isOpen(shownOn)) watchlist.changed();
-            else report(entry, "Couldn't watch it", error);
+            if (isShown()) watchlist.changed();
+            else report(item, "Couldn't watch it", error);
             return false;
         }
     });
@@ -104,15 +119,21 @@ export function stopWatching(entry: WatchlistEntry) {
     if (at(key).moving) return;
     update(key, { moving: "removing" });
     void inTurn(key, async () => {
-        const removed = confirmed(entry);
+        let removed: WatchlistEntry | undefined;
         try {
+            removed = await held(entry);
             await api.removeEntry(entry.kind, entry.name);
-            update(key, { moving: undefined, note: undefined, removed });
-            confirm(entry, null);
         } catch (error) {
-            update(key, { moving: undefined });
-            report(entry, "Couldn't stop watching", error);
+            // It may be gone all the same, when only the answer was lost.
+            const isGone = removed !== undefined && (await held(entry).then((now) => now === undefined, () => false));
+            if (!isGone) {
+                update(key, { moving: undefined });
+                report(entry, "Couldn't stop watching", error);
+                return;
+            }
         }
+        update(key, { moving: undefined, removed });
+        confirm(entry, null);
     });
 }
 
@@ -121,11 +142,10 @@ export function keepReleases(entry: WatchlistEntry, releases: boolean) {
     if (at(key).moving || at(key).releases !== undefined) return;
     update(key, { releases, saved: undefined });
     void inTurn(key, async () => {
-        const before = confirmed(entry);
         try {
-            await api.editEntry(entry.kind, entry.name, { note: before.note, releases });
+            const next = await rewrite(entry, { releases });
             update(key, { releases: undefined, saved: true });
-            confirm(entry, { ...before, releases });
+            confirm(entry, next);
             setTimeout(() => update(key, { saved: undefined }), SAVED_MS);
         } catch (error) {
             update(key, { releases: undefined });
@@ -134,8 +154,10 @@ export function keepReleases(entry: WatchlistEntry, releases: boolean) {
     });
 }
 
+/** Opens the editor of an item's note, unless the item is on its way off the list, which would take the text along. */
 export function editNote(entry: WatchlistEntry) {
-    if (!at(entryKey(entry)).note) update(entryKey(entry), { note: { text: entry.note ?? "", was: entry.note, sent: null, error: null } });
+    const { moving, note } = at(entryKey(entry));
+    if (!moving && !note) update(entryKey(entry), { note: { text: entry.note ?? "", was: entry.note, sent: null, error: null } });
 }
 
 export function typeNote(key: string, text: string) {
@@ -155,7 +177,7 @@ export function saveNote(entry: WatchlistEntry) {
     const draft = at(key).note;
     if (!draft || draft.sent?.text === draft.text) return;
     const { text } = draft;
-    if (draft.sent === null && noteOf(text) === confirmed(entry).note) {
+    if (draft.sent === null && noteOf(text) === draft.was) {
         dropNote(key);
         return;
     }
@@ -167,14 +189,13 @@ export function saveNote(entry: WatchlistEntry) {
         if (!now) return;
         const isLast = now.sent === mine && now.text === text;
         if (isLast && error === null) dropNote(key);
-        else update(key, { note: { ...now, sent: now.sent === mine ? null : now.sent, error: isLast ? error : now.error } });
+        else update(key, { note: { ...now, was: error === null ? noteOf(text) : undefined, sent: now.sent === mine ? null : now.sent, error: isLast ? error : now.error } });
     };
     void inTurn(key, async () => {
-        const before = confirmed(entry);
         try {
-            await api.editEntry(entry.kind, entry.name, { note: noteOf(text), releases: before.releases });
+            const next = await rewrite(entry, { note: noteOf(text) });
             settle(null);
-            confirm(entry, { ...before, note: noteOf(text) });
+            confirm(entry, next);
         } catch (error) {
             settle(errorText(error));
             if (!isOpen("/watchlist")) report(entry, "Couldn't save the note", error);

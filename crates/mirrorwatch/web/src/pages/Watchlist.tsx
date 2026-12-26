@@ -104,6 +104,8 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
     const [armed, setArmed] = useState(false);
     const [queued, setQueued] = useState(false);
     const field = useRef<HTMLInputElement>(null);
+    /** Counts the edits, so an answer can tell whether the form still holds what was sent. */
+    const edits = useRef(0);
     const parsed = parseInput(input);
     const valid = NAME_PATTERN.test(parsed.name);
     const lookup = useLookup(valid ? parsed.name : null);
@@ -119,13 +121,23 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
     const missing = verdict?.missing === true;
     const label = !valid ? "Add" : missing ? (armed ? `Add ${parsed.name} anyway` : "Add anyway") : `Add ${parsed.name}`;
 
+    // Which item's error the form would show, for an answer that comes later.
+    const shown = useRef<string | null>(null);
+    useLayoutEffect(() => {
+        shown.current = valid ? target : null;
+        return () => {
+            shown.current = null;
+        };
+    }, [valid, target]);
+
     const add = async () => {
         const entry: WatchlistEntry = { kind, name: parsed.name, note: note.trim() || null, releases: kind === "github" && releases };
         const from = historyKey();
-        if (!(await watch(entry, "/watchlist"))) return;
+        const sent = edits.current;
+        if (!(await watch(entry, () => entry, () => shown.current === target))) return;
         toastItem({ label: entry.name, href: itemHref(entry.kind, entry.name) }, "Added · first copy runs now", "ok");
-        // The person may have gone on to another page, or come back to this one.
-        if (historyKey() !== from) return;
+        // The person may have gone on to the next entry or to another page, or come back to this one.
+        if (edits.current !== sent || historyKey() !== from) return;
         if (params.get("add")) navigate("/watchlist", { replace: true });
         setInput("");
         setNote("");
@@ -183,6 +195,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                         if (event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
                     }}
                     onValueChange={(value) => {
+                        edits.current += 1;
                         setInput(value);
                         setChosenKind(null);
                         setAttempted(false);
@@ -235,12 +248,32 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                             { value: "huggingface", label: "Hugging Face" },
                         ]}
                         onChange={(next) => {
+                            edits.current += 1;
                             setChosenKind(next);
                             setArmed(false);
                         }}
                     />
-                    <TextField size="sm" value={note} onValueChange={setNote} placeholder="Note (optional)" aria-label="Note" />
-                    {kind === "github" ? <Switch size="sm" checked={releases} onChange={setReleases} label="Keep releases" /> : null}
+                    <TextField
+                        size="sm"
+                        value={note}
+                        onValueChange={(text) => {
+                            edits.current += 1;
+                            setNote(text);
+                        }}
+                        placeholder="Note (optional)"
+                        aria-label="Note"
+                    />
+                    {kind === "github" ? (
+                        <Switch
+                            size="sm"
+                            checked={releases}
+                            onChange={(isKept) => {
+                                edits.current += 1;
+                                setReleases(isKept);
+                            }}
+                            label="Keep releases"
+                        />
+                    ) : null}
                 </div>
             ) : null}
         </form>
@@ -273,8 +306,8 @@ const COLUMNS: TableColumn<Row>[] = [
         header: "Note",
         width: "2.4fr",
         // The note itself is what you press to edit it.
-        cell: ({ entry }) => (
-            <button type="button" className="note-button" data-note={entryKey(entry)} onClick={() => editNote(entry)} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
+        cell: ({ entry, work }) => (
+            <button type="button" className="note-button" data-note={entryKey(entry)} disabled={work.moving !== undefined} onClick={() => editNote(entry)} aria-label={`Edit the note for ${entry.name}`} title="Edit the note">
                 {entry.note ?? <IconPencil size={13} />}
             </button>
         ),
@@ -314,7 +347,7 @@ function Entries({ read, marked }: { read: Read<Watchlist>; marked: string | nul
 
     // Undo puts the entry back exactly as it was, and gives the focus it had to the row.
     const undo = async (entry: WatchlistEntry) => {
-        if (!(await watch(entry, ""))) return;
+        if (!(await watch(entry, () => entry))) return;
         setTimeout(() => {
             if (document.activeElement === document.body) noteButton(entryKey(entry))?.closest('[role="row"]')?.querySelector<HTMLElement>(".pg-table-link")?.focus();
         });
@@ -395,10 +428,10 @@ function NoteEditor({ entry, draft }: { entry: WatchlistEntry; draft: NoteDraft 
 }
 
 /** Saves at once. It shows the new value meanwhile, and goes back if saving fails. */
-function ReleasesSwitch({ entry, work: { releases, saved } }: { entry: WatchlistEntry; work: Work }) {
+function ReleasesSwitch({ entry, work: { releases, saved, moving } }: { entry: WatchlistEntry; work: Work }) {
     return (
         <span className="releases-switch">
-            <Switch size="sm" hideLabel label={`Keep releases for ${entry.name}`} checked={releases ?? entry.releases} busy={releases !== undefined} onChange={(value) => keepReleases(entry, value)} />
+            <Switch size="sm" hideLabel label={`Keep releases for ${entry.name}`} checked={releases ?? entry.releases} busy={releases !== undefined || moving !== undefined} onChange={(value) => keepReleases(entry, value)} />
             <span className="ok" role="status">
                 {saved ? "Saved" : ""}
             </span>

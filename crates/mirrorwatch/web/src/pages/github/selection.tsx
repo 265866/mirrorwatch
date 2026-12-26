@@ -38,8 +38,8 @@ export function useSelection(item: GithubDetail): Selection {
     const { params } = useLocation();
     const snapshot = params.get("snapshot") ?? item.snapshots[0]?.name ?? "";
     const oidParam = params.get("oid");
-    // Without a snapshot in the URL this reads the newest, the same path the item page prefetched.
-    const refs = useRead(item.snapshots.length > 0 ? repoApi(item.name).refs(params.get("snapshot") ?? undefined) : null);
+    // Always by the snapshot's name, so refs never show under a snapshot they aren't from.
+    const refs = useRead(snapshot ? repoApi(item.name).refs(snapshot) : null);
     const refParam = params.get("ref");
     const ref = refs.data ? (refs.data.find((entry) => entry.ref === refParam) ?? (refParam ? null : defaultRef(refs.data, item.default_branch))) : null;
     const missingRef = refs.data && refParam && !ref && !oidParam ? `${refName(refParam)} isn't in this snapshot` : null;

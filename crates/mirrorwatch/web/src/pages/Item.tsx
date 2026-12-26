@@ -19,7 +19,7 @@ import {
     useShortcuts,
 } from "pergola";
 import { useEffect, type ReactNode } from "react";
-import { api, repoApi } from "../api/client";
+import { api, get, repoApi } from "../api/client";
 import type { ItemDetail, ItemSummary, Kind } from "../api/types";
 import { CodeSkeleton } from "../components/CodeSkeleton";
 import { IconBranch } from "../components/icons";
@@ -30,6 +30,7 @@ import { prefetch, retryOf, useRead } from "../lib/data";
 import { refKind, refName, shortOid } from "../lib/format";
 import { overview } from "../lib/overview";
 import { Link, navigate, useLocation, withQuery } from "../lib/router";
+import { isOpen } from "../lib/session";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
 import { toastItem } from "../lib/toast";
 import { entryKey, useWork, watch } from "../lib/watches";
@@ -66,11 +67,11 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
     const detail = read.data;
     const known = items?.find((entry) => entry.kind === kind && entry.name === name) ?? null;
     const summary: ItemSummary | null = detail ?? known;
-    // Once the overview says the repository has a copy, its refs are read alongside the item.
-    const hasCopy = kind === "github" && (known?.versions ?? 0) > 0;
+    // Once the overview names the repository's newest snapshot, its refs are read alongside the item.
+    const newest = kind === "github" ? known?.newest_snapshot : null;
     useEffect(() => {
-        if (hasCopy) prefetch(repoApi(name).refs());
-    }, [hasCopy, name]);
+        if (newest) prefetch(repoApi(name).refs(newest));
+    }, [newest, name]);
     // A toast about this item, such as a pass that names it, is done once the item is open.
     useEffect(() => dismissToast({ about: `${kind}:${name}` }), [kind, name]);
     const deep = deepView(kind, rest, params);
@@ -122,7 +123,7 @@ type Strip = Pick<Parameters<typeof Page>[0], "title" | "crumbs" | "back" | "upd
 
 /** The header paints from the overview's copy of the item. `detail` is what the page itself reads. */
 function KnownItem({ strip, deep, item, detail, error, onRetry, rest }: { strip: Strip; deep: boolean; item: ItemSummary; detail: ItemDetail | null; error: string | null; onRetry?: () => void; rest: string[] }) {
-    const { actions, error: watchError } = useItemActions(item, detail);
+    const { actions, error: watchError } = useItemActions(item);
     const tabs = useRepositoryTabs(item, detail?.kind === "github" ? detail : null, rest[0] ?? "code");
     const facts = item.note || item.last_success_at || !hasStatusLine(item);
     return (
@@ -165,12 +166,17 @@ function KnownItem({ strip, deep, item, detail, error, onRetry, rest }: { strip:
     );
 }
 
-/** Puts an item back on the watchlist with its note, and its releases setting when known. */
-function useWatchAgain(item: ItemSummary, detail: ItemDetail | null) {
+/** Puts an item back on the watchlist with the note and the releases setting the service has for it. */
+function useWatchAgain(item: ItemSummary) {
+    const { kind, name } = item;
     const { moving, failed } = useWork().get(entryKey(item)) ?? {};
-    const releases = detail?.kind === "github" ? detail.releases_kept : item.kind === "github";
     const run = async () => {
-        const isWatched = await watch({ kind: item.kind, name: item.name, note: item.note, releases }, window.location.pathname);
+        const here = window.location.pathname;
+        const compose = async () => {
+            const now = await get(api.item(kind, name));
+            return { kind, name, note: now.note, releases: now.kind === "github" && now.releases_kept };
+        };
+        const isWatched = await watch(item, compose, () => isOpen(here));
         if (isWatched) toastItem({ label: item.name }, "Watched again", "ok", `${item.kind}:${item.name}`);
     };
     return { busy: moving === "adding", error: item.watched ? null : (failed ?? null), run: () => void run() };
@@ -259,9 +265,9 @@ function GithubTab({ item, tab, rest }: { item: GithubDetail; tab: string; rest:
 }
 
 /** Check now is always in the same place. On a phone everything but Watch again is in the page's menu. */
-function useItemActions(item: ItemSummary, detail: ItemDetail | null) {
+function useItemActions(item: ItemSummary) {
     const isChecking = useIsChecking(item.key);
-    const again = useWatchAgain(item, detail);
+    const again = useWatchAgain(item);
     const actions: PageAction[] = [];
     if (!item.watched) actions.push({ id: "watch", label: "Watch again", icon: <IconPlus size={14} />, primary: true, busy: again.busy, onSelect: again.run });
     actions.push({ id: "check", label: isChecking ? "Checking…" : "Check now", icon: <IconRefresh size={14} />, keep: true, busy: isChecking, onSelect: () => void checkNow(item) });

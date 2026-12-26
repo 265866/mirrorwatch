@@ -1,8 +1,9 @@
-import { alert, OVERVIEW, STORAGE, WATCHLIST } from "./fixtures";
-import { answers, draw, field, press, settle, type, words } from "./pages";
+import { alert, DETAIL, OVERVIEW, STORAGE, WATCHLIST } from "./fixtures";
+import { answers, DONE, draw, field, press, settle, type, words, writes } from "./pages";
 import { expect, spyOn, test } from "bun:test";
 import { act } from "react";
 
+const { ItemPage } = await import("../src/pages/Item");
 const { AlertsPage } = await import("../src/pages/Alerts");
 const { OverviewPage } = await import("../src/pages/Overview");
 const { SettingsPage } = await import("../src/pages/Settings");
@@ -81,4 +82,30 @@ test("a direct visit to Alerts marks only the new ones, and a refused marker is 
     expect(marks).toBeGreaterThan(1);
     await act(async () => navigate("/"));
     expect(document.querySelector('.pg-sidebar a[href="/alerts"]')?.textContent).toContain("1 new");
+});
+
+test("an item's page refuses an answer about another item", async () => {
+    all();
+    const other = { ...DETAIL, key: "github:owner/other", name: "owner/other" };
+    answers["/api/items/github/owner/tool"] = other;
+    navigate("/items/github/owner/tool");
+    await draw(<ItemPage kind="github" name="owner/tool" rest={[]} />);
+    expect(document.querySelector("h1")?.textContent).toBe("owner/tool");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("something other than owner/tool");
+    answers["POST /api/items/github/owner/tool/check"] = "stop here";
+    await press("Check now");
+    expect(writes.map(({ to }) => to)).toEqual(["POST /api/items/github/owner/tool/check"]);
+});
+
+test("Watch again takes the note the service has by then", async () => {
+    all();
+    const gone = { ...DETAIL, watched: false };
+    answers["/api/overview"] = { ...OVERVIEW, items: [{ ...OVERVIEW.items[0], watched: false }] };
+    answers["/api/items/github/owner/tool"] = gone;
+    answers["POST /api/watchlist"] = DONE;
+    navigate("/items/github/owner/tool");
+    await draw(<ItemPage kind="github" name="owner/tool" rest={[]} />);
+    answers["/api/items/github/owner/tool"] = { ...gone, note: "updated elsewhere", releases_kept: false };
+    await press("Watch again");
+    expect(writes.map(({ body }) => body)).toEqual([{ kind: "github", name: "owner/tool", note: "updated elsewhere", releases: false }]);
 });

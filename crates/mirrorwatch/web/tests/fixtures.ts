@@ -1,4 +1,4 @@
-import type { ItemSummary, Overview, Storage, Watchlist } from "../src/api/types";
+import type { ItemSummary, Overview, RequestedCheck, Storage, Watchlist } from "../src/api/types";
 
 export const ITEM = {
     key: "github:owner/tool",
@@ -18,6 +18,7 @@ export const ITEM = {
     stored_bytes: 500,
     versions: 2,
     files: 1,
+    newest_snapshot: "20261201T000000Z",
     rewritten: null,
 } as unknown as ItemSummary;
 
@@ -45,7 +46,10 @@ export const STORAGE: Storage = {
     checked_at: null,
 };
 
-export const DETAIL = { ...ITEM, releases_kept: true, default_branch: "refs/heads/main", snapshots: [], releases: [] };
+export const DETAIL = { ...ITEM, releases_kept: true, default_branch: "refs/heads/main", snapshots: [], releases: [], requested_checks: [] };
+
+/** How the check for `request` ended: it worked, and found nothing new. */
+export const checked = (request: number): RequestedCheck => ({ request, availability: "available", consecutive_failures: 0, recovered: false, copied: false });
 
 /** A second watched item, in what the service lists. */
 export const TWO: Watchlist = { ...WATCHLIST, entries: [...WATCHLIST.entries, { kind: "github", name: "owner/other", note: "Another", releases: true }] };

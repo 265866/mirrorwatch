@@ -1,6 +1,6 @@
 // What each answer must hold before the page takes it, for the types in types.ts.
-import { flag, list, nullable, number, object, optional, type Shape, text, time, word } from "./shape";
-import type { Alert, AlertCard, AlertPart, Alerts, BlobView, Commit, CompareView, ItemDetail, ItemSummary, Kind, Log, Lookup, ModelFile, Overview, Pass, Patch, RefState, Release, Resolved, Rewrite, Severity, Snapshot, Storage, StoredFile, TreeEntry, Watchlist, WatchlistEntry } from "./types";
+import { about, flag, list, nullable, number, object, optional, type Shape, text, time, word } from "./shape";
+import type { Alert, AlertCard, AlertPart, Alerts, BlobView, Commit, CompareView, ItemDetail, ItemSummary, Kind, Log, Lookup, ModelFile, Overview, Pass, Patch, RefState, Release, RequestedCheck, Resolved, Rewrite, Severity, Snapshot, Storage, StoredFile, TreeEntry, Watchlist, WatchlistEntry } from "./types";
 
 const kind = word<Kind>(["github", "huggingface"]);
 
@@ -23,6 +23,7 @@ const itemFields: { [K in keyof ItemSummary]-?: Shape<ItemSummary[K]> } = {
     last_error: nullable(text),
     versions: number,
     files: number,
+    newest_snapshot: nullable(text),
     stored_bytes: number,
     git_bytes: number,
     rewritten: nullable(rewrite),
@@ -61,21 +62,27 @@ const release = object<Release>({
 type GithubItem = Extract<ItemDetail, { kind: "github" }>;
 type ModelItem = Extract<ItemDetail, { kind: "huggingface" }>;
 
-const githubItem = object<GithubItem>({ ...itemFields, kind: word(["github"]), releases_kept: flag, default_branch: nullable(text), snapshots: list(snapshot), releases: list(release) });
+const requestedChecks = list(object<RequestedCheck>({ request: number, availability: text, consecutive_failures: number, recovered: flag, copied: flag }));
+export const checkRequest = object<{ request: number }>({ request: number });
+
+const githubItem = object<GithubItem>({ ...itemFields, kind: word(["github"]), releases_kept: flag, default_branch: nullable(text), snapshots: list(snapshot), releases: list(release), requested_checks: requestedChecks });
 const modelItem = object<ModelItem>({
     ...itemFields,
     kind: word(["huggingface"]),
     revisions: list(object({ revision: text, first_seen_at: time, completed_at: nullable(time), files: list(object<ModelFile>({ ...storedFields, path: text })) })),
+    requested_checks: requestedChecks,
 });
 
-export const itemDetail =
-    (wanted: Kind): Shape<ItemDetail> =>
-    (value, at) =>
-        wanted === "github" ? githubItem(value, at) : modelItem(value, at);
+export const itemDetail = (wanted: Kind, name: string): Shape<ItemDetail> =>
+    about<ItemDetail>(wanted === "github" ? githubItem : modelItem, name, (item) => item.name === name && item.key === `${wanted}:${name}`);
 
 export const refs = list(object<RefState>({ ref: text, oid: text, snapshot: text }));
-export const tree = list(object<TreeEntry>({ name: text, path: text, type: word(["tree", "blob", "commit"], "blob"), size: nullable(number) }));
-export const blob = object<BlobView>({ path: text, size: number, binary: flag, text: nullable(text), truncated: flag });
+const treeEntry = object<TreeEntry>({ name: text, path: text, type: word(["tree", "blob", "commit"], "blob"), size: nullable(number) });
+const blobView = object<BlobView>({ path: text, size: number, binary: flag, text: nullable(text), truncated: flag });
+/** The service leaves out slashes around a path. */
+const bare = (path: string) => path.replace(/^\/+|\/+$/g, "");
+export const tree = (path: string) => about(list(treeEntry), path || "the top folder", (entries) => entries.every((entry) => entry.path === (bare(path) ? `${bare(path)}/${entry.name}` : entry.name)));
+export const blob = (path: string) => about(blobView, path, (file) => file.path === bare(path));
 
 // An author can give a commit any date, even one that is none, so one such commit must not hide the others.
 const commit = object<Commit>({ oid: text, parents: list(text), author: text, authored_at: text, subject: text });
@@ -86,7 +93,8 @@ export const patch = object<Patch>(patchFields);
 export const compare = object<CompareView>({ ...patchFields, removed: list(commit), added: list(commit), more: flag });
 export const resolved = object<Resolved>({ oid: text });
 
-export const watchlistEntry = object<WatchlistEntry>({ kind, name: text, note: nullable(text), releases: flag });
+const watchlistEntry = object<WatchlistEntry>({ kind, name: text, note: nullable(text), releases: flag });
+export const addedEntry = (entry: WatchlistEntry) => about(watchlistEntry, entry.name, (added) => added.kind === entry.kind && added.name === entry.name);
 export const watchlist = object<Watchlist>({
     entries: list(watchlistEntry),
     settings: object({ interval_minutes: number, min_free_gb: number, reserve_gb: number, zstd_level: number, parallel_checks: number }),
