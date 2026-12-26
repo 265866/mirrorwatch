@@ -1873,6 +1873,7 @@ fn only_the_overview_gets_the_page_drawn_for_it() {
             ("/?from=a-link", "the drawn page"),
             ("/watchlist", "the page"),
             ("/index.html", "the page"),
+            ("/overview.html", "the page"),
         ] {
             let page = get_accepting(address, path, "br").await;
             assert_eq!(

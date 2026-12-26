@@ -1362,7 +1362,8 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
         ));
     };
     let wanted = web_file(root, request.uri().path());
-    let path = match wanted.filter(|path| path.is_file()) {
+    let drawn = root.join("overview.html");
+    let path = match wanted.filter(|path| *path != drawn && path.is_file()) {
         Some(path) => path,
         None if names_built_file(request.uri().path()) => {
             return Err(ApiError::new(
@@ -1370,9 +1371,8 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
                 "this build has no such file",
             ));
         }
-        None => Some(root.join("overview.html"))
-            .filter(|drawn| request.uri().path() == "/" && drawn.is_file())
-            .unwrap_or_else(|| root.join("index.html")),
+        None if request.uri().path() == "/" && drawn.is_file() => drawn,
+        None => root.join("index.html"),
     };
     let cache = if path.starts_with(root.join(HASHED)) {
         "public, max-age=31536000, immutable"
