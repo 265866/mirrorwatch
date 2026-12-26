@@ -4,10 +4,11 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 GlobalRegistrator.register({ url: "http://localhost/" });
-const { renderToString } = await import("react-dom/server");
+const { drawPage } = await import("pergola/page");
 const { App } = await import("../src/App");
 const { SIDEBAR_KEY } = await import("../src/components/Shell");
 
-// It is drawn with the sidebar unfolded, so a browser that keeps it folded drops the drawing.
-const dropIfFolded = `try{if(localStorage.getItem("${SIDEBAR_KEY}")==="true")document.getElementById("app").replaceChildren()}catch{}`;
-process.stdout.write(`<div id="app">${renderToString(<App />)}</div><script>${dropIfFolded}</script>`);
+// index.html has a title, scripts and a message of its own, so only the body is taken. A script in it folds the
+// sidebar before the first paint where the reader left it folded.
+const { parts } = await drawPage({ app: <App />, title: "", scripts: [], rootId: "app", sidebarKey: SIDEBAR_KEY });
+process.stdout.write(parts.body);
