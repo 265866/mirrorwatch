@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::Result;
 use rustix::fs as vfs;
 
+const TENTH_OF_GIGABYTE: u64 = 100_000_000;
+
 /// Bytes an unprivileged process can still write on the file system that holds `path`.
 ///
 /// # Errors
@@ -52,10 +54,17 @@ pub fn directory_bytes(path: &Path) -> u64 {
     total
 }
 
+/// `bytes` down to a whole tenth of a gigabyte, the finest step the dashboard shows of a disk this
+/// large. Rounding down keeps `bytes` on the same side of any limit in whole gigabytes.
+#[must_use]
+pub fn to_tenth_of_gigabyte(bytes: u64) -> u64 {
+    bytes - bytes % TENTH_OF_GIGABYTE
+}
+
 /// A number of bytes as decimal gigabytes with one decimal, for alerts.
 #[must_use]
 pub fn gigabytes(bytes: u64) -> String {
-    let tenths = bytes / 100_000_000;
+    let tenths = bytes / TENTH_OF_GIGABYTE;
     format!("{}.{} GB", tenths / 10, tenths % 10)
 }
 
@@ -94,5 +103,18 @@ mod tests {
     fn gigabytes_round_down_to_a_tenth() {
         assert_eq!(gigabytes(52_190_000_000), "52.1 GB", "decimal gigabytes");
         assert_eq!(gigabytes(0), "0.0 GB", "zero");
+    }
+
+    #[test]
+    fn rounding_never_moves_free_space_across_a_limit() {
+        let gigabyte = 1_000_000_000;
+        assert_eq!(to_tenth_of_gigabyte(12_345_678_901), 12_300_000_000, "down");
+        for bytes in [50 * gigabyte - 1, 50 * gigabyte, 50 * gigabyte + 1] {
+            assert_eq!(
+                to_tenth_of_gigabyte(bytes) < 50 * gigabyte,
+                bytes < 50 * gigabyte,
+                "{bytes}"
+            );
+        }
     }
 }

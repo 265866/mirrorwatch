@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Router, routing};
+use flate2::read::GzDecoder;
 use futures::future::{self, Either};
 use mirrorwatch_core::alert_card::AlertCard;
 use mirrorwatch_core::archiver::Archiver;
@@ -1512,6 +1513,236 @@ async fn check_downloads(harness: &Harness, address: SocketAddr, first: &str) {
         bundle.starts_with(b"# v2 git bundle") || bundle.starts_with(b"# v3 git bundle"),
         "a git bundle"
     );
+}
+
+/// `GET path` as a caller that accepts `encodings`, unpacking nothing.
+async fn get_accepting(address: SocketAddr, path: &str, encodings: &str) -> reqwest::Response {
+    Client::new()
+        .get(format!("http://{address}{path}"))
+        .header(header::ACCEPT_ENCODING, encodings)
+        .send()
+        .await
+        .expect("the request")
+}
+
+fn header_of(response: &reqwest::Response, name: HeaderName) -> Option<&str> {
+    response
+        .headers()
+        .get(name)
+        .map(|value| value.to_str().expect("a text header"))
+}
+
+fn gunzip(packed: &[u8]) -> Vec<u8> {
+    use std::io::Read as _;
+
+    let mut whole = Vec::new();
+    GzDecoder::new(packed)
+        .read_to_end(&mut whole)
+        .expect("a gzip stream");
+    whole
+}
+
+#[test]
+fn answers_are_packed_as_the_caller_accepts_and_downloads_never_are() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        let text = "one line of a long file\n".repeat(200);
+        fs::write(work.join("long.txt"), &text).expect("a file");
+        git(&work, &["add", "long.txt"]);
+        let head = commit(&work, "README.md", "first version");
+        git(&work, &["push", "--quiet", "origin", "HEAD:main"]);
+        harness.pass(REPO_LIST).await;
+        let address = harness.dashboard(REPO_LIST, None).await.address;
+
+        let repo = "/api/items/github/example-org/tool";
+        let blob = format!("{repo}/blob?oid={head}&path=long.txt");
+        let whole = get_accepting(address, &blob, "identity, gzip;q=0, br;q=0").await;
+        assert_eq!(whole.status().as_u16(), 200, "the file");
+        assert_eq!(header_of(&whole, header::CONTENT_ENCODING), None, "refused");
+        assert_eq!(
+            header_of(&whole, header::VARY),
+            Some("accept-encoding"),
+            "a cache keeps the copies apart"
+        );
+        let whole = whole.bytes().await.expect("a body");
+        assert_eq!(get_bytes(address, &blob).await, whole, "unasked");
+        for coding in ["br", "gzip"] {
+            let packed = get_accepting(address, &blob, coding).await;
+            assert_eq!(
+                header_of(&packed, header::CONTENT_ENCODING),
+                Some(coding),
+                "packed"
+            );
+            let packed = packed.bytes().await.expect("a body");
+            assert!(
+                packed.len() * 2 < whole.len(),
+                "{coding} is {} of {} bytes",
+                packed.len(),
+                whole.len()
+            );
+            if coding == "gzip" {
+                assert_eq!(gunzip(&packed), whole, "it unpacks to the same");
+            }
+        }
+
+        for path in [
+            format!("{repo}/raw?oid={head}&path=long.txt"),
+            format!("{repo}/raw?oid={head}&path=long.txt&inline=1"),
+            format!("{repo}/archive?oid={head}"),
+            format!("{repo}/bundle"),
+        ] {
+            let download = get_accepting(address, &path, "br, gzip").await;
+            assert_eq!(download.status().as_u16(), 200, "{path}");
+            assert_eq!(
+                header_of(&download, header::CONTENT_ENCODING),
+                None,
+                "{path}"
+            );
+            assert_eq!(header_of(&download, header::VARY), None, "{path}");
+            if path.contains("/raw") {
+                assert_eq!(download.text().await.expect("a body"), text, "{path}");
+            }
+        }
+    });
+}
+
+#[test]
+fn an_answer_the_browser_holds_is_a_304_until_it_changes() {
+    block_on(async {
+        let harness = Harness::start().await;
+        harness
+            .fake()
+            .repos
+            .insert("example-org/tool".to_owned(), available("example-org/tool"));
+        let work = upstream_repo(&harness, "example-org/tool");
+        commit(&work, "README.md", "first version");
+        let address = harness.dashboard(REPO_LIST, None).await.address;
+        let holding = async |path: &str, tag: &str| {
+            Client::new()
+                .get(format!("http://{address}{path}"))
+                .header(header::IF_NONE_MATCH, tag)
+                .header(header::ACCEPT_ENCODING, "br")
+                .send()
+                .await
+                .expect("the request")
+        };
+
+        let alerts = get_accepting(address, "/api/alerts", "br").await;
+        let tag = header_of(&alerts, header::ETAG).expect("a tag").to_owned();
+        assert_eq!(
+            header_of(&alerts, header::CACHE_CONTROL),
+            Some("private, no-cache"),
+            "asked about each time"
+        );
+        for held in [tag.clone(), format!("\"other\", {tag}")] {
+            let same = holding("/api/alerts", &held).await;
+            assert_eq!(same.status().as_u16(), 304, "{held}");
+            assert_eq!(header_of(&same, header::ETAG), Some(tag.as_str()), "{held}");
+            assert_eq!(
+                header_of(&same, header::VARY),
+                Some("accept-encoding"),
+                "{held}"
+            );
+            assert!(same.bytes().await.expect("no body").is_empty(), "{held}");
+        }
+        let stranger = holding("/api/alerts", "W/\"0\"").await;
+        assert_eq!(stranger.status().as_u16(), 200, "another tag");
+
+        let before = get_accepting(address, "/api/overview", "br").await;
+        let tag = header_of(&before, header::ETAG).expect("a tag").to_owned();
+        harness.pass(REPO_LIST).await;
+        let after = holding("/api/overview", &tag).await;
+        assert_eq!(after.status().as_u16(), 200, "a pass changes the overview");
+        assert_ne!(header_of(&after, header::ETAG), Some(tag.as_str()), "new");
+    });
+}
+
+#[test]
+fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let web = harness.dir.path().join("web");
+        fs::create_dir_all(web.join("assets")).expect("the web directory");
+        for [name, content] in [
+            ["index.html", "the page"],
+            ["assets/index-1a2b3c4d.js", "the script"],
+            ["assets/index-1a2b3c4d.js.br", "br copy"],
+            ["assets/index-1a2b3c4d.js.gz", "gz copy"],
+        ] {
+            fs::write(web.join(name), content).expect("a file of the build");
+        }
+        let address = harness.dashboard(REPO_LIST, Some(web)).await.address;
+
+        let script = "/assets/index-1a2b3c4d.js";
+        for (accepts, coding, content) in [
+            ("gzip, deflate, br, zstd", Some("br"), "br copy"),
+            ("gzip", Some("gzip"), "gz copy"),
+            ("br;q=0, gzip;q=0.5", Some("gzip"), "gz copy"),
+            ("gzip;q=0, br;q=0", None, "the script"),
+        ] {
+            let sent = get_accepting(address, script, accepts).await;
+            assert_eq!(
+                header_of(&sent, header::CONTENT_ENCODING),
+                coding,
+                "{accepts}"
+            );
+            assert_eq!(
+                header_of(&sent, header::VARY),
+                Some("accept-encoding"),
+                "{accepts}"
+            );
+            assert_eq!(
+                header_of(&sent, header::CACHE_CONTROL),
+                Some("public, max-age=31536000, immutable"),
+                "{accepts}"
+            );
+            assert_eq!(
+                header_of(&sent, header::CONTENT_TYPE),
+                Some("text/javascript; charset=utf-8"),
+                "{accepts}"
+            );
+            assert_eq!(sent.text().await.expect("a body"), content, "{accepts}");
+        }
+
+        let head = Client::new()
+            .head(format!("http://{address}{script}"))
+            .header(header::ACCEPT_ENCODING, "br")
+            .send()
+            .await
+            .expect("the request");
+        assert_eq!(
+            header_of(&head, header::CONTENT_ENCODING),
+            Some("br"),
+            "HEAD"
+        );
+        assert_eq!(header_of(&head, header::CONTENT_LENGTH), Some("7"), "HEAD");
+
+        for path in ["/", "/index.html", "/watchlist", "/assets/index-gone.js"] {
+            let page = Client::new()
+                .get(format!("http://{address}{path}"))
+                .header(header::IF_MODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT")
+                .header(header::RANGE, "bytes=0-2")
+                .send()
+                .await
+                .expect("the request");
+            assert_eq!(
+                page.status().as_u16(),
+                200,
+                "{path} whole, whatever its time"
+            );
+            assert_eq!(
+                header_of(&page, header::CACHE_CONTROL),
+                Some("no-cache"),
+                "{path}"
+            );
+            assert_eq!(page.text().await.expect("a body"), "the page", "{path}");
+        }
+    });
 }
 
 #[test]

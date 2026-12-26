@@ -57,6 +57,12 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 `crates/mirrorwatch/web` is the dashboard, a React app that Bun builds into the image. Its
 `src/api/types.ts` is the API's contract, and lists every route.
 
+JSON answers go out packed with Brotli or gzip, as the browser accepts. Downloads go out as they're
+stored. The overview and the alerts, which an open page reads again and again, carry a tag of their
+content, so one that hasn't changed is a 304. The build puts everything but `index.html` in
+`assets/`, under names that carry a hash of the content and with packed copies beside the scripts
+and stylesheets, and browsers keep those for a year.
+
 A pass for a GitHub repository:
 
 1. `GET /repos/{owner}/{repo}`. A 451, a 403 that names a block, or a repository GitHub marks

@@ -30,10 +30,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+tower-http.workspace = true
 tracing.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 tempfile.workspace = true
 
 [lints]

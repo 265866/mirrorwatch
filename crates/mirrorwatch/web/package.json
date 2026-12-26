@@ -3,7 +3,7 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "bun -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && bun build ./index.html --outdir dist --production --splitting --public-path=/",
+        "build": "bun -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && bun build ./index.html --outdir dist --production --splitting --public-path=/ --entry-naming='[name].[ext]' --chunk-naming='assets/[name]-[hash].[ext]' --asset-naming='assets/[name]-[hash].[ext]' && bun scripts/pack.ts",
         "check": "tsc --noEmit",
         "dev": "bun dev.ts"
     },
