@@ -5014,3 +5014,956 @@ button.file-tag:hover {
     border-radius: 4px;
     background: var(--neutral-bg);
 }
+
+/* The parts that have moved. */
+/* ---------- Words ---------- */
+
+.mono {
+    font-family: var(--pg-font-mono);
+    font-size: 0.96em;
+    font-variant-ligatures: none;
+}
+
+.muted,
+.fact {
+    color: var(--pg-text-muted);
+    font-size: var(--pg-fs-table);
+}
+
+.faint {
+    color: var(--pg-text-faint);
+    font-size: var(--pg-fs-meta);
+}
+
+.ok,
+.added {
+    color: var(--pg-ok-text);
+}
+
+.warning {
+    color: var(--pg-warning-text);
+}
+
+.danger,
+.removed {
+    color: var(--pg-danger-text);
+}
+
+.added,
+.removed,
+time {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.link {
+    text-decoration: underline;
+    text-decoration-color: var(--pg-line-hover);
+    text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+    .link:hover {
+        text-decoration-color: currentColor;
+    }
+}
+
+.inline-icon {
+    display: inline-block;
+    vertical-align: -1px;
+}
+
+.kind-icon {
+    display: inline-block;
+    margin-inline-end: 5px;
+    color: var(--pg-text-faint);
+    vertical-align: -2px;
+}
+
+.chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 6px;
+    min-width: 0;
+}
+
+/* What a closed picker shows: one line, whose name gives way before its chip does. */
+.picked {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* ---------- Boxes ---------- */
+
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pg-gap);
+}
+
+.stack-tight {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pg-space-3);
+    min-width: 0;
+}
+
+/* The frame around code, a diff or a revision. It never clips, because the bars inside stick to the window. */
+.panel {
+    min-width: 0;
+    border: 1px solid var(--pg-line-strong);
+    border-radius: var(--pg-radius);
+    background: var(--pg-page);
+}
+
+.padded {
+    padding: var(--pg-space-3) 14px;
+}
+
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pg-space-2);
+}
+
+.toolbar > .pg-combobox {
+    flex: 0 1 230px;
+}
+
+.toolbar-end {
+    display: flex;
+    gap: var(--pg-space-2);
+    margin-inline-start: auto;
+}
+
+.phone-only {
+    display: none;
+}
+
+.chevron {
+    color: var(--pg-text-faint);
+    transition: transform var(--pg-press) var(--pg-ease);
+}
+
+[aria-expanded="true"] > .chevron {
+    transform: rotate(90deg);
+}
+
+.section-note {
+    padding: 12px 14px;
+    color: var(--pg-text-muted);
+    font-size: var(--pg-fs-table);
+}
+
+.section-note:not(:first-child) {
+    border-top: 1px solid var(--pg-line);
+}
+
+.section-note:first-child {
+    border-bottom: 1px solid var(--pg-line);
+}
+
+.setting-skeleton {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 52px;
+}
+
+/* As wide as an endpoint's address. */
+.wide-field {
+    width: 340px;
+    max-width: 100%;
+}
+
+/* ---------- Overview ---------- */
+
+.disk-meter {
+    max-width: 440px;
+}
+
+/* ---------- Alerts ---------- */
+
+/* An alert as the card Discord shows: a bar in its severity's color at the edge, then what happened. */
+.alert {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 12px 14px 12px 17px;
+}
+
+.alert + .alert {
+    border-top: 1px solid var(--pg-line);
+}
+
+.alert[data-tone="danger"] {
+    box-shadow: inset 3px 0 0 var(--pg-danger);
+}
+
+.alert[data-tone="warning"] {
+    box-shadow: inset 3px 0 0 var(--pg-warning);
+}
+
+.alert[data-tone="ok"] {
+    box-shadow: inset 3px 0 0 var(--pg-ok);
+}
+
+.alert[data-tone="info"] {
+    box-shadow: inset 3px 0 0 var(--pg-info);
+}
+
+.alert[data-unread] {
+    background: var(--pg-band);
+}
+
+.alert:has(> a.alert-title:hover) {
+    background: var(--pg-hover);
+}
+
+.alert-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    font-size: var(--pg-fs-meta);
+}
+
+.alert-title {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.alert[data-unread] > .alert-title {
+    font-weight: 600;
+}
+
+.markdown {
+    color: var(--pg-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.markdown > * + * {
+    margin-top: 6px;
+}
+
+.markdown :is(ul, ol) {
+    padding-inline-start: 18px;
+}
+
+.markdown ul {
+    list-style: disc;
+}
+
+.markdown ol {
+    list-style: decimal;
+}
+
+.markdown li::marker {
+    color: var(--pg-text-faint);
+}
+
+.markdown code {
+    padding: 1px 4px;
+    border-radius: var(--pg-radius-sm);
+    background: var(--pg-fill);
+    font-family: var(--pg-font-mono);
+    font-size: 0.94em;
+}
+
+.markdown .md-heading {
+    color: var(--pg-text);
+    font-weight: 600;
+}
+
+/* ---------- Watchlist ---------- */
+
+.add-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pg-space-2);
+}
+
+.add-main {
+    display: flex;
+    gap: var(--pg-space-2);
+}
+
+.add-main > :first-child {
+    flex: 1;
+}
+
+.add-main > .pg-button {
+    flex: 0 1 auto;
+}
+
+.add-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pg-space-2);
+    color: var(--pg-text-muted);
+    font-size: var(--pg-fs-table);
+}
+
+.add-status:empty {
+    display: none;
+}
+
+.add-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+}
+
+.add-options > .pg-text-field-group {
+    flex: 0 1 280px;
+}
+
+/* The note is its own edit control. An empty one is a pencil. */
+.note-button {
+    display: block;
+    max-width: 100%;
+    min-height: 24px;
+    overflow: hidden;
+    color: var(--pg-text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.note-button:hover {
+    color: var(--pg-text);
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 3px;
+}
+
+.note-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pg-space-2) var(--pg-space-3);
+}
+
+.note-editor > .pg-text-field-group {
+    flex: 1 1 240px;
+    max-width: 480px;
+}
+
+.releases-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pg-space-2);
+}
+
+/* ---------- Files and code ---------- */
+
+.path-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pg-space-1);
+    min-width: 0;
+}
+
+/* The folder or file being opened is on its way, so the last one stays, dimmed. It waits as long as a
+   placeholder does, so a fast answer dims nothing. */
+.code-panel[data-stale],
+.commit-line[aria-busy="true"] {
+    opacity: 0.55;
+    transition: opacity 160ms ease 150ms;
+}
+
+.commit-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--pg-line);
+    background: var(--pg-band);
+    color: var(--pg-text-muted);
+    font-size: var(--pg-fs-table);
+    white-space: nowrap;
+}
+
+.panel > .commit-line:first-child {
+    border-radius: var(--pg-radius) var(--pg-radius) 0 0;
+}
+
+.commit-line > strong {
+    color: var(--pg-text);
+    font-weight: 600;
+}
+
+a.commit-line:hover {
+    background: var(--pg-hover);
+}
+
+.commit-line-subject {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.file-bar {
+    position: sticky;
+    top: var(--pg-sticky-top);
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 12px;
+    border-bottom: 1px solid var(--pg-line);
+    border-radius: var(--pg-radius) var(--pg-radius) 0 0;
+    background: var(--pg-page);
+    color: var(--pg-text-faint);
+    white-space: nowrap;
+}
+
+.file-bar-name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--pg-text);
+    font-family: var(--pg-font-mono);
+    font-weight: 600;
+    text-overflow: ellipsis;
+}
+
+.file-bar-end {
+    display: flex;
+    gap: 6px;
+    margin-inline-start: auto;
+}
+
+/* Opening a file focuses its code, so the keyboard continues there. */
+.blob-body:focus-visible {
+    outline-offset: -2px;
+}
+
+/* @pierre/diffs draws in its own shadow root. These properties reach into it, and it mixes the colors of
+   changed lines into the background itself, at the strength Diff.tsx sets. */
+.code-host {
+    --diffs-font-family: var(--pg-font-mono);
+    --diffs-header-font-family: var(--pg-font);
+    --diffs-font-size: var(--pg-fs-meta);
+    --diffs-line-height: 20px;
+    --diffs-dark-bg: var(--pg-page);
+    --diffs-light-bg: var(--pg-page);
+    --diffs-bg-addition-override: var(--pg-ok);
+    --diffs-bg-deletion-override: var(--pg-danger);
+    --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--pg-ok) 22%, transparent);
+    --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--pg-danger) 26%, transparent);
+    --diffs-bg-addition-number-override: var(--pg-ok);
+    --diffs-bg-deletion-number-override: var(--pg-danger);
+    --diffs-fg-number-addition-override: var(--pg-ok-text);
+    --diffs-fg-number-deletion-override: var(--pg-danger-text);
+    --diffs-bg-separator-override: var(--pg-band);
+    min-width: 0;
+    overflow: hidden;
+    padding: 6px 0;
+    border-radius: 0 0 var(--pg-radius) var(--pg-radius);
+}
+
+/* The file's first lines as plain text until the highlighter has drawn its rows. */
+.code-host.pending {
+    position: relative;
+}
+
+.code-host.pending diffs-container {
+    position: absolute;
+    inset: 6px 0 auto;
+    opacity: 0;
+}
+
+.code-preview,
+.plain-code {
+    font-family: var(--pg-font-mono);
+    font-size: var(--pg-fs-meta);
+    font-variant-ligatures: none;
+    line-height: 20px;
+    white-space: pre;
+}
+
+.code-preview {
+    overflow: hidden;
+    color: var(--pg-text-muted);
+}
+
+.code-preview-line {
+    display: block;
+}
+
+.line-number {
+    display: inline-block;
+    flex: none;
+    width: 52px;
+    padding-inline-end: 18px;
+    color: var(--pg-text-faint);
+    font-family: var(--pg-font-mono);
+    font-size: var(--pg-fs-meta);
+    text-align: end;
+}
+
+.plain-code {
+    overflow-x: auto;
+    padding: 12px 16px;
+}
+
+.plain-code .added,
+.plain-code .removed {
+    white-space: inherit;
+}
+
+.plain-code .hunk {
+    color: var(--pg-text-faint);
+}
+
+.plain-code .meta {
+    color: var(--pg-text-muted);
+    font-weight: 600;
+}
+
+.truncated {
+    padding: 8px 12px;
+}
+
+.code-skeleton {
+    padding: 6px 0;
+}
+
+.code-skeleton-line {
+    display: flex;
+    align-items: center;
+    height: 20px;
+}
+
+/* What opens under a stored file: how it is kept, then its text, at most about 400 px tall. */
+.inline-viewer {
+    border: 1px solid var(--pg-line-strong);
+    border-radius: var(--pg-radius);
+}
+
+.inline-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--pg-space-3);
+    padding: 8px 8px 8px 12px;
+}
+
+.inline-body {
+    max-height: 400px;
+    overflow-y: auto;
+    border-top: 1px solid var(--pg-line);
+}
+
+.inline-body > .pg-skeleton-lines {
+    padding: 12px;
+}
+
+/* ---------- Commits, diffs and compare ---------- */
+
+.commit-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px var(--pg-space-4);
+    align-items: center;
+}
+
+.commit-head > h2 {
+    overflow-wrap: anywhere;
+}
+
+.commit-head > .pg-meta {
+    grid-row: 2;
+}
+
+.commit-head-actions {
+    display: flex;
+    grid-row: 1 / 3;
+    grid-column: 2;
+    flex-wrap: wrap;
+    gap: var(--pg-space-2);
+}
+
+.compare-range {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pg-space-2);
+    font-family: var(--pg-font-mono);
+}
+
+.compare-lists {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
+    gap: var(--pg-space-4);
+}
+
+.compare-lists:empty {
+    display: none;
+}
+
+.diff,
+.diff-grid,
+.diff-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pg-space-3);
+    min-width: 0;
+}
+
+.diff-summary-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
+}
+
+.diff-summary-actions {
+    margin-inline-start: auto;
+}
+
+.diff-files {
+    border: 1px solid var(--pg-line-strong);
+    border-radius: var(--pg-radius);
+}
+
+.diff-file-link {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: var(--pg-fs-meta);
+}
+
+li + li > .diff-file-link {
+    border-top: 1px solid var(--pg-line);
+}
+
+.diff-file-link:hover,
+.diff-file-head:hover {
+    background: var(--pg-hover);
+}
+
+.diff-file-path {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    font-family: var(--pg-font-mono);
+}
+
+/* M, A, D, R as GitHub marks them. Amber stays for what needs the owner. */
+.diff-mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: var(--pg-radius-sm);
+    background: var(--pg-neutral-soft);
+    color: var(--pg-neutral-text);
+    font-family: var(--pg-font-mono);
+    font-weight: 600;
+}
+
+.diff-mark[data-type="new"] {
+    background: var(--pg-ok-soft);
+    color: var(--pg-ok-text);
+}
+
+.diff-mark[data-type="deleted"] {
+    background: var(--pg-danger-soft);
+    color: var(--pg-danger-text);
+}
+
+.diff-file-head {
+    position: sticky;
+    top: var(--pg-sticky-top);
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-inline-end: 8px;
+    border-radius: var(--pg-radius);
+    background: var(--pg-page);
+}
+
+.diff-file-head:has(> [aria-expanded="true"]) {
+    border-bottom: 1px solid var(--pg-line);
+    border-radius: var(--pg-radius) var(--pg-radius) 0 0;
+}
+
+.diff-file-toggle {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 8px 0 12px;
+    font-size: var(--pg-fs-meta);
+}
+
+.diff-file-name {
+    display: inline-flex;
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--pg-font-mono);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.diff-file-counts {
+    display: flex;
+    flex: none;
+    gap: var(--pg-space-2);
+    margin-inline-start: auto;
+}
+
+.diff-file-show {
+    color: var(--pg-text-muted);
+    font-weight: 500;
+}
+
+/* Folders give way from the left, the same on every row, so names line up and show whole. */
+.path-name {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.path-dir {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--pg-text-faint);
+    direction: rtl;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.path-base {
+    flex: none;
+    white-space: nowrap;
+}
+
+.binary-preview {
+    display: flex;
+    justify-content: center;
+    padding: 16px;
+    border-radius: 0 0 var(--pg-radius) var(--pg-radius);
+    background: repeating-conic-gradient(var(--pg-hover) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+}
+
+.binary-preview img {
+    display: block;
+    max-width: 100%;
+    max-height: 280px;
+}
+
+@media (min-width: 1192px) {
+    .diff-grid.with-files {
+        display: grid;
+        grid-template-columns: 300px minmax(0, 1fr);
+        align-items: start;
+    }
+
+    .diff-grid.with-files > .diff-files {
+        position: sticky;
+        top: calc(var(--pg-sticky-top) + var(--pg-space-3));
+        max-height: calc(100vh - var(--pg-sticky-top) - var(--pg-space-6));
+        overflow-y: auto;
+    }
+}
+
+/* ---------- Snapshots, releases and models ---------- */
+
+.snapshot {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    align-items: start;
+    column-gap: 16px;
+    padding: 8px 12px 8px 4px;
+}
+
+.snapshot + .snapshot {
+    border-top: 1px solid var(--pg-line);
+}
+
+.snapshot-when-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+}
+
+.snapshot-when {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 0 8px;
+    font-weight: 500;
+}
+
+.snapshot-summary {
+    min-height: 28px;
+    color: var(--pg-text-muted);
+}
+
+:is(.snapshot-when, .snapshot-summary, a.change-ref):hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.change {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 12px;
+    min-height: 28px;
+}
+
+.change-main,
+.change-ref,
+.change-oids {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.ref-name {
+    font-family: var(--pg-font-mono);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.ref-name.struck {
+    color: var(--pg-text-faint);
+    text-decoration: line-through;
+}
+
+.change-oids {
+    color: var(--pg-text-faint);
+}
+
+.change > .pg-button {
+    margin-inline-start: auto;
+}
+
+.release-notes {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--pg-line);
+}
+
+.panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-height: 48px;
+    padding: 8px 12px;
+}
+
+.panel-head:has(> [aria-expanded="true"]) {
+    border-bottom: 1px solid var(--pg-line);
+}
+
+.panel-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+}
+
+.panel-facts {
+    flex: 1 1 200px;
+}
+
+/* ---------- Phones ---------- */
+
+@media (max-width: 767.98px) {
+    .phone-only {
+        display: block;
+    }
+
+    .desktop-only {
+        display: none;
+    }
+
+    /* Code and diffs take the whole width. */
+    :is(.code-panel, .diff-file) {
+        margin-inline: calc(-1 * var(--pg-gutter));
+        border-inline-width: 0;
+        border-radius: 0;
+    }
+
+    /* The pickers share a line, and the menu takes the rest of it. */
+    .toolbar > .pg-combobox {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    .toolbar-end,
+    .commit-line > strong,
+    .commit-line > .mono {
+        display: none;
+    }
+
+    .file-bar {
+        padding-inline: var(--pg-gutter) 8px;
+    }
+
+    .note-button {
+        white-space: normal;
+    }
+
+    .commit-head {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .commit-head-actions {
+        margin-top: 4px;
+    }
+
+    .wide-field {
+        width: 100%;
+    }
+
+    .panel-facts {
+        flex-basis: 100%;
+        order: 1;
+    }
+
+    .snapshot {
+        grid-template-columns: minmax(0, 1fr);
+        padding-inline-end: var(--pg-space-2);
+    }
+
+    .snapshot-body {
+        padding-inline-start: 30px;
+    }
+
+    .change {
+        padding-block: 4px;
+    }
+}
+
+@media (pointer: coarse) {
+    .snapshot-when,
+    .snapshot-summary,
+    .note-button,
+    .diff-file-link,
+    .diff-file-toggle {
+        min-height: var(--pg-touch);
+    }
+}

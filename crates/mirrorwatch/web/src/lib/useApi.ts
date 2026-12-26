@@ -24,6 +24,11 @@ export function retryable(status: number | null) {
     return status === null || status === 0 || status >= 500;
 }
 
+/** What a Retry button does for this read, or nothing when trying again can't help. */
+export function retryOf(read: Pick<Read<unknown>, "errorStatus" | "reload">) {
+    return retryable(read.errorStatus) ? read.reload : undefined;
+}
+
 // The last good answer per path, so going Back shows the page at once (and at its old height,
 // which scroll restoring needs) while it reads again.
 const CACHE_LIMIT = 200;
