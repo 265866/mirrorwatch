@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { formatBytes, formatCount, plural } from "../lib/format";
 import { useTheme } from "../lib/theme";
 import { Link } from "../lib/router";
+import { MissingScript } from "./ReloadBoundary";
 import { IconChevronRight, IconFile } from "./icons";
 import { Badge } from "./ui";
 
@@ -58,23 +59,24 @@ function useCodeOptions() {
 /**
  * Fails the view when the highlighter's own scripts can't load, for the boundary around it to show.
  * The library only logs that and leaves the view unfinished. It shares this load with the view.
+ * `before` is the name a renamed file had, whose lines are in that name's language.
  */
-function useHighlighter(name: string, wanted: boolean) {
+function useHighlighter(name: string, wanted: boolean, before = name) {
     const [, fail] = useState<undefined>();
     useEffect(() => {
         if (!wanted) return;
         let live = true;
-        getSharedHighlighter({ themes: Object.values(THEMES), langs: [getFiletypeFromFileName(name)] }).catch((error: unknown) => {
+        getSharedHighlighter({ themes: Object.values(THEMES), langs: [getFiletypeFromFileName(before), getFiletypeFromFileName(name)] }).catch((error: unknown) => {
             // A failed import is a TypeError; anything else is the library's to handle.
             if (live && error instanceof TypeError)
                 fail(() => {
-                    throw error;
+                    throw new MissingScript("the highlighter didn't load", { cause: error });
                 });
         });
         return () => {
             live = false;
         };
-    }, [name, wanted]);
+    }, [name, wanted, before]);
 }
 
 // Building the highlighted DOM blocks the main thread: 330 ms for a 250 KB file, over a second
@@ -502,7 +504,7 @@ function DiffFile({
     useEffect(() => {
         if (!open) setDrawn(false);
     }, [open]);
-    useHighlighter(file.name, open);
+    useHighlighter(file.name, open && !binary, file.prevName);
     const selectRef = useRef(onSelect);
     selectRef.current = onSelect;
     const diffOptions = useMemo(

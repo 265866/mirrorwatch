@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentProps } from "react";
-import { ReloadBoundary } from "./ReloadBoundary";
+import { MissingScript, ReloadBoundary } from "./ReloadBoundary";
 import { SkeletonList } from "./ui";
 
 export type { DiffLinks, LineRange } from "./Diff";
@@ -11,10 +11,15 @@ type DiffModule = typeof import("./Diff");
 // before showing it, which would flash the fallback on every view even with the module at hand.
 let loaded: DiffModule | null = null;
 const loadDiff = () =>
-    import("./Diff").then((module) => {
-        loaded = module;
-        return module;
-    });
+    import("./Diff").then(
+        (module) => {
+            loaded = module;
+            return module;
+        },
+        (error: unknown) => {
+            throw new MissingScript("the diff renderer didn't load", { cause: error });
+        },
+    );
 const LazyFileView = lazy(() => loadDiff().then((module) => ({ default: module.FileView })));
 const LazyPatchView = lazy(() => loadDiff().then((module) => ({ default: module.PatchView })));
 const LazyTextDiff = lazy(() => loadDiff().then((module) => ({ default: module.TextDiff })));

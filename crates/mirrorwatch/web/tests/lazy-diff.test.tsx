@@ -3,8 +3,9 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-// What a browser does with a script the server no longer has.
-mock.module("../src/components/Diff", () => {
+// What a browser does with a script the server no longer has. Async, since Bun fails only the first
+// import of a module that throws at once, where a browser fails each.
+mock.module("../src/components/Diff", async () => {
     throw new TypeError("Failed to fetch dynamically imported module");
 });
 const { FileView, PatchView, TextDiff } = await import("../src/components/LazyDiff");
