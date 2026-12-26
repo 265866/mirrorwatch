@@ -23,18 +23,32 @@ interface Entry {
     index: number;
 }
 
+/** The place in the history of the page on screen, and its whole address. */
+let position = 0;
+let lastHref = window.location.href;
+
 function currentEntry(): Entry {
     const state: unknown = window.history.state;
     if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") {
-        return { key: state.key, index: "index" in state && typeof state.index === "number" ? state.index : 0 };
+        return { key: state.key, index: "index" in state && typeof state.index === "number" ? state.index : position };
     }
-    const entry = { key: newKey(), index: 0 };
+    // The browser made it for a `#fragment` link: right after the last one, or in its place when the address is the same.
+    const entry = { key: newKey(), index: window.location.href === lastHref ? position : position + 1 };
     window.history.replaceState(entry, "");
     return entry;
 }
 
-/** The place in the history of the page on screen. */
-let position = currentEntry().index;
+/** Names the history entry on screen, which no other one shares. */
+export function historyKey() {
+    return currentEntry().key;
+}
+
+position = currentEntry().index;
+
+function arrived() {
+    position = currentEntry().index;
+    lastHref = window.location.href;
+}
 
 let scrollFrame = 0;
 window.addEventListener(
@@ -79,12 +93,24 @@ let expected: "back" | "go" | null = null;
 window.addEventListener("popstate", () => {
     const why = expected;
     expected = null;
-    if (why === "back") return;
+    if (why === "back") {
+        arrived();
+        return;
+    }
     const page = window.location.pathname + window.location.search;
     const { key, index } = currentEntry();
     const by = index - position;
     // The browser has already moved, so the address goes back while the question is open.
-    if (why !== "go" && by !== 0 && hasUnsaved() && window.location.pathname !== pathOf(lastPage)) {
+    if (why !== "go" && hasUnsaved() && window.location.pathname !== pathOf(lastPage)) {
+        if (by === 0) {
+            // Something else made this entry, so how far to go back isn't known. The page gets a new entry instead.
+            window.history.pushState({ key: newKey(), index: position + 1 } satisfies Entry, "", lastPage);
+            arrived();
+            void confirmLeave().then((leave) => {
+                if (leave) move(page, {});
+            });
+            return;
+        }
         expected = "back";
         window.history.go(-by);
         void confirmLeave().then((leave) => {
@@ -96,7 +122,7 @@ window.addEventListener("popstate", () => {
     }
     const fragmentOnly = page === lastPage;
     lastPage = page;
-    position = index;
+    arrived();
     if (fragmentOnly) return;
     notify();
     restoreScroll(positions.get(key) ?? 0);
@@ -109,6 +135,12 @@ function subscribe(listener: () => void) {
 
 function snapshot() {
     return window.location.pathname + window.location.search;
+}
+
+/** Names a place on the page in the address, without a history entry of its own. */
+export function replaceHash(hash: string) {
+    window.history.replaceState(window.history.state, "", snapshot() + hash);
+    arrived();
 }
 
 /**
@@ -132,7 +164,7 @@ function move(to: string, { replace, scroll }: { replace?: boolean; scroll?: "to
     positions.set(entry.key, window.scrollY);
     if (replace) window.history.replaceState(entry, "", to);
     else window.history.pushState({ key: newKey(), index: entry.index + 1 } satisfies Entry, "", to);
-    position = currentEntry().index;
+    arrived();
     lastPage = window.location.pathname + window.location.search;
     stopRestoring();
     if ((scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);

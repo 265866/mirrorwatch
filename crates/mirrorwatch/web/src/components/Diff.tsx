@@ -2,6 +2,7 @@ import { getFiletypeFromFileName, getSharedHighlighter, hydratePartialDiff, i18n
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { Badge, Button, EmptyState, formatBytes, formatCount, formatNumber, IconButton, IconChevronRight, useMediaQuery, useTheme } from "pergola";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { replaceHash } from "../lib/router";
 import { scrollUnderSticky, stickyHeight } from "../lib/sticky";
 import { asMissingScript } from "./ReloadBoundary";
 import { IconFile } from "./icons";
@@ -333,7 +334,7 @@ export function PatchView({ patch, truncated, links, totals: showTotals = true }
     const selectLines = (index: number, lines: SelectedLineRange | null) => {
         const next = lines ? { index, lines } : null;
         setAnchor(next);
-        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + (next ? anchorHash(index, lines) : ""));
+        replaceHash(next ? anchorHash(index, lines) : "");
     };
 
     if (files.length === 0) return <EmptyState title="No changes" />;
