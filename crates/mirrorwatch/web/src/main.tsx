@@ -1,9 +1,11 @@
+import { PergolaProvider } from "pergola";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Kind } from "./api/types";
 import { preloadDiff } from "./components/LazyDiff";
 import { Shell } from "./components/Shell";
-import { useLocation } from "./lib/router";
+import { Link, useLocation } from "./lib/router";
+import { THEME } from "./lib/theme";
 import { AlertsPage } from "./pages/Alerts";
 import { ItemPage } from "./pages/Item";
 import { NotFoundPage } from "./pages/NotFound";
@@ -44,9 +46,11 @@ const root = document.querySelector("#app");
 if (root === null) throw new Error("index.html has no #app element");
 createRoot(root).render(
     <StrictMode>
-        <Shell>
-            <Routes />
-        </Shell>
+        <PergolaProvider link={Link} theme={THEME} locale="en-US" hour12={false}>
+            <Shell>
+                <Routes />
+            </Shell>
+        </PergolaProvider>
     </StrictMode>,
 );
 preloadDiff();

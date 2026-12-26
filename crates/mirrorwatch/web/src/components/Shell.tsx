@@ -1,13 +1,13 @@
+import { ThemeSwitch as PergolaThemeSwitch } from "pergola";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { unseenCount, useAlerts } from "../lib/alertsStore";
 import { formatWhen } from "../lib/format";
 import { useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
-import { setThemeChoice, useThemeChoice, type ThemeChoice } from "../lib/theme";
 import { dismissToast, useToasts } from "../lib/toast";
 import { useNow } from "../lib/useApi";
-import { IconBell, IconList, IconMark, IconMonitor, IconMoon, IconOverview, IconRefresh, IconSettings, IconSun, IconX } from "./icons";
-import { isShortcut, Segmented, StatusIcon } from "./ui";
+import { IconBell, IconList, IconMark, IconOverview, IconRefresh, IconSettings, IconX } from "./icons";
+import { isShortcut, StatusIcon } from "./ui";
 
 const NAV = [
     { href: "/", label: "Overview", icon: IconOverview, match: (path: string) => path === "/" || path.startsWith("/items/") },
@@ -43,15 +43,8 @@ function NavLinks({ className }: { className: string }) {
     );
 }
 
-const THEME_OPTIONS: { value: ThemeChoice; label: ReactNode; title: string }[] = [
-    { value: "system", label: <IconMonitor size={14} />, title: "System theme" },
-    { value: "dark", label: <IconMoon size={14} />, title: "Dark theme" },
-    { value: "light", label: <IconSun size={14} />, title: "Light theme" },
-];
-
 export function ThemeSwitch() {
-    const choice = useThemeChoice();
-    return <Segmented label="Theme" value={choice} options={THEME_OPTIONS} onChange={setThemeChoice} />;
+    return <PergolaThemeSwitch look="icons" />;
 }
 
 function Version() {

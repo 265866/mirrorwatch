@@ -1,192 +1,107 @@
-/* The Latin subsets only, inlined into this file by the bundler: other scripts fall back to the
-   system fonts. Both fonts are OFL-1.1, from @fontsource-variable. */
-@font-face {
-    font-family: "Inter Variable";
-    font-style: normal;
-    font-display: swap;
-    font-weight: 100 900;
-    src: url("../../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
+@import "pergola/layers.css";
+@import "pergola/styles.css";
+@import "pergola/fonts.css";
 
-@font-face {
-    font-family: "JetBrains Mono Variable";
-    font-style: normal;
-    font-display: swap;
-    font-weight: 100 800;
-    src: url("../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-/* Taproot's frame: a sidebar, a headline that states the situation, a right rail for what needs
-   you, hairline lists on two surface levels, a monochrome base. Status colors are the only hue. */
-
+/* Pergola's theme as it is. The app adds one meaning of its own: an item that is gone. */
 :root {
-    --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Noto Sans", "Noto Sans CJK SC",
-        "PingFang SC", "Hiragino Sans", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
-    --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono", "Noto Sans Mono CJK SC", monospace;
+    --gone: light-dark(#7c3aed, #a78bfa);
+}
 
-    --fs-meta: 12px;
-    --fs-body: 13px;
-    --fs-row: 13px;
-    --fs-section: 15px;
-    --fs-title: 20px;
-    --fs-headline: 24px;
-
-    --radius: 6px;
-    --radius-card: 8px;
+/* The names the older styles use, until each part has moved. */
+:root {
+    --font-sans: var(--pg-font);
+    --font-mono: var(--pg-font-mono);
+    --fs-meta: var(--pg-fs-meta);
+    --fs-body: var(--pg-fs-body);
+    --fs-row: var(--pg-fs-body);
+    --fs-section: var(--pg-fs-title);
+    --fs-title: var(--pg-fs-headline);
+    --fs-headline: var(--pg-fs-headline);
+    --radius: var(--pg-radius);
+    --radius-card: var(--pg-radius);
     --sidebar-width: 216px;
-    --rail-width: 360px;
     --pad: 24px;
     --tabs-height: 41px;
-
-    --ease: cubic-bezier(0.23, 1, 0.32, 1);
-    --dur: 140ms;
+    --ease: var(--pg-ease);
+    --dur: var(--pg-press);
+    --bg: var(--pg-page);
+    --raised: var(--pg-page);
+    --raised-2: var(--pg-surface);
+    --hover: var(--pg-hover);
+    --active: var(--pg-fill);
+    --border: var(--pg-line-strong);
+    --border-strong: var(--pg-line-hover);
+    --text: var(--pg-text);
+    --text-2: var(--pg-text-muted);
+    --text-3: var(--pg-text-faint);
+    --track: var(--pg-fill);
+    --primary-bg: var(--pg-accent);
+    --primary-hover: var(--pg-accent-hover);
+    --primary-text: var(--pg-on-accent);
+    --focus: var(--pg-focus);
+    --shadow: var(--pg-shadow);
+    --skeleton: var(--pg-fill);
+    --skeleton-shine: var(--pg-hover);
+    --ok: var(--pg-ok);
+    --ok-text: var(--pg-ok-text);
+    --ok-bg: var(--pg-ok-soft);
+    --danger: var(--pg-danger);
+    --danger-text: var(--pg-danger-text);
+    --danger-bg: var(--pg-danger-soft);
+    --gone-text: var(--pg-text);
+    --gone-bg: color-mix(in srgb, var(--gone) 14%, transparent);
+    --warning: var(--pg-warning);
+    --warning-text: var(--pg-warning-text);
+    --warning-bg: var(--pg-warning-soft);
+    --neutral: var(--pg-neutral);
+    --neutral-text: var(--pg-neutral-text);
+    --neutral-bg: var(--pg-neutral-soft);
+    --diff-add: var(--pg-ok);
+    --diff-del: var(--pg-danger);
 }
 
-:root,
-:root[data-theme="dark"] {
-    color-scheme: dark;
-    --bg: #0a0a0a;
-    --raised: #111111;
-    --raised-2: #171717;
-    --hover: #1a1a1a;
-    --active: #222222;
-    --border: #232323;
-    --border-strong: #2e2e2e;
-    --text: #ededed;
-    --text-2: #a1a1a1;
-    --text-3: #878787;
-    --track: #262626;
-    --primary-bg: #ededed;
-    --primary-hover: #ffffff;
-    --primary-text: #0a0a0a;
-    --focus: #6aa5ff;
-    --shadow: 0 12px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.04);
-    --skeleton: #1c1c1c;
-    --skeleton-shine: #262626;
-    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1a1' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+/* In a layer, so it never beats a part of Pergola's. */
+@layer base {
+    *,
+    *::before,
+    *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+    }
 
-    --ok: #3fb950;
-    --ok-text: #6ee787;
-    --ok-bg: rgba(63, 185, 80, 0.13);
-    --danger: #f2554b;
-    --danger-text: #ff9f97;
-    --danger-bg: rgba(242, 85, 75, 0.14);
-    --gone: #a78bfa;
-    --gone-text: #c4b5fd;
-    --gone-bg: rgba(167, 139, 250, 0.14);
-    --warning: #e3a008;
-    --warning-text: #f5c451;
-    --warning-bg: rgba(227, 160, 8, 0.13);
-    --neutral: #8a8a8a;
-    --neutral-text: #b4b4b4;
-    --neutral-bg: rgba(255, 255, 255, 0.07);
+    button,
+    input {
+        font: inherit;
+        color: inherit;
+    }
 
-    --diff-add: #3fb950;
-    --diff-del: #f2554b;
-}
+    a {
+        color: inherit;
+        text-decoration: none;
+    }
 
-:root[data-theme="light"] {
-    color-scheme: light;
-    --bg: #fafafa;
-    --raised: #ffffff;
-    --raised-2: #ffffff;
-    --hover: #f4f4f5;
-    --active: #ececee;
-    --border: #e5e5e5;
-    --border-strong: #d9d9d9;
-    --text: #171717;
-    --text-2: #525252;
-    --text-3: #6e6e6e;
-    --track: #e7e7e7;
-    --primary-bg: #171717;
-    --primary-hover: #2e2e2e;
-    --primary-text: #ffffff;
-    --focus: #2563eb;
-    --shadow: 0 12px 32px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.06);
-    --skeleton: #ececec;
-    --skeleton-shine: #f5f5f5;
-    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23525252' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    ul,
+    ol {
+        list-style: none;
+    }
 
-    --ok: #1a7f37;
-    --ok-text: #116329;
-    --ok-bg: rgba(26, 127, 55, 0.1);
-    --danger: #cf222e;
-    --danger-text: #a40e26;
-    --danger-bg: rgba(207, 34, 46, 0.09);
-    --gone: #7c3aed;
-    --gone-text: #5b21b6;
-    --gone-bg: rgba(124, 58, 237, 0.09);
-    --warning: #b35900;
-    --warning-text: #8a4600;
-    --warning-bg: rgba(212, 135, 0, 0.12);
-    --neutral: #737373;
-    --neutral-text: #525252;
-    --neutral-bg: rgba(0, 0, 0, 0.05);
+    h1,
+    h2,
+    h3 {
+        font-weight: 600;
+        line-height: 1.25;
+    }
 
-    --diff-add: #1a7f37;
-    --diff-del: #cf222e;
-}
+    :focus-visible {
+        outline: 2px solid var(--pg-focus);
+        outline-offset: 2px;
+        border-radius: var(--pg-radius-sm);
+    }
 
-*,
-*::before,
-*::after {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-}
-
-html {
-    background: var(--bg);
-    -webkit-text-size-adjust: 100%;
-}
-
-body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-sans);
-    font-size: var(--fs-body);
-    line-height: 1.5;
-    font-feature-settings: "cv11", "ss01";
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    min-height: 100vh;
-}
-
-button,
-input,
-textarea,
-select {
-    font: inherit;
-    color: inherit;
-}
-
-a {
-    color: inherit;
-    text-decoration: none;
-}
-
-ul,
-ol {
-    list-style: none;
-}
-
-h1,
-h2,
-h3 {
-    font-weight: 600;
-    line-height: 1.25;
-}
-
-::selection {
-    background: color-mix(in srgb, var(--focus) 35%, transparent);
-}
-
-:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-    border-radius: 4px;
+    h1:focus-visible {
+        outline: none;
+    }
 }
 
 .mono {
@@ -1551,8 +1466,8 @@ a.last-commit:hover {
     --diffs-header-font-family: var(--font-sans);
     --diffs-font-size: var(--fs-meta);
     --diffs-line-height: 20px;
-    --diffs-dark-bg: #111111;
-    --diffs-light-bg: #ffffff;
+    --diffs-dark-bg: var(--pg-page);
+    --diffs-light-bg: var(--pg-page);
     /* Removed and added lines: a +/− column, a tinted line, and a stronger tint in the number gutter. */
     /* @pierre/diffs mixes these into the line background itself; the mix strength is set in unsafeCSS. */
     --diffs-bg-addition-override: var(--diff-add);

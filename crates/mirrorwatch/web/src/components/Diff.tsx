@@ -1,8 +1,8 @@
 import { getFiletypeFromFileName, getSharedHighlighter, hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
+import { useTheme } from "pergola";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatBytes, formatCount, plural } from "../lib/format";
-import { useTheme } from "../lib/theme";
 import { Link } from "../lib/router";
 import { asMissingScript } from "./ReloadBoundary";
 import { IconChevronRight, IconFile } from "./icons";
@@ -23,8 +23,8 @@ i18n.set({ messages: { unknownUnmodifiedLines: "Unmodified lines below" } });
 // number and its − or + mark.
 const LINE_TINT_CSS = `
 :host {
-    --diffs-light-bg: var(--raised);
-    --diffs-dark-bg: var(--raised);
+    --diffs-light-bg: var(--pg-page);
+    --diffs-dark-bg: var(--pg-page);
 }
 [data-line][data-line-type^="change-"],
 [data-no-newline][data-line-type^="change-"] {
@@ -51,9 +51,9 @@ function useNarrow() {
 }
 
 function useCodeOptions() {
-    const theme = useTheme();
+    const { mode } = useTheme();
     const narrow = useNarrow();
-    return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: narrow ? "wrap" : "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [theme, narrow]);
+    return useMemo(() => ({ theme: THEMES, themeType: mode, overflow: narrow ? "wrap" : "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [mode, narrow]);
 }
 
 /**
