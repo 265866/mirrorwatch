@@ -123,6 +123,15 @@ pub struct PassSummary {
     pub failures: usize,
 }
 
+/// Why an item is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// A pass reached it.
+    BySchedule,
+    /// Someone asked for this item, and waits for the check to end.
+    ByRequest,
+}
+
 /// What a check of an item found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Checked {
@@ -264,8 +273,7 @@ impl Archiver {
         for entry in &entries {
             let key = entry.item.key();
             if keys.contains(&key) {
-                self.pass_last_check(&key).await?;
-                self.check_entry(entry).await?;
+                self.check_entry(entry, Asked::ByRequest).await?;
                 self.deliver_alerts().await?;
                 checked += 1;
             }
@@ -276,28 +284,34 @@ impl Archiver {
     /// Checks one item for a pass, dropping its waiting request, and sends the alerts that
     /// queued. Returns whether the check worked.
     async fn check_in_pass(&self, entry: &Entry, checks: &CheckRequests) -> Result<bool> {
-        let key = entry.item.key();
-        if checks.remove(&key).await {
-            self.pass_last_check(&key).await?;
-        }
-        let worked = self.check_entry(entry).await?;
+        let asked = if checks.remove(&entry.item.key()).await {
+            Asked::ByRequest
+        } else {
+            Asked::BySchedule
+        };
+        let worked = self.check_entry(entry, asked).await?;
         self.deliver_alerts().await?;
         Ok(worked)
     }
 
-    /// Waits for the next second when the item was last checked in this one. Times are kept to the
-    /// second, and whoever asked for a check knows it's done by `last_checked_at` moving.
-    async fn pass_last_check(&self, key: &str) -> Result<()> {
+    /// When a check that just ended did so. Whoever asked for it knows it's done by
+    /// `last_checked_at` moving, and times are kept to the second, so a requested check that ended
+    /// in the same second as the one before it waits for the next.
+    async fn end_of_check(&self, key: &str, asked: Asked) -> Result<Timestamp> {
         let now = Timestamp::now();
+        if asked == Asked::BySchedule {
+            return Ok(now);
+        }
         let last = self.database.last_checked_at(key).await?;
         if last.is_some_and(|last| last.unix() == now.unix()) {
             time::sleep(now.until_next_second()).await;
+            return Ok(Timestamp::now());
         }
-        Ok(())
+        Ok(now)
     }
 
     /// Checks one item and records how it went. Returns whether the check worked.
-    async fn check_entry(&self, entry: &Entry) -> Result<bool> {
+    async fn check_entry(&self, entry: &Entry, asked: Asked) -> Result<bool> {
         let key = entry.item.key();
         let state = self.database.item_state(&key).await?;
         let result = match &entry.item {
@@ -310,7 +324,7 @@ impl Archiver {
         if let WatchedItem::GitHub(repo) = &entry.item {
             self.measure_mirror(&key, repo).await?;
         }
-        let now = Timestamp::now();
+        let now = self.end_of_check(&key, asked).await?;
         match result {
             Ok(Checked::Kept) => {
                 let recovered = AlertCard::kept_again(&entry.item);
@@ -318,7 +332,7 @@ impl Archiver {
                 Ok(true)
             }
             Ok(Checked::Down) => {
-                self.database.clear_failures(&key).await?;
+                self.database.record_down(&key, now).await?;
                 Ok(true)
             }
             Err(error) => {

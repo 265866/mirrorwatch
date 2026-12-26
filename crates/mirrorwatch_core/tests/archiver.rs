@@ -101,6 +101,16 @@ struct Fake {
     )]
     repo_barrier: Option<Arc<Barrier>>,
     repo_requests_alone: u32,
+    /// When set, a releases request meets the test here twice, so the test can look around while a
+    /// check is under way.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the request handler and the test wait on the same barrier"
+        )
+    )]
+    releases_barrier: Option<Arc<Barrier>>,
 }
 
 #[derive(Debug, Clone)]
@@ -197,11 +207,15 @@ async fn releases(
     UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
     headers: HeaderMap,
 ) -> Response {
-    let found = fake
-        .lock()
-        .releases
-        .get(&format!("{owner}/{name}"))
-        .cloned();
+    let (found, barrier) = {
+        let fake = fake.lock();
+        let found = fake.releases.get(&format!("{owner}/{name}")).cloned();
+        (found, fake.releases_barrier.clone())
+    };
+    if let Some(barrier) = barrier {
+        barrier.wait().await;
+        barrier.wait().await;
+    }
     reply(
         Some(found.unwrap_or_else(|| Reply::ok(json!([])))),
         &headers,
@@ -3204,6 +3218,70 @@ fn a_requested_check_moves_its_time_even_within_the_same_second() {
                 "whoever asked sees the check end: {before:?} then {after:?}"
             );
         }
+    });
+}
+
+#[test]
+fn a_check_publishes_its_time_only_with_its_outcome() {
+    const WITH_RELEASES: &str = "[[github]]\nrepo = \"example-org/tool\"\nreleases = true\n";
+    block_on(async {
+        let harness = Harness::start().await;
+        let repo = "example-org/tool";
+        harness
+            .fake()
+            .repos
+            .insert(repo.to_owned(), available(repo));
+        let work = upstream_repo(&harness, repo);
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let database = harness.pass(WITH_RELEASES).await;
+        let archiver = Archiver::try_new(
+            harness.config(WITH_RELEASES),
+            &Secrets::default(),
+            database.clone(),
+        )
+        .expect("the archiver starts");
+        let key = "github:example-org/tool";
+        let asked = BTreeSet::from([key.to_owned()]);
+        let before = database.last_checked_at(key).await.expect("the time reads");
+
+        let barrier = Arc::new(Barrier::new(2));
+        {
+            let mut fake = harness.fake();
+            fake.releases_barrier = Some(barrier.clone());
+            fake.releases
+                .insert(repo.to_owned(), Reply::status(503, json!({})));
+        }
+        let (checked, during) = future::join(archiver.check_now(&asked), async {
+            barrier.wait().await;
+            time::sleep(Duration::from_millis(1100)).await;
+            let during = database.last_checked_at(key).await.expect("the time reads");
+            barrier.wait().await;
+            during
+        })
+        .await;
+        checked.expect("the check runs");
+        assert_eq!(
+            during, before,
+            "no time yet: the commits are fetched, and the releases are still asked for"
+        );
+        let failed = database.last_checked_at(key).await.expect("the time reads");
+        assert!(failed > before, "the failed check has ended");
+        let state = database.item_state(key).await.expect("the item");
+        assert_eq!(state.consecutive_failures, 1, "and its failure is there");
+
+        harness.fake().repos.insert(
+            repo.to_owned(),
+            Reply::status(451, json!({"message": "Repository access blocked"})),
+        );
+        archiver.check_now(&asked).await.expect("the check runs");
+        let down = database.last_checked_at(key).await.expect("the time reads");
+        assert!(
+            down > failed,
+            "a check that finds the item down has a time too"
+        );
+        let state = database.item_state(key).await.expect("the item");
+        assert_eq!(state.consecutive_failures, 0, "and ends the failures");
     });
 }
 
