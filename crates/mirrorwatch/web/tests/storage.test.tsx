@@ -31,8 +31,12 @@ beforeEach(async () => {
 });
 
 test("what was saved shows, also when the service can't be read after it", async () => {
+    const save = answers["PUT /api/storage"] as (body: StorageSettings) => Response;
+    answers["PUT /api/storage"] = (body: StorageSettings) => {
+        answers["/api/storage"] = "the disk is full";
+        return save(body);
+    };
     await type(limit(), "27");
-    answers["/api/storage"] = "the disk is full";
     await submit();
     expect(settings.upload_mbps).toBe(27);
     expect(limit()?.value).toBe("27");
@@ -74,7 +78,38 @@ test("a save that fails after the page was left says so, and keeps the draft wit
     await press("Discard");
 });
 
-for (const [typed, value] of [["1e2", 100], ["14.0", 14], ["0x10", null], ["40.5", null], ["100001", null]] as const)
+test("a save sends the fields it changed, over what another device saved meanwhile", async () => {
+    await type(field("Region"), "eu-1");
+    await type(field("Region"), "");
+    await type(limit(), "27");
+    settings = { ...settings, region: "us-9", prefix: "elsewhere" };
+    await submit();
+    expect(writes.map(({ body }) => body)).toEqual([{ ...settings, endpoint: "", bucket: "", upload_mbps: 27 }]);
+    expect(field("Region")?.value).toBe("us-9");
+    expect(words()).not.toContain("Not saved yet");
+});
+
+test("after a save whose answer was lost, trying again keeps the other fields as they are by then", async () => {
+    const save = answers["PUT /api/storage"];
+    answers["PUT /api/storage"] = "the line dropped";
+    await type(limit(), "27");
+    await submit();
+    settings = { ...settings, prefix: "elsewhere" };
+    answers["PUT /api/storage"] = save;
+    await submit();
+    expect(settings).toMatchObject({ prefix: "elsewhere", upload_mbps: 27 });
+    answers["PUT /api/storage"] = (body: StorageSettings) => {
+        settings = body;
+        return "the line dropped";
+    };
+    await type(limit(), "28");
+    await submit();
+    expect(limit()?.value).toBe("28");
+    // The bar slides out with its last words.
+    expect(document.querySelector(".pg-save-bar:not([data-leaving])")).toBeNull();
+});
+
+for (const [typed, value] of [["1e2", 100], ["14.0", 14], ["+7", 7], ["0x10", null], ["40.5", null], ["1.00000000000000001", null], ["100001", null]] as const)
     test(`the upload limit ${typed} is ${value === null ? "refused by the field and by Save" : `saved as ${value}`}`, async () => {
         await type(limit(), typed);
         await leave(limit());

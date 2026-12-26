@@ -58,7 +58,7 @@ function RowsSkeleton({ rows }: { rows: number }) {
  * typed, and why a save failed, are still there after a visit to another page.
  */
 function ServiceSettings({ settings }: { settings: Settings }) {
-    const drafts = useNumbers();
+    const drafts = useNumbers(settings);
     return FIELDS.map(({ key, label, help, min, max, unit }) => {
         const { text, sent, saved, error } = drafts[key] ?? NO_DRAFT;
         const known = String(sent?.value ?? settings[key]);
@@ -122,6 +122,7 @@ function StorageForm({ storage }: { storage: Storage }) {
     useUnsavedGuard(changed, { what: "the new storage settings" });
     // Leaving asks first, so what is left behind was given up. A save goes on, and says how it ended.
     useOnLeave("/settings", discardStorage);
+    const edit = (change: Parameters<typeof editStorage>[1]) => editStorage(storage.settings, change);
     const limit = readWhole(draft.upload_mbps, MOST_MBPS);
     const noBucket = draft.endpoint.trim() === "" && draft.bucket.trim() === "" && draft.region.trim() === "";
     const modeError = draft.mode !== "local" && noBucket ? "Set up a bucket first" : undefined;
@@ -130,17 +131,17 @@ function StorageForm({ storage }: { storage: Storage }) {
     const pinned = storage.locked && storage.copies.cloud_only > 0;
     // "1e2" becomes "100" once it is left, since the field itself reads digits only.
     const tidyLimit = () => {
-        if (limit !== null && String(limit) !== draft.upload_mbps) editStorage({ upload_mbps: String(limit) });
+        if (limit !== null && String(limit) !== draft.upload_mbps) edit({ upload_mbps: String(limit) });
     };
     const save = (event: FormEvent) => {
         event.preventDefault();
-        if (changed && limit !== null && !modeError) saveStorage(draft, limit);
+        if (changed && limit !== null && !modeError) saveStorage(storage.settings, draft, limit);
     };
     return (
         <form id="storage-form" onSubmit={save} onBlur={tidyLimit} noValidate>
             <p className="section-note">Where kept release and model files live. Files go to the bucket encrypted with your archive key. Git mirrors always stay on the data disk.</p>
             <SettingRow label="Keep files" description={MODES.find(({ value }) => value === draft.mode)?.help} error={modeError}>
-                <SegmentedControl label="Keep files" value={draft.mode} options={MODES} onChange={(mode) => editStorage({ mode })} />
+                <SegmentedControl label="Keep files" value={draft.mode} options={MODES} onChange={(mode) => edit({ mode })} />
             </SettingRow>
             {TEXT_FIELDS.map(({ key, label, help, placeholder }) => (
                 <SettingRow key={key} label={label} description={help}>
@@ -151,13 +152,13 @@ function StorageForm({ storage }: { storage: Storage }) {
                             placeholder={placeholder}
                             value={draft[key]}
                             lockedReason={pinned && key !== "region" ? "Some files are only in the bucket, so this can't change." : undefined}
-                            onValueChange={(value) => editStorage({ [key]: value })}
+                            onValueChange={(value) => edit({ [key]: value })}
                         />
                     </div>
                 </SettingRow>
             ))}
             <SettingRow label="Upload limit" description="The most an upload sends at once. 0 for no limit.">
-                <NumberField value={draft.upload_mbps} onValueChange={(value) => editStorage({ upload_mbps: value })} min={0} max={MOST_MBPS} integer unit="Mbit/s" />
+                <NumberField value={draft.upload_mbps} onValueChange={(value) => edit({ upload_mbps: value })} min={0} max={MOST_MBPS} integer unit="Mbit/s" />
             </SettingRow>
             <p className="section-note">{storageHint(storage)}</p>
             <SaveBar

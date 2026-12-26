@@ -1,4 +1,4 @@
-import { answers, DONE, draw, field, held, key, leave, settle, type, words, writes } from "./pages";
+import { answers, DONE, draw, field, held, key, leave, press, settle, type, words, writes } from "./pages";
 import { beforeEach, expect, test } from "bun:test";
 import { act } from "react";
 import type { Settings } from "../src/api/types";
@@ -88,4 +88,49 @@ test("a number that fails after the page was left says so there, and is still ty
     expect(words()).toContain("store failed");
     await key(field("Check every"), "Escape");
     expect(field("Check every")?.value).toBe("60");
+});
+
+test("after a save whose answer was lost, the next one keeps what it did", async () => {
+    const lost = held<unknown>(null);
+    answers["PUT /api/settings"] = (body: Settings) => {
+        settings = body;
+        return writes.length === 1 ? lost() : DONE();
+    };
+    await enter("Check every", "77");
+    await enter("Alert below", "4");
+    await lost.release("the line dropped");
+    await settle();
+    expect(settings).toMatchObject({ interval_minutes: 77, min_free_gb: 4 });
+    expect(words()).not.toContain("the line dropped");
+    settings = { ...settings, interval_minutes: 80 };
+    await press("Refresh");
+    expect(field("Check every")?.value).toBe("80");
+});
+
+test("a number is saved over what another device has changed", async () => {
+    settings = { ...settings, interval_minutes: 71 };
+    await enter("Alert below", "3");
+    expect(saves()).toEqual([{ ...WATCHLIST.settings, interval_minutes: 71, min_free_gb: 3 }]);
+    expect(field("Check every")?.value).toBe("71");
+});
+
+test("nothing is saved while the service can't say what it holds", async () => {
+    answers["/api/watchlist"] = "the disk is full";
+    await enter("Alert below", "3");
+    expect(saves()).toEqual([]);
+    expect(field("Alert below")?.value).toBe("3");
+    expect(row("Alert below")).toContain("the disk is full");
+    await key(field("Alert below"), "Escape");
+});
+
+test("an emptied field isn't the 0 that was just saved", async () => {
+    const saving = held<unknown>(null);
+    answers["PUT /api/settings"] = saving;
+    await type(field("Alert below"), "0");
+    await key(field("Alert below"), "Enter");
+    await type(field("Alert below"), "");
+    await saving.release(DONE());
+    expect(field("Alert below")?.value).toBe("");
+    expect(row("Alert below")).not.toContain("Saved");
+    await key(field("Alert below"), "Escape");
 });

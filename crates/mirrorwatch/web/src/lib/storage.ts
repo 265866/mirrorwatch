@@ -1,4 +1,5 @@
 import { toast } from "pergola";
+import { useLayoutEffect } from "react";
 import { api, errorText } from "../api/client";
 import type { StorageMode, StorageSettings } from "../api/types";
 import { resource } from "./data";
@@ -18,17 +19,15 @@ export interface StorageDraft {
 }
 
 interface Work {
-    /** What was typed, by field. A field that was never touched follows the service. */
+    /** The fields that differ from the ones on their way, or else from the service's. The others follow those. */
     edits: Partial<StorageDraft>;
-    /** What is on its way to the service. */
-    sent: StorageDraft | null;
+    /** The fields on their way to the service. */
+    sent: Partial<StorageDraft> | null;
     error: string | null;
 }
 
 const NOTHING: Work = { edits: {}, sent: null, error: null };
 const work = session(NOTHING);
-
-const FIELDS = ["mode", "endpoint", "bucket", "region", "prefix", "upload_mbps"] as const;
 
 export function toDraft(settings: StorageSettings): StorageDraft {
     return {
@@ -41,40 +40,50 @@ export function toDraft(settings: StorageSettings): StorageDraft {
     };
 }
 
+/** The fields of `edits` that say something else than `base`. */
+const changesTo = (base: StorageDraft, edits: Partial<StorageDraft>): Partial<StorageDraft> => Object.fromEntries(Object.entries(edits).filter(([key, value]) => base[key as keyof StorageDraft] !== value));
+
 /** The form over the service's settings. It is `changed` when it holds something that is neither saved nor on its way. */
 export function useStorageDraft(settings: StorageSettings) {
     const { edits, sent, error } = work.use();
-    const saved = toDraft(settings);
-    const draft = { ...saved, ...edits };
-    const base = sent ?? saved;
-    return { draft, changed: FIELDS.some((key) => draft[key] !== base[key]), saving: sent !== null, error };
+    // An edit that the service turns out to hold is done, so it follows the service again.
+    useLayoutEffect(() => {
+        const now = work.get();
+        const edits = changesTo({ ...toDraft(settings), ...now.sent }, now.edits);
+        const left = Object.keys(edits).length;
+        if (left < Object.keys(now.edits).length) work.set({ ...now, edits, error: left > 0 ? now.error : null });
+    }, [settings]);
+    const base = { ...toDraft(settings), ...sent };
+    return { draft: { ...base, ...edits }, changed: Object.keys(changesTo(base, edits)).length > 0, saving: sent !== null, error };
 }
 
-export function editStorage(change: Partial<StorageDraft>) {
-    work.set({ ...work.get(), edits: { ...work.get().edits, ...change }, error: null });
+/** Edits the form that shows `settings`. */
+export function editStorage(settings: StorageSettings, change: Partial<StorageDraft>) {
+    const { edits, sent } = work.get();
+    work.set({ sent, edits: changesTo({ ...toDraft(settings), ...sent }, { ...edits, ...change }), error: null });
 }
 
 /** Drops what isn't on its way to the service. */
 export function discardStorage() {
-    const { sent } = work.get();
-    work.set({ edits: sent ?? {}, sent, error: null });
+    work.set({ ...work.get(), edits: {}, error: null });
 }
 
-export function saveStorage(draft: StorageDraft, limit: number) {
+/** Saves the fields that differ from `settings`, which the form shows. The service takes all of them at once. */
+export function saveStorage(settings: StorageSettings, draft: StorageDraft, limit: number) {
     if (work.get().sent) return;
-    const sent = { ...draft, upload_mbps: String(limit) };
-    work.set({ edits: sent, sent, error: null });
+    const sent = changesTo(toDraft(settings), { ...draft, upload_mbps: String(limit) });
+    work.set({ edits: {}, sent, error: null });
     void inTurn("storage", async () => {
-        const settings = { ...sent, upload_mbps: limit };
         try {
+            const next = { ...toDraft((await storage.fresh()).settings), ...sent };
+            const settings = { ...next, upload_mbps: Number(next.upload_mbps) };
             await api.saveStorage(settings);
-            const { edits } = work.get();
-            work.set({ ...NOTHING, edits: Object.fromEntries(Object.entries(edits).filter(([key, value]) => sent[key as keyof StorageDraft] !== value)) });
+            work.set({ ...work.get(), sent: null });
             storage.confirm((answer) => ({ ...answer, settings }));
             overview.changed();
             toast({ tone: "ok", title: "Storage settings saved" });
         } catch (error) {
-            work.set({ ...work.get(), sent: null, error: errorText(error) });
+            work.set({ edits: { ...sent, ...work.get().edits }, sent: null, error: errorText(error) });
             storage.changed();
             if (!isOpen("/settings")) toast({ tone: "danger", title: "Storage settings weren't saved", detail: errorText(error) });
         }
@@ -84,9 +93,9 @@ export function saveStorage(draft: StorageDraft, limit: number) {
 /** Whether a save is under way, which closing the tab would leave unknown. */
 export const useIsSavingStorage = () => work.use().sent !== null;
 
-const WHOLE = /^\d+(?:\.\d+)?(?:e\+?\d+)?$/i;
+const WHOLE = /^\+?\d+(?:\.0*)?(?:e\+?\d+)?$/i;
 
-/** Reads a whole number, also as "14.0" or "1e2", as the browser's own number field did. Null for anything else. */
+/** Reads a whole number, also as "+7", "14.0" or "1e2". Null for anything else, so nothing is rounded. */
 export function readWhole(text: string, max: number): number | null {
     const typed = text.trim();
     const value = Number(typed);

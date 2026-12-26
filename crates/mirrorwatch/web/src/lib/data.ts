@@ -76,6 +76,12 @@ export interface Resource<T> {
     use: () => Read<T>;
     /** The last answer that was on screen, with every change the service has confirmed since. */
     get: () => T | null;
+    /**
+     * What the service holds at this moment, past every cache. A write that replaces more than the one
+     * thing that changed is composed from this, in its turn, so it never sends back something that an
+     * earlier write, one whose answer was lost, or another device has changed.
+     */
+    fresh: () => Promise<T>;
     /** Puts a change the service has confirmed on screen at once, then reads what the service made of it. */
     confirm: (change: (data: T) => T) => void;
     changed: () => void;
@@ -103,6 +109,7 @@ export function resource<T>(endpoint: Endpoint<T>, every: number | null = null):
             return read;
         },
         get: () => last,
+        fresh: () => get(endpoint),
         confirm(change) {
             if (last !== null) last = change(last);
             const screen = first();
