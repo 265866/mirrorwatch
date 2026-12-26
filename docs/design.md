@@ -35,7 +35,7 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 | `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. `dashboard_url`, when set, must be an `http` or `https` URL. |
 | `secrets` | `GITHUB_TOKEN`, `HF_TOKEN`, `DISCORD_WEBHOOK_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `MIRRORWATCH_ARCHIVE_KEY`, which no log or `Debug` prints. |
 | `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
-| `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
+| `check_requests` | The items the dashboard asked to check now, waiting for the loop, and how the last such checks ended. |
 | `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
 | `archiver` | One pass: the items, `parallel_checks` at a time, availability, what changed, failure counting, alerts. |
 | `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
@@ -68,13 +68,26 @@ What a page shows follows three rules:
 
 - An answer is checked against its shape in `src/api/shapes.ts` before anything uses it. A 200 that
   holds something else is a failed read, so the data on screen, the drafts and the time of the last
-  update stay. Fields the page doesn't know are ignored, and a state it doesn't know is shown by name.
-- All reads go through Pergola's `usePoll`, in `src/lib/data.ts`. A change the service has confirmed
-  shows at once, and a read that began before it no longer counts.
+  update stay. So is one that names another item, folder or file than the page asked for; refs, logs
+  and diffs don't say what repository they are from, so they can't be told apart. Fields the page
+  doesn't know are ignored, and a state it doesn't know is shown by name.
+- What a page shows and reads again goes through Pergola's `usePoll`, in `src/lib/data.ts`. A change
+  the service has confirmed shows at once, and a read that began before it no longer counts. A
+  question asked once, such as a name lookup, a commit id or a file's text, goes to the API directly.
+  A repository's refs are read by their snapshot's name, so they never show under another snapshot.
 - Work that someone started, how it ended, and drafts belong to the tab, not to the page, one for each
-  thing they are about: a watch, a number, the storage settings, a check. Writes to the same thing go
-  one after another, and each sends what the one before it left. Only the storage form asks before it
-  is left, since leaving gives its draft up.
+  thing they are about: a watch, a number, the storage settings, a check. A reload forgets them. Two
+  things are given up when their page is left: a finished removal's Undo, and the storage form's
+  draft, which asks first.
+
+The service takes an entry or a group of settings whole, and doesn't compare versions. So writes to the
+same thing go one after another, and each one first reads what the service holds and changes only its
+own part of that. What an earlier write did, also one whose answer was lost, and what another device
+changed before that read stays. A change another device makes between that read and the write is lost.
+
+Check now gets a number for its request, and the item's `requested_checks` say how the check that
+answered it ended. A pass that had already reached the item doesn't answer it. The service keeps the
+last ten for each item in memory, so a restart forgets them along with the requests that waited.
 
 JSON answers go out packed with Brotli or gzip, as the browser accepts. Downloads go out as they're
 stored. The overview and the alerts, which an open page reads again and again, carry a tag of their
