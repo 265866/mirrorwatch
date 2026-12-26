@@ -39,7 +39,7 @@ export function WatchlistPage() {
     };
     const entries = read.data?.entries ?? [];
     return (
-        <Page title="Watchlist" count={read.data?.entries.length} updatedAt={read.updatedAt} refreshing={read.loading} onRefresh={read.reload}>
+        <Page title="Watchlist" count={read.data?.entries.length} updatedAt={read.updatedAt} refreshError={read.error} refreshing={read.loading} onRefresh={read.reload}>
             <AddRow
                 entries={entries}
                 onMatch={setMarked}
@@ -378,7 +378,7 @@ function Entries({ read, marked, onChanged }: { read: Read<Watchlist>; marked: s
                 rowState={rowState}
                 loading={read.loading && !read.data}
                 loadingRows={6}
-                error={read.data ? null : read.error}
+                error={read.error}
                 onRetry={retryOf(read)}
                 empty={<EmptyState look="line" title="Nothing watched yet" />}
             />

@@ -81,7 +81,7 @@ export function AlertsPage() {
             onRefresh={refreshAlerts}
             actions={unread > 0 ? [{ id: "read", label: "Mark all read", onSelect: () => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => alert.id))) }] : []}
         >
-            <Section aria-label="Alerts" loading={alerts.loading} skeleton={<Skeleton lines={8} />} error={list ? null : alerts.error} onRetry={() => void refreshAlerts()}>
+            <Section aria-label="Alerts" loading={alerts.loading} skeleton={<Skeleton lines={8} />} error={alerts.error} onRetry={() => void refreshAlerts()}>
                 {!list ? null : list.length === 0 ? (
                     <EmptyState look="line" title="No alerts yet" />
                 ) : (

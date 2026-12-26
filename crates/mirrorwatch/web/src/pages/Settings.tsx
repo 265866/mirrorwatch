@@ -28,7 +28,7 @@ export function SettingsPage() {
     const read = useApi<Watchlist>(api.watchlist);
     return (
         <Page title="Settings" updatedAt={read.updatedAt} refreshError={read.error} refreshing={read.loading} onRefresh={read.reload}>
-            <Section title="Checks" loading={read.loading} skeleton={<RowsSkeleton rows={FIELDS.length} />} error={read.data ? null : read.error} onRetry={retryOf(read)}>
+            <Section title="Checks" loading={read.loading} skeleton={<RowsSkeleton rows={FIELDS.length} />} error={read.error} onRetry={retryOf(read)}>
                 {read.data ? (
                     <ServiceSettings
                         settings={read.data.settings}
@@ -141,7 +141,7 @@ function StorageSection() {
     const read = useApi<Storage>(api.storage, 15_000);
     return (
         <>
-            <Section title="Storage" loading={read.loading} skeleton={<RowsSkeleton rows={3} />} error={read.data ? null : read.error} onRetry={retryOf(read)}>
+            <Section title="Storage" loading={read.loading} skeleton={<RowsSkeleton rows={3} />} error={read.error} onRetry={retryOf(read)}>
                 {read.data ? <StorageForm storage={read.data} onSaved={read.reload} /> : null}
             </Section>
             {read.data ? <StorageStatus storage={read.data} /> : null}
