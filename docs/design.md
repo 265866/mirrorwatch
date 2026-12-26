@@ -59,10 +59,22 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 
 Its frame, colors, tables, forms, menus, dialogs and toasts come from
 [Pergola](https://github.com/265866/pergola), the React parts the owner's dashboards share. The app
-keeps its router, its data loading, what counts as a problem, and the views only it has: code and
+keeps its router, what counts as a problem, and the views only it has: code and
 diffs, the panel under a stored file, the compare form and the snapshot timeline. Those are drawn
 with Pergola's color names, also inside the shadow root the code viewer draws in. A meaning Pergola
 has no color for, an item that is gone, is one color in `src/styles/app.css`.
+
+What a page shows follows three rules:
+
+- An answer is checked against its shape in `src/api/shapes.ts` before anything uses it. A 200 that
+  holds something else is a failed read, so the data on screen, the drafts and the time of the last
+  update stay. Fields the page doesn't know are ignored, and a state it doesn't know is shown by name.
+- All reads go through Pergola's `usePoll`, in `src/lib/data.ts`. A change the service has confirmed
+  shows at once, and a read that began before it no longer counts.
+- Work that someone started, how it ended, and drafts belong to the tab, not to the page, one for each
+  thing they are about: a watch, a number, the storage settings, a check. Writes to the same thing go
+  one after another, and each sends what the one before it left. Only the storage form asks before it
+  is left, since leaving gives its draft up.
 
 JSON answers go out packed with Brotli or gzip, as the browser accepts. Downloads go out as they're
 stored. The overview and the alerts, which an open page reads again and again, carry a tag of their

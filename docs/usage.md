@@ -23,7 +23,7 @@ for each item you watch.
   - **Releases** lists each kept release with its notes, and downloads one file or all of them as a
     `.tar`.
 
-  **Check now** checks the item outside the pass, and **Bundle** downloads the whole repository as
+  **Check now** checks the item outside the pass, and **Git bundle** downloads the whole repository as
   a git bundle.
 - **A model.** Each kept revision, newest first, with its files and what changed from the revision
   before. Download one file, or a whole revision as a `.tar`.
