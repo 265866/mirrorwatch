@@ -27,7 +27,7 @@ use tower_http::services::ServeFile;
 
 use crate::archiver::DATA_BYTES_FLAG;
 use crate::blob_store::BlobStore;
-use crate::check_requests::CheckRequests;
+use crate::check_requests::{CheckRequests, RequestedCheck};
 use crate::cloud_store::{self, CloudStore, CurrentCloud};
 use crate::cloud_sync::{
     self, CLOUD_DAILY_FLAG, CLOUD_PROBLEM_FLAG, CLOUD_TARGET_FLAG, CopyCounts,
@@ -536,21 +536,26 @@ enum ItemDetail {
         default_branch: Option<String>,
         snapshots: Vec<SnapshotView>,
         releases: Vec<ReleaseView>,
+        requested_checks: Vec<RequestedCheck>,
     },
     HuggingFace {
         #[serde(flatten)]
         summary: ItemSummary,
         revisions: Vec<RevisionView>,
+        requested_checks: Vec<RequestedCheck>,
     },
 }
 
+/// One item, with what's kept of it. The outcomes are read first, so the rest is at least as new as
+/// the newest of them.
 async fn item_detail(
     State(state): Shared,
     Path(path): Path<ItemPath>,
 ) -> ApiResult<Json<ItemDetail>> {
     let item = watched_item(&path.kind, &path.owner, &path.name)?;
-    let summary = known(&state, &item).await?;
     let key = item.key();
+    let requested_checks = state.checks.outcomes(&key).await;
+    let summary = known(&state, &item).await?;
     Ok(Json(match item {
         WatchedItem::GitHub(_) => {
             let releases_kept = state.config.load().ok().is_none_or(|config| {
@@ -566,11 +571,13 @@ async fn item_detail(
                 default_branch: state.query.default_branch(&key).await?,
                 snapshots: state.query.snapshots(&key).await?,
                 releases: state.query.releases(&key).await?,
+                requested_checks,
             }
         }
         WatchedItem::HuggingFace(_) => ItemDetail::HuggingFace {
             summary,
             revisions: state.query.revisions(&key).await?,
+            requested_checks,
         },
     }))
 }
@@ -1059,8 +1066,9 @@ async fn start_pass(State(state): Shared) -> StatusCode {
 }
 
 /// Asks the pass loop to check one item on the watchlist as soon as it can, without a pass and
-/// without moving the next one. The item's `last_checked_at` moves when it's done.
-async fn check_item(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<StatusCode> {
+/// without moving the next one. The answer holds the request's number. The item's
+/// `requested_checks` say how it ended, and its `last_checked_at` moves then.
+async fn check_item(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResult<Response> {
     let item = watched_item(&path.kind, &path.owner, &path.name)?;
     let key = item.key();
     let config = state
@@ -1073,8 +1081,8 @@ async fn check_item(State(state): Shared, Path(path): Path<ItemPath>) -> ApiResu
             &format!("{item} isn't on the watchlist"),
         ));
     }
-    state.checks.request(&key).await;
-    Ok(StatusCode::ACCEPTED)
+    let request = state.checks.request(&key).await;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "request": request }))).into_response())
 }
 
 /// Runs `change` on the config file off the async workers, since it reads, fsyncs and renames.

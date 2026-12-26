@@ -1,6 +1,6 @@
 //! One pass over the watchlist: check each item, keep what changed, and alert on what matters.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use tokio::{task, time};
 use crate::alert_card::{AlertCard, DROPPED_LIMIT, ForcedMove};
 use crate::availability::{self, Availability, Change, Observation};
 use crate::blob_store::BlobStore;
-use crate::check_requests::CheckRequests;
+use crate::check_requests::{CheckRequests, RequestedCheck};
 use crate::config::{Config, Entry};
 use crate::database::{BlobRecord, Database, ItemState, RefChange, ReleaseRecord};
 use crate::discord_webhook::{CardRefused, Delivery, DiscordWebhook};
@@ -209,8 +209,8 @@ impl Archiver {
 
     /// Checks every item on the watchlist once, `parallel_checks` at a time in the watchlist's
     /// order, and sends the alerts each check queued as it ends. A failed item doesn't stop the
-    /// pass. Each item's waiting request in `checks` is dropped as the pass reaches it, since the
-    /// pass checks it.
+    /// pass. Each item's waiting request in `checks` is taken as the pass reaches it, and answered
+    /// with how its check ended.
     ///
     /// # Errors
     ///
@@ -256,24 +256,27 @@ impl Archiver {
         })
     }
 
-    /// Checks the watchlist's items whose keys are in `keys`, as a pass would, alerts and
-    /// failure counts included, but without recording a pass, so the overview's last pass stays
-    /// the last full one. A key no longer on the watchlist is skipped. Returns how many were
+    /// Checks the watchlist's items in `requested`, taken from `checks`, as a pass would, alerts
+    /// and failure counts included, but without recording a pass, so the overview's last pass
+    /// stays the last full one. A key no longer on the watchlist is skipped. Returns how many were
     /// checked.
     ///
     /// # Errors
     ///
     /// Fails only when the database fails, not when an item does.
-    pub async fn check_now(&self, keys: &BTreeSet<String>) -> Result<usize> {
+    pub async fn check_now(
+        &self,
+        requested: &BTreeMap<String, i64>,
+        checks: &CheckRequests,
+    ) -> Result<usize> {
         let entries = self.config.entries();
         self.database
             .sync_watchlist(&entries, Timestamp::now())
             .await?;
         let mut checked = 0;
         for entry in &entries {
-            let key = entry.item.key();
-            if keys.contains(&key) {
-                self.check_entry(entry, Asked::ByRequest).await?;
+            if let Some(&request) = requested.get(&entry.item.key()) {
+                self.check_requested(entry, request, checks).await?;
                 self.deliver_alerts().await?;
                 checked += 1;
             }
@@ -281,16 +284,44 @@ impl Archiver {
         Ok(checked)
     }
 
-    /// Checks one item for a pass, dropping its waiting request, and sends the alerts that
+    /// Checks one item for a pass, answering its waiting request, and sends the alerts that
     /// queued. Returns whether the check worked.
     async fn check_in_pass(&self, entry: &Entry, checks: &CheckRequests) -> Result<bool> {
-        let asked = if checks.remove(&entry.item.key()).await {
-            Asked::ByRequest
-        } else {
-            Asked::BySchedule
+        let worked = match checks.take(&entry.item.key()).await {
+            Some(request) => self.check_requested(entry, request, checks).await?,
+            None => self.check_entry(entry, Asked::BySchedule).await?,
         };
-        let worked = self.check_entry(entry, asked).await?;
         self.deliver_alerts().await?;
+        Ok(worked)
+    }
+
+    /// Checks one item that someone asked for, and tells `checks` how it ended once the database
+    /// has it. Returns whether the check worked.
+    async fn check_requested(
+        &self,
+        entry: &Entry,
+        request: i64,
+        checks: &CheckRequests,
+    ) -> Result<bool> {
+        let key = entry.item.key();
+        let before = self.database.item_state(&key).await?;
+        let kept_before = self.database.kept(&key).await?;
+        let worked = self.check_entry(entry, Asked::ByRequest).await?;
+        let after = self.database.item_state(&key).await?;
+        let was_down = matches!(
+            before.availability,
+            Availability::TakenDown | Availability::Gone
+        );
+        let outcome = RequestedCheck {
+            request,
+            availability: after.availability.as_str(),
+            consecutive_failures: after.consecutive_failures,
+            recovered: worked
+                && after.availability == Availability::Available
+                && (was_down || before.consecutive_failures > 0),
+            copied: self.database.kept(&key).await? != kept_before,
+        };
+        checks.answer(&key, outcome).await;
         Ok(worked)
     }
 
