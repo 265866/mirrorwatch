@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentProps } from "react";
-import { MissingScript, ReloadBoundary } from "./ReloadBoundary";
+import { asMissingScript, ReloadBoundary } from "./ReloadBoundary";
 import { SkeletonList } from "./ui";
 
 export type { DiffLinks, LineRange } from "./Diff";
@@ -17,7 +17,7 @@ const loadDiff = () =>
             return module;
         },
         (error: unknown) => {
-            throw new MissingScript("the diff renderer didn't load", { cause: error });
+            throw asMissingScript(error, "the diff renderer didn't load");
         },
     );
 const LazyFileView = lazy(() => loadDiff().then((module) => ({ default: module.FileView })));

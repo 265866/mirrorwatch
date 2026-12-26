@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { formatBytes, formatCount, plural } from "../lib/format";
 import { useTheme } from "../lib/theme";
 import { Link } from "../lib/router";
-import { MissingScript } from "./ReloadBoundary";
+import { asMissingScript } from "./ReloadBoundary";
 import { IconChevronRight, IconFile } from "./icons";
 import { Badge } from "./ui";
 
@@ -57,7 +57,7 @@ function useCodeOptions() {
 }
 
 /**
- * Fails the view when the highlighter's own scripts can't load, for the boundary around it to show.
+ * Fails the view when the highlighter can't load or start, for the boundary around it to show.
  * The library only logs that and leaves the view unfinished. It shares this load with the view.
  * `before` is the name a renamed file had, whose lines are in that name's language.
  */
@@ -67,10 +67,9 @@ function useHighlighter(name: string, wanted: boolean, before = name) {
         if (!wanted) return;
         let live = true;
         getSharedHighlighter({ themes: Object.values(THEMES), langs: [getFiletypeFromFileName(before), getFiletypeFromFileName(name)] }).catch((error: unknown) => {
-            // A failed import is a TypeError; anything else is the library's to handle.
-            if (live && error instanceof TypeError)
+            if (live)
                 fail(() => {
-                    throw new MissingScript("the highlighter didn't load", { cause: error });
+                    throw asMissingScript(error, "the highlighter didn't load");
                 });
         });
         return () => {
