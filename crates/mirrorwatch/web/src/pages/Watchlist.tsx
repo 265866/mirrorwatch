@@ -116,6 +116,14 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
     const existing = valid ? entries.find((entry) => entryKey(entry) === entryKey({ kind, name: parsed.name })) : undefined;
     const target = entryKey({ kind, name: parsed.name });
     const { moving, failed } = useWork().get(target) ?? {};
+    const isAdding = moving === "adding";
+    /** An add that is on its way keeps what was sent with it, so the next item starts without it. */
+    const startNext = () => {
+        edits.current += 1;
+        if (!isAdding) return;
+        setNote("");
+        setReleases(true);
+    };
     const problem = !input.trim() ? "Enter owner/name or a URL" : !valid ? "Use owner/name, or paste a GitHub or Hugging Face URL" : null;
     const open = input.trim() !== "";
     const missing = verdict?.missing === true;
@@ -195,7 +203,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                         if (event.key === "Enter" && !event.nativeEvent.isComposing) submit(event);
                     }}
                     onValueChange={(value) => {
-                        edits.current += 1;
+                        startNext();
                         setInput(value);
                         setChosenKind(null);
                         setAttempted(false);
@@ -212,7 +220,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                     aria-describedby="add-lookup"
                 />
                 {open && !existing ? (
-                    <Button type="submit" variant={missing || looking || !valid ? "secondary" : "primary"} busy={moving === "adding"} disabled={looking}>
+                    <Button type="submit" variant={missing || looking || !valid ? "secondary" : "primary"} busy={isAdding} disabled={looking}>
                         {label}
                     </Button>
                 ) : null}
@@ -248,7 +256,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                             { value: "huggingface", label: "Hugging Face" },
                         ]}
                         onChange={(next) => {
-                            edits.current += 1;
+                            startNext();
                             setChosenKind(next);
                             setArmed(false);
                         }}
@@ -260,6 +268,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                             edits.current += 1;
                             setNote(text);
                         }}
+                        disabled={isAdding}
                         placeholder="Note (optional)"
                         aria-label="Note"
                     />
@@ -267,6 +276,7 @@ function AddRow({ entries, onMatch, onAdded }: { entries: readonly WatchlistEntr
                         <Switch
                             size="sm"
                             checked={releases}
+                            busy={isAdding}
                             onChange={(isKept) => {
                                 edits.current += 1;
                                 setReleases(isKept);

@@ -231,6 +231,27 @@ test("an add that ends while the next one is typed leaves that alone", async () 
     expect(field("Note")?.value).toBe("second entry");
 });
 
+test("an add keeps what was sent with it, and the next one starts without that", async () => {
+    await enter("owner/sixth");
+    await type(field("Note"), "only for the sixth");
+    const releases = () => document.querySelector<HTMLElement>('.add-options [role="switch"]');
+    await act(async () => releases()?.click());
+    expect(releases()?.getAttribute("aria-checked")).toBe("false");
+    const adding = held<unknown>(null);
+    answers["POST /api/watchlist"] = adding;
+    await press("Add owner/sixth");
+    expect(field("Note")?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => releases()?.click());
+    expect(releases()?.getAttribute("aria-checked")).toBe("false");
+    await enter("owner/seventh");
+    expect(field("Note")?.value).toBe("");
+    expect(field("Note")?.getAttribute("aria-disabled")).toBeNull();
+    expect(releases()?.getAttribute("aria-checked")).toBe("true");
+    await adding.release(added({ kind: "github", name: "owner/sixth", note: "only for the sixth", releases: false }));
+    expect(field("Repository or model to add")?.value).toBe("owner/seventh");
+    expect(field("Note")?.value).toBe("");
+    expect(releases()?.getAttribute("aria-checked")).toBe("true");
+});
 test("an add that fails while the next one is typed says which one", async () => {
     await enter("owner/third");
     const adding = held<unknown>(null);
