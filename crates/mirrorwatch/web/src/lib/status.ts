@@ -1,5 +1,5 @@
 import type { ItemSummary, Kind } from "../api/types";
-import { plural } from "./format";
+import { formatCount } from "pergola";
 
 export type Tone = "ok" | "warning" | "danger" | "gone" | "neutral";
 
@@ -20,7 +20,7 @@ export interface ItemStatus {
 
 /** The one way a failure count reads, with the item's current count: "17 checks in a row". */
 export function failureRun(count: number) {
-    return `${plural(count, "check")} in a row`;
+    return `${formatCount(count, "check")} in a row`;
 }
 
 export function itemStatus(item: ItemSummary): ItemStatus {

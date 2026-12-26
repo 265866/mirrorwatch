@@ -6,6 +6,7 @@ import { preloadDiff } from "./components/LazyDiff";
 import { Shell } from "./components/Shell";
 import { Link, useLocation } from "./lib/router";
 import { THEME } from "./lib/theme";
+import { FORMAT } from "./lib/times";
 import { AlertsPage } from "./pages/Alerts";
 import { ItemPage } from "./pages/Item";
 import { NotFoundPage } from "./pages/NotFound";
@@ -46,7 +47,7 @@ const root = document.querySelector("#app");
 if (root === null) throw new Error("index.html has no #app element");
 createRoot(root).render(
     <StrictMode>
-        <PergolaProvider link={Link} theme={THEME} locale="en-US" hour12={false}>
+        <PergolaProvider link={Link} theme={THEME} {...FORMAT}>
             <Shell>
                 <Routes />
             </Shell>

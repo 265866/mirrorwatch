@@ -1,6 +1,5 @@
+import { IconExternalLink } from "pergola";
 import type { ItemSummary } from "../api/types";
-import { IconExternal } from "./icons";
-import { LinkedText } from "./ui";
 
 const TAKEDOWN = /^Reason:\s*([^.]+?)\.?\s*(?:Notice:\s*(\S+?))?\.?\s*$/i;
 
@@ -39,17 +38,30 @@ export function ReasonText({ text, notice: showNotice = true }: { text: string; 
     const noticeName = notice ? decodeURIComponent(notice.split(/[?#]/)[0]?.split("/").filter(Boolean).pop() ?? "notice") : null;
     return (
         <>
-            <span className="reason-label">{label}</span>
+            {label}
             {notice && showNotice ? (
                 <>
                     {" · "}
-                    <a className="link notice-link" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
-                        <span className="notice-name">{noticeName}</span>
-                        <span className="notice-short">notice</span>
-                        <IconExternal size={11} />
+                    <a className="link" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
+                        {noticeName} <IconExternalLink className="inline-icon" size={11} />
                     </a>
                 </>
             ) : null}
         </>
+    );
+}
+
+const URL_PATTERN = /(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)])/g;
+
+/** Text with its URLs as links, such as a takedown's `Reason: dmca. Notice: https://…`. */
+function LinkedText({ text }: { text: string }) {
+    return text.split(URL_PATTERN).map((part, index) =>
+        index % 2 === 1 ? (
+            <a key={index} className="link" href={part} target="_blank" rel="noreferrer noopener">
+                {part.replace(/^https?:\/\//, "")}
+            </a>
+        ) : (
+            part
+        ),
     );
 }

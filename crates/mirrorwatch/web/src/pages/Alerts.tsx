@@ -1,15 +1,14 @@
+import { Badge, CodeText, EmptyState, IconExternalLink, KeyValue, KeyValueRow, MetaRow, Page, RelativeTime, Section, SEVERITY_TONE, SeverityTag, Skeleton } from "pergola";
 import { useEffect, useState, type ReactNode } from "react";
-import type { Alert, AlertCard, AlertField, AlertPart, Severity } from "../api/types";
-import { IconExternal } from "../components/icons";
+import type { Alert, AlertCard, AlertField, AlertPart, ItemSummary } from "../api/types";
 import { Markdown } from "../components/Markdown";
-import { Page } from "../components/Shell";
-import type { ItemSummary } from "../api/types";
 import { cleanError, ReasonText } from "../components/StateReason";
-import { Empty, ErrorState, Meta, Pill, SkeletonList, useTimeLabels, When } from "../components/ui";
+import { ToneLabel } from "../components/status";
 import { alertsSeenThrough, markAlertsSeen, refreshAlerts, useAlerts } from "../lib/alertsStore";
 import { useOverview } from "../lib/overviewStore";
 import { Link } from "../lib/router";
 import { failureRun, itemHref, parseItemKey, type Tone } from "../lib/status";
+import { fullDate, useTimeLabels } from "../lib/times";
 
 const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/;
 
@@ -71,122 +70,102 @@ export function AlertsPage() {
         if (list) markAlertsSeen();
     }, [list]);
     const unread = list?.filter((alert) => alert.id > readUntil).length ?? 0;
-    const time = useTimeLabels((list ?? []).map((alert) => alert.created_at));
+    const times = useTimeLabels((list ?? []).map((alert) => alert.created_at));
     return (
-        <Page title="Alerts" updatedAt={alerts.updatedAt} refreshing={alerts.loading} onRefresh={() => void refreshAlerts()}>
-            <div className="page-title-row">
-                <h1 className="page-title" tabIndex={-1}>
-                    Alerts {list ? <span className="count">{list.length}</span> : null}
-                </h1>
-                {unread > 0 ? (
-                    <button type="button" className="btn sm" onClick={() => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => alert.id)))}>
-                        Mark all read
-                    </button>
-                ) : null}
-            </div>
-            {alerts.error && !list ? (
-                <ErrorState message={alerts.error} onRetry={() => void refreshAlerts()} />
-            ) : !list ? (
-                <div className="list">
-                    <SkeletonList rows={6} />
-                </div>
-            ) : list.length === 0 ? (
-                <Empty>No alerts yet</Empty>
-            ) : (
-                <ul className="list alert-list" aria-label="Alerts">
-                    {list.map((alert) =>
-                        alert.card ? (
-                            <CardRow key={alert.id} alert={alert} card={alert.card} unread={alert.id > readUntil} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
-                        ) : (
-                            <AlertRow key={alert.id} alert={alert} unread={alert.id > readUntil} items={items} when={time.label(alert.created_at)} whenTitle={time.tooltip(alert.created_at)} />
-                        ),
-                    )}
-                </ul>
-            )}
+        <Page
+            title="Alerts"
+            count={list?.length}
+            updatedAt={alerts.updatedAt}
+            refreshError={alerts.error}
+            refreshing={alerts.loading}
+            onRefresh={refreshAlerts}
+            actions={unread > 0 ? [{ id: "read", label: "Mark all read", onSelect: () => setReadUntil(Math.max(readUntil, ...(list ?? []).map((alert) => alert.id))) }] : []}
+        >
+            <Section aria-label="Alerts" loading={alerts.loading} skeleton={<Skeleton lines={8} />} error={list ? null : alerts.error} onRetry={() => void refreshAlerts()}>
+                {!list ? null : list.length === 0 ? (
+                    <EmptyState look="line" title="No alerts yet" />
+                ) : (
+                    <ul className="alert-list">
+                        {list.map((alert, index) => (
+                            <AlertRow key={alert.id} alert={alert} unread={alert.id > readUntil} items={items} when={times[index] ?? ""} />
+                        ))}
+                    </ul>
+                )}
+            </Section>
         </Page>
     );
 }
 
-const SEVERITY: Record<Severity, { label: string; tone: Tone }> = {
-    critical: { label: "Critical", tone: "danger" },
-    warning: { label: "Warning", tone: "warning" },
-    recovered: { label: "Recovered", tone: "ok" },
-    info: { label: "Info", tone: "neutral" },
-};
-
-/** The line every alert starts with: its severity, when, and whether Discord has it yet. */
-function AlertHead({ alert, label, tone, unread, when, whenTitle, children }: { alert: Alert; label: string; tone: Tone; unread: boolean; when: string; whenTitle: string; children?: ReactNode }) {
-    return (
-        <div className="alert-line">
-            <Pill tone={tone}>{label}</Pill>
-            <time className="alert-when" dateTime={alert.created_at} title={whenTitle}>
-                {when}
-            </time>
-            {unread ? <span className="visually-hidden">unread</span> : null}
-            {alert.delivered_at ? null : (
-                <span className="tone-warning alert-pending" title="Discord hasn't confirmed this one yet">
-                    not sent yet
-                </span>
-            )}
-            {children}
-        </div>
-    );
-}
-
 /**
- * An alert as the card Discord shows: a severity accent, the title, which opens the item, the
- * description, then each field as a label and its value.
+ * An alert, new ones tinted until they are marked read: how bad and when, then what happened. The
+ * title opens the item and covers the row.
  */
-function CardRow({ alert, card, unread, when, whenTitle }: { alert: Alert; card: AlertCard; unread: boolean; when: string; whenTitle: string }) {
-    const item = parseItemKey(alert.item_key);
-    const { label, tone } = SEVERITY[card.severity];
+function AlertRow({ alert, unread, items, when }: { alert: Alert; unread: boolean; items: ItemSummary[]; when: string }) {
+    const { card } = alert;
+    const parsed = card ? null : parseAlert(alert);
     return (
-        <li className={`alert alert-card accent-${tone}${unread ? " unread" : ""}`}>
-            {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
-            <div className="alert-body">
-                <AlertHead alert={alert} label={label} tone={tone} unread={unread} when={when} whenTitle={whenTitle} />
-                {item ? (
-                    <Link className="alert-title row-link" href={itemHref(item.kind, item.name)} data-row>
-                        {card.title}
-                    </Link>
-                ) : (
-                    <span className="alert-title">{card.title}</span>
+        <li className="alert pg-cover-host" data-tone={card ? SEVERITY_TONE[card.severity] : undefined} data-unread={unread || undefined}>
+            <div className="alert-line">
+                {parsed ? <ToneLabel tone={parsed.tone}>{parsed.label}</ToneLabel> : card ? <SeverityTag severity={card.severity} /> : null}
+                <time className="faint" dateTime={alert.created_at} title={fullDate(alert.created_at)}>
+                    {when}
+                </time>
+                {unread ? <Badge>unread</Badge> : null}
+                {alert.delivered_at ? null : (
+                    <span className="warning" title="Discord hasn't confirmed this one yet">
+                        not sent yet
+                    </span>
                 )}
-                {card.description.trim() ? (
-                    <div className="alert-description">
-                        <Markdown text={card.description} />
-                    </div>
-                ) : null}
-                {card.fields.length > 0 ? (
-                    <dl className="alert-fields">
-                        {card.fields.map((field, index) => (
-                            <FieldRow key={index} field={field} />
-                        ))}
-                    </dl>
-                ) : null}
             </div>
+            {card ? <CardBody alert={alert} card={card} /> : parsed ? <EventBody alert={alert} parsed={parsed} items={items} /> : null}
         </li>
     );
 }
 
-function FieldRow({ field }: { field: AlertField }) {
+function AlertTitle({ itemKey, children }: { itemKey: string | null; children: ReactNode }) {
+    const item = parseItemKey(itemKey);
+    if (!item) return <span className="alert-title">{children}</span>;
     return (
-        <div className="alert-field">
-            <dt>{field.name}</dt>
-            <dd>
-                {field.value.map((part, index) => (
-                    <FieldPart key={index} part={part} />
-                ))}
-                {field.dashboard ? (
-                    <>
-                        {" · "}
-                        <Link className="link" href={field.dashboard.path}>
-                            {field.dashboard.label} →
-                        </Link>
-                    </>
-                ) : null}
-            </dd>
-        </div>
+        <Link className="alert-title pg-cover" href={itemHref(item.kind, item.name)} data-row>
+            {children}
+        </Link>
+    );
+}
+
+/** The card Discord shows: the title, the description, then each field as a label and its value. */
+function CardBody({ alert, card }: { alert: Alert; card: AlertCard }) {
+    return (
+        <>
+            <AlertTitle itemKey={alert.item_key}>{card.title}</AlertTitle>
+            {card.description.trim() ? <Markdown text={card.description} /> : null}
+            {card.fields.length > 0 ? (
+                <KeyValue>
+                    {card.fields.map((field, index) => (
+                        <KeyValueRow key={index} label={field.name}>
+                            <FieldValue field={field} />
+                        </KeyValueRow>
+                    ))}
+                </KeyValue>
+            ) : null}
+        </>
+    );
+}
+
+function FieldValue({ field }: { field: AlertField }) {
+    return (
+        <>
+            {field.value.map((part, index) => (
+                <FieldPart key={index} part={part} />
+            ))}
+            {field.dashboard ? (
+                <>
+                    {" · "}
+                    <Link className="link" href={field.dashboard.path}>
+                        {field.dashboard.label} →
+                    </Link>
+                </>
+            ) : null}
+        </>
     );
 }
 
@@ -195,66 +174,43 @@ function FieldPart({ part }: { part: AlertPart }) {
         case "text":
             return <>{part.text}</>;
         case "code":
-            return <code>{part.text}</code>;
+            return <CodeText look="chip">{part.text}</CodeText>;
         case "link":
             return (
                 <a className="link" href={part.url} target="_blank" rel="noreferrer noopener" title={part.url}>
-                    {part.label}
-                    <IconExternal size={11} />
+                    {part.label} <IconExternalLink className="inline-icon" size={11} />
                 </a>
             );
         case "time":
-            return <When at={part.at} />;
+            return <RelativeTime at={part.at} />;
     }
 }
 
-/**
- * An alert from before cards, as an event: what happened and when, then the item, the run at that moment, why, and
- * since when. The whole row opens the item; a takedown links its notice. An unread row has a dot
- * in the left gutter, a semibold name and a faint tint.
- */
-function AlertRow({ alert, unread, items, when, whenTitle }: { alert: Alert; unread: boolean; items: ItemSummary[]; when: string; whenTitle: string }) {
+/** An alert from before cards, as an event: the item, the run at that moment, why, and since when. */
+function EventBody({ alert, parsed, items }: { alert: Alert; parsed: Parsed; items: ItemSummary[] }) {
     const item = parseItemKey(alert.item_key);
-    const parsed = parseAlert(alert);
     const current = item ? items.find((entry) => entry.kind === item.kind && entry.name === item.name) : undefined;
     const notice = noticeUrl(parsed.reason);
     // The alert's own "last successful copy", else the item's as it stands now.
     const lastCopy = parsed.lastCopy ?? (current ? (current.last_success_at ?? "never") : null);
-    const since = lastCopy === "never" ? "never copied" : lastCopy ? <When at={lastCopy} prefix="since last copy " /> : null;
     return (
-        <li className={unread ? "alert unread" : "alert"}>
-            {unread ? <span className="unread-dot" aria-hidden="true" /> : null}
-            <div className="alert-body">
-                <AlertHead alert={alert} label={parsed.label} tone={parsed.tone} unread={unread} when={when} whenTitle={whenTitle}>
-                    {notice ? (
-                        <a className="link alert-action" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
-                            Notice
-                            <IconExternal size={11} />
-                        </a>
-                    ) : null}
-                </AlertHead>
-                <div className="alert-line">
-                    {item ? (
-                        <Link className="alert-item row-link" href={itemHref(item.kind, item.name)} data-row>
-                            <span className="alert-item-name">{item.name}</span>
-                        </Link>
-                    ) : (
-                        <span className="alert-item">mirrorwatch</span>
-                    )}
-                    <Meta className="alert-reason">
-                        {parsed.failures !== null ? <span>{failureRun(parsed.failures)} then</span> : null}
-                        {parsed.reason ? (
-                            <span className="alert-reason-text" title={parsed.reason}>
-                                <span className="clip">
-                                    <ReasonText text={parsed.reason} notice={false} />
-                                </span>
-                            </span>
-                        ) : null}
-                        {since ? <span className="faint">{since}</span> : null}
-                    </Meta>
-                </div>
-            </div>
-        </li>
+        <>
+            <AlertTitle itemKey={alert.item_key}>{item ? item.name : "mirrorwatch"}</AlertTitle>
+            <MetaRow className="muted">
+                {parsed.failures !== null ? <span>{failureRun(parsed.failures)} then</span> : null}
+                {parsed.reason ? (
+                    <span>
+                        <ReasonText text={parsed.reason} notice={false} />
+                    </span>
+                ) : null}
+                {lastCopy === "never" ? <span>never copied</span> : lastCopy ? <RelativeTime at={lastCopy} prefix="since last copy" /> : null}
+                {notice ? (
+                    <a className="link" href={notice} target="_blank" rel="noreferrer noopener" title={notice}>
+                        Notice <IconExternalLink className="inline-icon" size={11} />
+                    </a>
+                ) : null}
+            </MetaRow>
+        </>
     );
 }
 
