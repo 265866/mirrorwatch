@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/265866/mirrorwatch/compare/v0.3.0...v0.4.0) - 2026-12-26
+
+### Added
+
+- the dashboard looks and works like the owner's other dashboards ([#15](https://github.com/265866/mirrorwatch/pull/15))
+
+### Other
+
+- the dashboard sends about a third as much on a first visit ([#14](https://github.com/265866/mirrorwatch/pull/14))
+
 ## [0.3.0](https://github.com/265866/mirrorwatch/compare/v0.2.0...v0.3.0) - 2026-12-05
 
 ### Added
