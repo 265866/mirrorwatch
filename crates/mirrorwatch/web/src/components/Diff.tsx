@@ -1,4 +1,4 @@
-import { hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
+import { getFiletypeFromFileName, getSharedHighlighter, hydratePartialDiff, i18n, parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata, type SelectedLineRange } from "@pierre/diffs";
 import { File, FileDiff, MultiFileDiff } from "@pierre/diffs/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { formatBytes, formatCount, plural } from "../lib/format";
@@ -53,6 +53,28 @@ function useCodeOptions() {
     const theme = useTheme();
     const narrow = useNarrow();
     return useMemo(() => ({ theme: THEMES, themeType: theme, overflow: narrow ? "wrap" : "scroll", unsafeCSS: LINE_TINT_CSS }) as const, [theme, narrow]);
+}
+
+/**
+ * Fails the view when the highlighter's own scripts can't load, for the boundary around it to show.
+ * The library only logs that and leaves the view unfinished. It shares this load with the view.
+ */
+function useHighlighter(name: string, wanted: boolean) {
+    const [, fail] = useState<undefined>();
+    useEffect(() => {
+        if (!wanted) return;
+        let live = true;
+        getSharedHighlighter({ themes: Object.values(THEMES), langs: [getFiletypeFromFileName(name)] }).catch((error: unknown) => {
+            // A failed import is a TypeError; anything else is the library's to handle.
+            if (live && error instanceof TypeError)
+                fail(() => {
+                    throw error;
+                });
+        });
+        return () => {
+            live = false;
+        };
+    }, [name, wanted]);
 }
 
 // Building the highlighted DOM blocks the main thread: 330 ms for a 250 KB file, over a second
@@ -146,7 +168,9 @@ export function FileView({
     const preview = useMemo(() => contents.split("\n").slice(0, 60), [contents]);
 
     const total = size ?? contents.length;
-    if (contents.length > HIGHLIGHT_MAX || partial) {
+    const plain = contents.length > HIGHLIGHT_MAX || partial;
+    useHighlighter(name, !plain);
+    if (plain) {
         const shown = contents.length > HIGHLIGHT_MAX ? contents.slice(0, contents.lastIndexOf("\n", HIGHLIGHT_MAX) + 1 || HIGHLIGHT_MAX) : contents;
         return (
             <>
@@ -478,6 +502,7 @@ function DiffFile({
     useEffect(() => {
         if (!open) setDrawn(false);
     }, [open]);
+    useHighlighter(file.name, open);
     const selectRef = useRef(onSelect);
     selectRef.current = onSelect;
     const diffOptions = useMemo(
@@ -560,6 +585,7 @@ function BinaryPreview({ file, links }: { file: FileDiffMetadata; links?: DiffLi
 /** Two versions of a text file, such as a model's config.json in two revisions. */
 export function TextDiff({ name, before, after }: { name: string; before: string; after: string }) {
     const options = useCodeOptions();
+    useHighlighter(name, before !== after);
     if (before === after) return <p className="empty">Same text</p>;
     return (
         <div className="code-host">

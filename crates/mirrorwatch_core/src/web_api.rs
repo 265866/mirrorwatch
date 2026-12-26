@@ -465,11 +465,10 @@ async fn overview(State(state): Shared, asked: HeaderMap) -> ApiResult<Response>
         .flag(DATA_BYTES_FLAG)
         .await?
         .and_then(|value| value.parse().ok());
-    let free_bytes = disk_space::free_bytes(&state.data_dir)?;
     let overview = Overview {
         items: state.query.items().await?,
         disk: Disk {
-            free_bytes: disk_space::to_tenth_of_gigabyte(free_bytes),
+            free_bytes: disk_space::free_bytes(&state.data_dir)?,
             total_bytes: disk_space::total_bytes(&state.data_dir)?,
             data_bytes: data_bytes.unwrap_or(0),
             min_free_gb: config.as_ref().map_or(0, |config| config.min_free_gb),
@@ -1351,7 +1350,8 @@ async fn set_storage(
 }
 
 /// Serves the built web UI: the file the path names, or `index.html` for any other path, so
-/// the UI's own routes load on a reload. Either goes out as the copy the build packed, if there is
+/// the UI's own routes load on a reload. A missing file of a build is a 404, or a page an upgrade
+/// left open would get HTML for the script it asks for. A file goes out as the copy the build packed, if there is
 /// one the caller accepts.
 async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
     let Some(root) = &state.web_dir else {
@@ -1361,9 +1361,16 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
         ));
     };
     let wanted = web_file(root, request.uri().path());
-    let path = wanted
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| root.join("index.html"));
+    let path = match wanted.filter(|path| path.is_file()) {
+        Some(path) => path,
+        None if names_built_file(request.uri().path()) => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "this build has no such file",
+            ));
+        }
+        None => root.join("index.html"),
+    };
     let cache = if path.starts_with(root.join(HASHED)) {
         "public, max-age=31536000, immutable"
     } else {
@@ -1392,6 +1399,18 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
     );
     response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Ok(response)
+}
+
+/// Whether `uri_path` can only name a file of a build: anything in `assets/`, or a script or
+/// stylesheet anywhere but under `/items/`, where the UI's routes end in the names of repositories
+/// and their files, such as `chart.js`.
+fn names_built_file(uri_path: &str) -> bool {
+    let path = FsPath::new(uri_path.trim_start_matches('/'));
+    path.starts_with(HASHED)
+        || !path.starts_with("items")
+            && path.extension().is_some_and(|extension| {
+                extension == "js" || extension == "mjs" || extension == "css"
+            })
 }
 
 /// `request` with only its method and `Accept-Encoding`. A file's time can't tell two builds

@@ -61,7 +61,9 @@ JSON answers go out packed with Brotli or gzip, as the browser accepts. Download
 stored. The overview and the alerts, which an open page reads again and again, carry a tag of their
 content, so one that hasn't changed is a 304. The build puts everything but `index.html` in
 `assets/`, under names that carry a hash of the content and with packed copies beside the scripts
-and stylesheets, and browsers keep those for a year.
+and stylesheets that are smaller, and browsers keep those for a year. A build doesn't keep the files of
+the one before it. A page left open across an upgrade gets a 404 for them, and the view that needed
+one offers a reload.
 
 A pass for a GitHub repository:
 

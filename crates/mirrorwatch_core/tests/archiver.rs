@@ -29,10 +29,10 @@ use mirrorwatch_core::config::Config;
 use mirrorwatch_core::database::Database;
 use mirrorwatch_core::discord_webhook::{Delivery, DiscordWebhook};
 use mirrorwatch_core::secrets::Secrets;
-use mirrorwatch_core::service;
 use mirrorwatch_core::sha256_digest::Sha256Digest;
 use mirrorwatch_core::timestamp::Timestamp;
 use mirrorwatch_core::web_api::{self, WebOptions};
+use mirrorwatch_core::{disk_space, service};
 use reqwest::Client;
 use rustix::process;
 use serde_json::{Value, json};
@@ -1663,6 +1663,80 @@ fn an_answer_the_browser_holds_is_a_304_until_it_changes() {
 }
 
 #[test]
+fn a_file_without_a_smaller_copy_goes_as_the_next_best() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let web = harness.dir.path().join("web");
+        fs::create_dir_all(web.join("assets")).expect("the web directory");
+        for [name, content] in [
+            ["index.html", "the page"],
+            ["assets/both.js", "raw"],
+            ["assets/both.js.br", "br copy"],
+            ["assets/both.js.gz", "gz copy"],
+            ["assets/br-only.js", "raw"],
+            ["assets/br-only.js.br", "br copy"],
+            ["assets/gz-only.js", "raw"],
+            ["assets/gz-only.js.gz", "gz copy"],
+            ["assets/neither.js", "raw"],
+        ] {
+            fs::write(web.join(name), content).expect("a file of the build");
+        }
+        let address = harness.dashboard(REPO_LIST, Some(web)).await.address;
+        for (name, accepts, coding) in [
+            ("both", "gzip, br", Some("br")),
+            ("both", "gzip", Some("gzip")),
+            ("br-only", "gzip, br", Some("br")),
+            ("br-only", "gzip", None),
+            ("gz-only", "gzip, br", Some("gzip")),
+            ("gz-only", "br", None),
+            ("neither", "gzip, br", None),
+        ] {
+            let sent = get_accepting(address, &format!("/assets/{name}.js"), accepts).await;
+            assert_eq!(sent.status().as_u16(), 200, "{name} for {accepts}");
+            assert_eq!(
+                header_of(&sent, header::CONTENT_ENCODING),
+                coding,
+                "{name} for {accepts}"
+            );
+            let content = match coding {
+                Some("br") => "br copy",
+                Some(_) => "gz copy",
+                None => "raw",
+            };
+            assert_eq!(
+                sent.text().await.expect("a body"),
+                content,
+                "{name} for {accepts}"
+            );
+        }
+    });
+}
+
+/// Other work on the disk moves its free space, so this asks until it held still around a read.
+#[test]
+fn the_overview_gives_the_exact_free_space() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let address = harness.dashboard(REPO_LIST, None).await.address;
+        let data = harness.config(REPO_LIST).data_dir;
+        let free = || disk_space::free_bytes(&data).expect("the disk's free space");
+        for _ in 0..500 {
+            let before = free();
+            let overview = get_json(address, "/api/overview").await;
+            if free() == before {
+                assert_eq!(
+                    overview["disk"]["free_bytes"].as_u64(),
+                    Some(before),
+                    "not rounded, so a nearly full disk never reads as full"
+                );
+                return;
+            }
+        }
+        panic!("the disk's free space never held still");
+    });
+}
+
+#[test]
 fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
     block_on(async {
         let harness = Harness::start().await;
@@ -1722,7 +1796,13 @@ fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
         );
         assert_eq!(header_of(&head, header::CONTENT_LENGTH), Some("7"), "HEAD");
 
-        for path in ["/", "/index.html", "/watchlist", "/assets/index-gone.js"] {
+        for path in [
+            "/",
+            "/index.html",
+            "/watchlist",
+            "/items/github/example-org/chart.js",
+            "/items/github/example-org/tool/code/src/main.css",
+        ] {
             let page = Client::new()
                 .get(format!("http://{address}{path}"))
                 .header(header::IF_MODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT")
@@ -1741,6 +1821,22 @@ fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
                 "{path}"
             );
             assert_eq!(page.text().await.expect("a body"), "the page", "{path}");
+        }
+
+        for path in [
+            "/assets/index-gone.js",
+            "/assets/sans-gone.woff2",
+            "/Diff-064we1k9.js",
+            "/shiki-xbqxssyv.js",
+            "/index-gone.css",
+        ] {
+            let missing = get_accepting(address, path, "br").await;
+            assert_eq!(missing.status().as_u16(), 404, "{path}");
+            assert!(
+                header_of(&missing, header::CONTENT_TYPE)
+                    .is_some_and(|value| !value.starts_with("text/html")),
+                "{path} isn't the page"
+            );
         }
     });
 }

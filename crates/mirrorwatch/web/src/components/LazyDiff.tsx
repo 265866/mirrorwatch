@@ -1,4 +1,5 @@
 import { lazy, Suspense, type ComponentProps } from "react";
+import { ReloadBoundary } from "./ReloadBoundary";
 import { SkeletonList } from "./ui";
 
 export type { DiffLinks, LineRange } from "./Diff";
@@ -21,33 +22,51 @@ const LazyTextDiff = lazy(() => loadDiff().then((module) => ({ default: module.T
 const fallback = <SkeletonList rows={10} meta={false} />;
 
 export function FileView(props: ComponentProps<typeof LazyFileView>) {
-    if (loaded) return <loaded.FileView {...props} />;
     return (
-        <Suspense fallback={fallback}>
-            <LazyFileView {...props} />
-        </Suspense>
+        <ReloadBoundary>
+            {loaded ? (
+                <loaded.FileView {...props} />
+            ) : (
+                <Suspense fallback={fallback}>
+                    <LazyFileView {...props} />
+                </Suspense>
+            )}
+        </ReloadBoundary>
     );
 }
 
 export function PatchView(props: ComponentProps<typeof LazyPatchView>) {
-    if (loaded) return <loaded.PatchView {...props} />;
     return (
-        <Suspense fallback={fallback}>
-            <LazyPatchView {...props} />
-        </Suspense>
+        <ReloadBoundary>
+            {loaded ? (
+                <loaded.PatchView {...props} />
+            ) : (
+                <Suspense fallback={fallback}>
+                    <LazyPatchView {...props} />
+                </Suspense>
+            )}
+        </ReloadBoundary>
     );
 }
 
 export function TextDiff(props: ComponentProps<typeof LazyTextDiff>) {
-    if (loaded) return <loaded.TextDiff {...props} />;
     return (
-        <Suspense fallback={fallback}>
-            <LazyTextDiff {...props} />
-        </Suspense>
+        <ReloadBoundary>
+            {loaded ? (
+                <loaded.TextDiff {...props} />
+            ) : (
+                <Suspense fallback={fallback}>
+                    <LazyTextDiff {...props} />
+                </Suspense>
+            )}
+        </ReloadBoundary>
     );
 }
 
-/** Loads the diff renderer soon after the first paint, so the first code or diff view doesn't wait on it. */
+/**
+ * Loads the diff renderer soon after the first paint, so the first code or diff view doesn't wait
+ * on it. If it can't load, that view says so.
+ */
 export function preloadDiff() {
-    setTimeout(() => void loadDiff(), 300);
+    setTimeout(() => void loadDiff().catch(() => undefined), 300);
 }

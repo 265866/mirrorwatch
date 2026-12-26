@@ -49,7 +49,6 @@ export interface Rewrite {
 }
 
 export interface Disk {
-    /** Down to a whole 0.1 GB, so an overview where nothing else changed stays the same. */
     free_bytes: number;
     total_bytes: number;
     /** Bytes under the data directory's `blobs/` and `git/`. */
