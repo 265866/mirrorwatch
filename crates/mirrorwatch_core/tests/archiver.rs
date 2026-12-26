@@ -2,7 +2,7 @@
 //! and Hugging Face APIs and a Discord webhook, served on 127.0.0.1. The stand-in's responses
 //! copy the shapes the public APIs return; every name and value in them is made up.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::future::{Future, IntoFuture as _};
 use std::net::SocketAddr;
@@ -3137,6 +3137,42 @@ fn a_requested_check_runs_between_passes_without_moving_the_next() {
         });
         if let Either::Left((result, _)) = future::select(service, requests).await {
             panic!("the pass loop stopped: {result:?}");
+        }
+    });
+}
+
+#[test]
+fn a_requested_check_moves_its_time_even_within_the_same_second() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let repo = "example-org/tool";
+        harness
+            .fake()
+            .repos
+            .insert(repo.to_owned(), available(repo));
+        let work = upstream_repo(&harness, repo);
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let database = harness.pass(REPO_LIST).await;
+        let archiver = Archiver::try_new(
+            harness.config(REPO_LIST),
+            &Secrets::default(),
+            database.clone(),
+        )
+        .expect("the archiver starts");
+
+        let key = "github:example-org/tool";
+        for _ in 0..3 {
+            let before = database.last_checked_at(key).await.expect("the time reads");
+            archiver
+                .check_now(&BTreeSet::from([key.to_owned()]))
+                .await
+                .expect("the check runs");
+            let after = database.last_checked_at(key).await.expect("the time reads");
+            assert!(
+                after > before,
+                "whoever asked sees the check end: {before:?} then {after:?}"
+            );
         }
     });
 }

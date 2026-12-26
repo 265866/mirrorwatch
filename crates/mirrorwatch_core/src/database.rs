@@ -452,6 +452,20 @@ impl Database {
         Ok(())
     }
 
+    /// When the item with `key` was last checked.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error or a time that isn't RFC 3339.
+    pub async fn last_checked_at(&self, key: &str) -> Result<Option<Timestamp>> {
+        let checked: Option<String> =
+            sqlx::query_scalar("SELECT last_checked_at FROM items WHERE key = ?")
+                .bind(key)
+                .fetch_one(&self.pool)
+                .await?;
+        checked.as_deref().map(Timestamp::parse_rfc3339).transpose()
+    }
+
     /// Ends a run of failures without counting a success, for a check that found the item down:
     /// nothing was kept, but the check itself worked.
     ///

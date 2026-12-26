@@ -27,9 +27,9 @@ impl CheckRequests {
         self.added.notify_one();
     }
 
-    /// Drops the request for `key`, if there is one, since a pass is about to check it.
-    pub async fn remove(&self, key: &str) {
-        self.keys.lock().await.remove(key);
+    /// Drops the request for `key`, since a pass is about to check it. Returns whether there was one.
+    pub async fn remove(&self, key: &str) -> bool {
+        self.keys.lock().await.remove(key)
     }
 
     /// Takes every request waiting.

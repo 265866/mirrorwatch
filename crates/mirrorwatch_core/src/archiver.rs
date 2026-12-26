@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use futures::stream;
 use reqwest::Client;
 use tokio::sync::Mutex;
-use tokio::task;
+use tokio::{task, time};
 
 use crate::alert_card::{AlertCard, DROPPED_LIMIT, ForcedMove};
 use crate::availability::{self, Availability, Change, Observation};
@@ -262,7 +262,9 @@ impl Archiver {
             .await?;
         let mut checked = 0;
         for entry in &entries {
-            if keys.contains(&entry.item.key()) {
+            let key = entry.item.key();
+            if keys.contains(&key) {
+                self.pass_last_check(&key).await?;
                 self.check_entry(entry).await?;
                 self.deliver_alerts().await?;
                 checked += 1;
@@ -274,10 +276,24 @@ impl Archiver {
     /// Checks one item for a pass, dropping its waiting request, and sends the alerts that
     /// queued. Returns whether the check worked.
     async fn check_in_pass(&self, entry: &Entry, checks: &CheckRequests) -> Result<bool> {
-        checks.remove(&entry.item.key()).await;
+        let key = entry.item.key();
+        if checks.remove(&key).await {
+            self.pass_last_check(&key).await?;
+        }
         let worked = self.check_entry(entry).await?;
         self.deliver_alerts().await?;
         Ok(worked)
+    }
+
+    /// Waits for the next second when the item was last checked in this one. Times are kept to the
+    /// second, and whoever asked for a check knows it's done by `last_checked_at` moving.
+    async fn pass_last_check(&self, key: &str) -> Result<()> {
+        let now = Timestamp::now();
+        let last = self.database.last_checked_at(key).await?;
+        if last.is_some_and(|last| last.unix() == now.unix()) {
+            time::sleep(now.until_next_second()).await;
+        }
+        Ok(())
     }
 
     /// Checks one item and records how it went. Returns whether the check worked.

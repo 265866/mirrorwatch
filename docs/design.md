@@ -117,7 +117,9 @@ running pass drops the request for each item it reaches, since it checks that it
 request for an item the pass already checked, or one made between passes, is checked as soon as
 the pass ends or the loop is waiting. That check counts failures and alerts as a pass does, but
 isn't recorded as a pass, so the dashboard's last pass stays the last full one, and it doesn't move
-the next pass, whose time is fixed when the last one ends.
+the next pass, whose time is fixed when the last one ends. The dashboard knows it's done by the
+item's check time moving. Times are kept to the second, so a requested check of an item that was
+checked in this second waits for the next.
 
 Alerts go into the `alerts` table first and are sent after each item, oldest first. A network
 error, a 5xx or a 429 is tried again, up to four attempts and a minute of waiting for one alert,
