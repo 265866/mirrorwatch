@@ -124,6 +124,7 @@ export function useAlerts() {
             return () => listeners.delete(listener);
         },
         () => state,
+        () => state,
     );
 }
 

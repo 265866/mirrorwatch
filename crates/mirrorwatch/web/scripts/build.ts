@@ -1,4 +1,4 @@
-// `bun run build`: builds the UI into dist/, with everything but index.html in assets/ under names
+// `bun run build`: builds the UI into dist/, with everything but the two pages in assets/ under names
 // that carry a hash of the content, since browsers keep assets/ for a year.
 import type { BunPlugin } from "bun";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,6 +65,14 @@ function preloads(html: string, paths: string[]) {
     return [...[...first].map((path) => link(path)), ...later.map((path) => link(path, ' fetchpriority="low"'))].join("");
 }
 
+/** The page with the Overview's frame already in it, so the first paint doesn't wait for the script. */
+function drawOverview(html: string) {
+    const drawn = Bun.spawnSync(["bun", join(import.meta.dir, "draw.tsx")], { env: { ...process.env, NODE_ENV: "production" }, stderr: "inherit" });
+    const empty = '<div id="app"></div>';
+    if (drawn.exitCode !== 0 || !html.includes(empty)) throw new Error("the Overview's page can't be drawn");
+    return html.replace(empty, () => drawn.stdout.toString());
+}
+
 try {
     rmSync(dist, { recursive: true, force: true });
     const paths = await run({
@@ -80,7 +88,9 @@ try {
     const html = written(page);
     writeFileSync(page, html.replace("./src/styles/app.css", styles).replace("</head>", () => `${preloads(html, paths)}</head>`));
     if (!written(page).includes(`href="${styles}"`)) throw new Error("index.html doesn't link the stylesheet");
+    writeFileSync(join(dist, "overview.html"), drawOverview(written(page)));
     pack(assets);
+    pack(dist);
 } finally {
     rmSync(temp, { recursive: true, force: true });
 }

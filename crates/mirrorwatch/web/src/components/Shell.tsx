@@ -18,6 +18,9 @@ function stepRow(step: 1 | -1) {
     return true;
 }
 
+/** Where a folded sidebar is kept. scripts/draw.tsx reads it too. */
+export const SIDEBAR_KEY = "mirrorwatch.sidebar";
+
 const go = (keys: string, label: string, href: string): Shortcut => ({ keys, label, run: () => navigate(href) });
 
 const SHORTCUTS: Shortcut[] = [
@@ -59,7 +62,7 @@ export function Shell({ children }: { children: ReactNode }) {
             brand={{ name: "mirrorwatch", mark: <IconMark size={14} /> }}
             nav={nav}
             currentPath={pathname}
-            collapsedKey="mirrorwatch.sidebar"
+            collapsedKey={SIDEBAR_KEY}
             version={version && `v${version}`}
             sidebarFooter={<IconButton size="sm" label="Keyboard shortcuts" icon={<IconKeyboard />} data-tip="Keyboard shortcuts" onClick={() => setSheet(true)} />}
             overlays={

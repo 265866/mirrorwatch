@@ -145,7 +145,7 @@ export interface Location {
 }
 
 export function useLocation(): Location {
-    const href = useSyncExternalStore(subscribe, snapshot);
+    const href = useSyncExternalStore(subscribe, snapshot, () => "/");
     const url = new URL(href, window.location.origin);
     return { pathname: url.pathname, params: url.searchParams };
 }

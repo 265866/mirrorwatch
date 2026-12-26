@@ -1350,7 +1350,8 @@ async fn set_storage(
 }
 
 /// Serves the built web UI: the file the path names, or `index.html` for any other path, so
-/// the UI's own routes load on a reload. A missing file of a build is a 404, or a page an upgrade
+/// the UI's own routes load on a reload. `/` gets `overview.html`, where the build has drawn that
+/// page's frame. A missing file of a build is a 404, or a page an upgrade
 /// left open would get HTML for the script it asks for. A file goes out as the copy the build packed, if there is
 /// one the caller accepts.
 async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
@@ -1369,7 +1370,9 @@ async fn web_ui(State(state): Shared, request: Request) -> ApiResult<Response> {
                 "this build has no such file",
             ));
         }
-        None => root.join("index.html"),
+        None => Some(root.join("overview.html"))
+            .filter(|drawn| request.uri().path() == "/" && drawn.is_file())
+            .unwrap_or_else(|| root.join("index.html")),
     };
     let cache = if path.starts_with(root.join(HASHED)) {
         "public, max-age=31536000, immutable"

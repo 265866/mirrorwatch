@@ -1842,6 +1842,36 @@ fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
 }
 
 #[test]
+fn only_the_overview_gets_the_page_drawn_for_it() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let web = harness.dir.path().join("web");
+        fs::create_dir_all(&web).expect("the web directory");
+        for [name, content] in [
+            ["index.html", "the page"],
+            ["overview.html", "the drawn page"],
+        ] {
+            fs::write(web.join(name), content).expect("a file of the build");
+        }
+        let address = harness.dashboard(REPO_LIST, Some(web)).await.address;
+        for (path, content) in [
+            ("/", "the drawn page"),
+            ("/?from=a-link", "the drawn page"),
+            ("/watchlist", "the page"),
+            ("/index.html", "the page"),
+        ] {
+            let page = get_accepting(address, path, "br").await;
+            assert_eq!(
+                header_of(&page, header::CACHE_CONTROL),
+                Some("no-cache"),
+                "{path}"
+            );
+            assert_eq!(page.text().await.expect("a body"), content, "{path}");
+        }
+    });
+}
+
+#[test]
 fn the_dashboard_shows_code_history_and_a_force_push() {
     block_on(async {
         let harness = Harness::start().await;

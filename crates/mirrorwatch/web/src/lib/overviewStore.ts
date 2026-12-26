@@ -98,5 +98,6 @@ export function useOverview() {
             return () => listeners.delete(listener);
         },
         () => state,
+        () => state,
     );
 }

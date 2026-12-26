@@ -1,24 +1,13 @@
-import { PergolaProvider } from "pergola";
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot } from "react-dom/client";
+import { App } from "./App";
 import { preloadDiff } from "./components/LazyDiff";
-import { Shell } from "./components/Shell";
-import { Link } from "./lib/router";
-import { THEME } from "./lib/theme";
-import { FORMAT } from "./lib/times";
-import { loadPages, Routes } from "./routes";
+import { loadPages } from "./routes";
 
 const root = document.querySelector("#app");
 if (root === null) throw new Error("index.html has no #app element");
-createRoot(root).render(
-    <StrictMode>
-        <PergolaProvider link={Link} theme={THEME} {...FORMAT}>
-            <Shell>
-                <Routes />
-            </Shell>
-        </PergolaProvider>
-    </StrictMode>,
-);
+// The build has drawn the Overview into its page. Other addresses start empty.
+if (root.firstChild) hydrateRoot(root, <App />);
+else createRoot(root).render(<App />);
 // A page that can't load says so when it is opened.
 loadPages().catch(() => undefined);
 preloadDiff();

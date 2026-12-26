@@ -66,16 +66,21 @@ has no color for, an item that is gone, is one color in `src/styles/app.css`.
 
 JSON answers go out packed with Brotli or gzip, as the browser accepts. Downloads go out as they're
 stored. The overview and the alerts, which an open page reads again and again, carry a tag of their
-content, so one that hasn't changed is a 304. `index.html` asks for both at once, before its script
-has come.
+content, so one that hasn't changed is a 304. The page asks for both at once, before its script has
+come.
 
-`scripts/build.ts` puts everything but `index.html` in `assets/`, under names that carry a hash of
-the content and with packed copies beside the scripts and stylesheets that are smaller, and browsers
-keep those for a year. The stylesheet holds only the Pergola styles the app uses. Fonts are files of
-their own, so the first paint doesn't wait for them. The Overview is in the first script, the other
-pages in a second that comes along behind it, and the code viewer in a third. A build doesn't keep
-the files of the one before it. A page left open across an upgrade gets a 404 for them, and the view
-that needed one offers a reload.
+The build writes two pages. `overview.html` is what `/` gets: the Overview's frame is already in it,
+drawn by `scripts/draw.tsx` as it looks before its data comes, so it is on screen before the script
+is, and the script takes it over. Every other address gets `index.html`, which starts empty. A
+browser that keeps the sidebar folded drops the drawing, which has it unfolded.
+
+`scripts/build.ts` puts everything but the two pages in `assets/`, under names that carry a hash of
+the content, and browsers keep those for a year. Pages, scripts and stylesheets have packed copies
+beside them where those are smaller. The stylesheet holds only the Pergola styles the app uses.
+Fonts are files of their own, so the first paint doesn't wait for them. The Overview is in the
+first script, the other pages in a second that comes along behind it, and the code viewer in a
+third. A build doesn't keep the files of the one before it. A page left open across an upgrade gets
+a 404 for them, and the view that needed one offers a reload.
 
 A pass for a GitHub repository:
 
