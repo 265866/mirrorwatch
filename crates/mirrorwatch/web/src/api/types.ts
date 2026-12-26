@@ -2,7 +2,8 @@
 // is the other side; change both together.
 
 export type Kind = "github" | "huggingface";
-export type Availability = "unknown" | "available" | "taken_down" | "gone";
+/** A newer service may send another word, which is shown as it is. */
+export type Availability = "unknown" | "available" | "taken_down" | "gone" | (string & {});
 
 /** One watched item, as the overview and the item page show it. */
 export interface ItemSummary {
@@ -29,6 +30,8 @@ export interface ItemSummary {
     versions: number;
     /** Release files for a repository, model files for a model. */
     files: number;
+    /** The name of a repository's newest snapshot; null for a model or before the first copy. */
+    newest_snapshot: string | null;
     /** Bytes the item's stored files take on disk, compressed. Git data isn't counted. */
     stored_bytes: number;
     /** Bytes the repository's git mirror takes, measured after each sync; 0 for a model or before the first copy. */
@@ -131,7 +134,24 @@ export interface ModelRevision {
     files: ModelFile[];
 }
 
-/** `GET /api/items/{kind}/{owner}/{name}`. Snapshots and revisions are newest first. */
+/** How a check that someone asked for ended. */
+export interface RequestedCheck {
+    /** The newest request it answers. It answers the older ones too, down to the check before it. */
+    request: number;
+    /** What the site last said when the check ended. */
+    availability: Availability;
+    /** Failed checks in a row when it ended, itself included; 0 when it worked. */
+    consecutive_failures: number;
+    /** It found the item up after it was down or failing. */
+    recovered: boolean;
+    /** It kept a new version or file. */
+    copied: boolean;
+}
+
+/**
+ * `GET /api/items/{kind}/{owner}/{name}`. Snapshots and revisions are newest first.
+ * `requested_checks` are the last ten since the service started, oldest first.
+ */
 export type ItemDetail =
     | (ItemSummary & {
           kind: "github";
@@ -140,10 +160,12 @@ export type ItemDetail =
           default_branch: string | null;
           snapshots: Snapshot[];
           releases: Release[];
+          requested_checks: RequestedCheck[];
       })
     | (ItemSummary & {
           kind: "huggingface";
           revisions: ModelRevision[];
+          requested_checks: RequestedCheck[];
       });
 
 /** A ref as it stood at a snapshot: `GET .../refs?snapshot=<name>`, or the newest without it. */
@@ -363,8 +385,9 @@ export interface ApiError {
  *                                                                  never back, never past the newest: { seen_through }
  * GET    /api/passes
  * POST   /api/passes                                               start a pass now: 202
- * POST   /api/items/{kind}/{owner}/{name}/check                    check this one item now: 202;
- *                                                                  its `last_checked_at` moves when done
+ * POST   /api/items/{kind}/{owner}/{name}/check                    check this one item now: 202 { request };
+ *                                                                  the item's `requested_checks` say how it ended,
+ *                                                                  and its `last_checked_at` moves then
  * GET    /api/watchlist
  * POST   /api/watchlist                  WatchlistEntry             add: 201
  * PUT    /api/watchlist/{kind}/{owner}/{name}  { note, releases }   edit

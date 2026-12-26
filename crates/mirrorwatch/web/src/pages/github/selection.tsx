@@ -1,12 +1,16 @@
+import { Badge, Combobox, type ComboboxOption, formatCount, useShortcuts } from "pergola";
+import { useRef } from "react";
 import { repoApi } from "../../api/client";
 import type { RefChange, RefState, Snapshot } from "../../api/types";
-import { Picker, type PickerOption } from "../../components/Picker";
 import { IconBranch } from "../../components/icons";
-import { Badge, useTimeLabels } from "../../components/ui";
-import { compareRefs, plural, refKind, refName, shortOid } from "../../lib/format";
+import { retryOf, useRead } from "../../lib/data";
+import { compareRefs, refKind, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, navigate, useLocation } from "../../lib/router";
-import { useApi } from "../../lib/useApi";
+import { useTimeLabels } from "../../lib/times";
 import type { GithubDetail } from "../Item";
+
+/** A picker gets a field to filter it once it has more options than this. */
+const FILTER_FROM = 9;
 
 /** The ref to open when the URL names none: the default branch, else main or master, else any branch. */
 function defaultRef(refs: RefState[], preferred: string | null) {
@@ -26,7 +30,6 @@ export interface Selection {
     /** True when the URL pins a commit rather than a ref. */
     pinned: boolean;
     error: string | null;
-    errorStatus: number | null;
     retry?: () => void;
 }
 
@@ -35,8 +38,8 @@ export function useSelection(item: GithubDetail): Selection {
     const { params } = useLocation();
     const snapshot = params.get("snapshot") ?? item.snapshots[0]?.name ?? "";
     const oidParam = params.get("oid");
-    // Without a snapshot in the URL this reads the newest, the same path the item page prefetched.
-    const refs = useApi<RefState[]>(item.snapshots.length > 0 ? repoApi(item.name).refs(params.get("snapshot") ?? undefined) : null);
+    // Always by the snapshot's name, so refs never show under a snapshot they aren't from.
+    const refs = useRead(snapshot ? repoApi(item.name).refs(snapshot) : null);
     const refParam = params.get("ref");
     const ref = refs.data ? (refs.data.find((entry) => entry.ref === refParam) ?? (refParam ? null : defaultRef(refs.data, item.default_branch))) : null;
     const missingRef = refs.data && refParam && !ref && !oidParam ? `${refName(refParam)} isn't in this snapshot` : null;
@@ -47,8 +50,7 @@ export function useSelection(item: GithubDetail): Selection {
         oid: oidParam ?? ref?.oid ?? null,
         pinned: oidParam !== null,
         error: refs.error ?? missingRef,
-        errorStatus: refs.errorStatus,
-        retry: refs.error ? refs.reload : undefined,
+        retry: refs.error ? retryOf(refs) : undefined,
     };
 }
 
@@ -59,12 +61,12 @@ export function changeVerb(change: RefChange): "new" | "deleted" | "force-pushed
     return "moved";
 }
 
-/** What happened to a ref, as a neutral chip; a force-push gets an icon. */
+/** What happened to a ref. Only a force-push has a color and an icon. */
 export function ChangeBadge({ change, withRef }: { change: RefChange; withRef?: boolean }) {
     const verb = changeVerb(change);
+    const forced = verb === "force-pushed";
     return (
-        <Badge tone={verb === "force-pushed" ? "event" : undefined} title={verb === "force-pushed" ? "Rewritten: the new commit doesn't contain the old one" : undefined}>
-            {verb === "force-pushed" ? <IconBranch size={11} /> : null}
+        <Badge tone={forced ? "warning" : undefined} icon={forced ? <IconBranch size={11} /> : undefined} title={forced ? "Rewritten: the new commit doesn't contain the old one" : undefined}>
             {withRef ? `${refName(change.ref)} ${verb}` : verb}
         </Badge>
     );
@@ -75,7 +77,7 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
     if (initial) {
         const branches = snapshot.changes.filter((change) => refKind(change.ref) === "branch").length;
         const tags = snapshot.changes.filter((change) => refKind(change.ref) === "tag").length;
-        return <Badge>{`initial copy · ${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}`}</Badge>;
+        return <Badge>{`initial copy · ${formatCount(branches, "branch", "branches")} · ${formatCount(tags, "tag")}`}</Badge>;
     }
     // Force-pushes first: they are what a snapshot is usually opened for.
     const sorted = [...snapshot.changes].sort((a, b) => Number(b.forced) - Number(a.forced));
@@ -86,51 +88,51 @@ export function ChangeChips({ snapshot, initial, limit = 2 }: { snapshot: Snapsh
                 <ChangeBadge key={change.ref} change={change} withRef />
             ))}
             {sorted.length > shown.length ? (
-                <Badge title={sorted.slice(shown.length).map((change) => `${refName(change.ref)} ${changeVerb(change)}`).join("\n")}>{`+${plural(sorted.length - shown.length, "change")}`}</Badge>
+                <Badge title={sorted.slice(shown.length).map((change) => `${refName(change.ref)} ${changeVerb(change)}`).join("\n")}>{`+${formatCount(sorted.length - shown.length, "change")}`}</Badge>
             ) : null}
         </>
     );
 }
 
-/** Each snapshot's label, told apart from the others: see `useTimeLabels`. */
-export function useSnapshotTime(snapshots: Snapshot[]) {
-    const time = useTimeLabels(snapshots.map((snapshot) => snapshot.taken_at));
-    return { label: (snapshot: Snapshot) => time.label(snapshot.taken_at), tooltip: (snapshot: Snapshot) => time.tooltip(snapshot.taken_at) };
+/** Each snapshot's label by its name, told apart from the others: see `useTimeLabels`. */
+export function useSnapshotTimes(snapshots: Snapshot[]): (name: string) => string {
+    const labels = useTimeLabels(snapshots.map((snapshot) => snapshot.taken_at));
+    const byName = new Map(snapshots.map((snapshot, index) => [snapshot.name, labels[index] ?? ""]));
+    return (name) => byName.get(name) ?? "";
 }
 
-export function SnapshotPicker({
-    item,
-    value,
-    onChange,
-    label = "Snapshot",
-}: {
-    item: GithubDetail;
-    value: string;
-    onChange: (snapshot: string) => void;
-    label?: string;
-}) {
-    const time = useSnapshotTime(item.snapshots).label;
+export function SnapshotPicker({ item, value, onChange }: { item: GithubDetail; value: string; onChange: (snapshot: string) => void }) {
+    const time = useSnapshotTimes(item.snapshots);
     const oldest = item.snapshots.length - 1;
-    const options: PickerOption<string>[] = item.snapshots.map((snapshot, index) => ({
+    const options: ComboboxOption[] = item.snapshots.map((snapshot, index) => ({
         value: snapshot.name,
-        label: time(snapshot),
-        text: `${time(snapshot)} ${snapshot.changes.map((change) => refName(change.ref)).join(" ")}`,
-        chips: (
-            <>
+        label: time(snapshot.name),
+        search: snapshot.changes.map((change) => refName(change.ref)).join(" "),
+        content: (
+            <span className="chips">
+                {time(snapshot.name)}
                 {index === 0 ? <Badge>newest</Badge> : null}
                 <ChangeChips snapshot={snapshot} initial={index === oldest} limit={index === 0 ? 1 : 2} />
-            </>
+            </span>
         ),
     }));
-    const newest = value === item.snapshots[0]?.name;
     return (
-        <Picker
-            label={label}
+        <Combobox
+            label="Snapshot"
+            size="sm"
             value={value}
             options={options}
             onChange={onChange}
-            buttonChips={newest ? <Badge>newest</Badge> : <Badge>older snapshot</Badge>}
-            filterable={item.snapshots.length > 8}
+            searchFrom={FILTER_FROM}
+            missingLabel={(name) => name}
+            display={
+                <span className="picked">
+                    {time(value) || value}
+                    <span className="desktop-only">
+                        <Badge>{value === item.snapshots[0]?.name ? "newest" : "older snapshot"}</Badge>
+                    </span>
+                </span>
+            }
         />
     );
 }
@@ -149,35 +151,17 @@ export function deletedRefs(item: GithubDetail): Set<string> {
     return deleted;
 }
 
-export function RefPicker({
-    refs,
-    value,
-    defaultBranch,
-    onChange,
-    placeholder,
-    label = "Branch or tag",
-    deleted,
-}: {
-    refs: string[];
-    value: string | null;
-    defaultBranch: string | null;
-    onChange: (ref: string) => void;
-    placeholder?: string;
-    label?: string;
-    deleted?: Set<string>;
-}) {
+/** The picker that `/` opens. */
+export function RefPicker({ refs, value, defaultBranch, onChange, placeholder, deleted }: { refs: string[]; value: string | null; defaultBranch: string | null; onChange: (ref: string) => void; placeholder?: string; deleted?: Set<string> }) {
+    const control = useRef<HTMLElement>(null);
+    useShortcuts([{ keys: "/", label: "Filter branches or tags", run: () => control.current?.click() }]);
     // Without a recorded default branch, main or master stands in for it.
     const pinned = defaultBranch ?? refs.find((ref) => ref === "refs/heads/main" || ref === "refs/heads/master") ?? null;
-    const options: PickerOption<string>[] = [...refs]
+    const chip = (ref: string) => (ref === pinned ? <Badge>default</Badge> : deleted?.has(ref) ? <Badge>deleted</Badge> : null);
+    const options: ComboboxOption[] = [...refs]
         .sort((a, b) => compareRefs(a, b, pinned))
-        .map((ref) => ({
-            value: ref,
-            label: refName(ref),
-            text: refName(ref),
-            group: refKind(ref) === "tag" ? "Tags" : "Branches",
-            chips: ref === pinned ? <Badge>default</Badge> : deleted?.has(ref) ? <Badge>deleted</Badge> : undefined,
-        }));
-    return <Picker label={label} mono value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} filterable={options.length > 8} filterTarget />;
+        .map((ref) => ({ value: ref, label: refName(ref), content: <span className="chips">{refName(ref)}{chip(ref)}</span>, group: refKind(ref) === "tag" ? "Tags" : "Branches" }));
+    return <Combobox ref={control} label="Branch or tag" mono size="sm" value={value} options={options} onChange={onChange} placeholder={placeholder ?? "…"} searchFrom={FILTER_FROM} display={value ? <span className="picked">{refName(value)}<span className="desktop-only">{chip(value)}</span></span> : undefined} />;
 }
 
 /** The snapshot and branch-or-tag pickers. Switching keeps the open path; Code checks it exists. */

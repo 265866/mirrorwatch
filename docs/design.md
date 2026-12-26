@@ -35,7 +35,7 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 | `config` | `mirrorwatch.toml`: the settings and the watchlist. Unknown keys fail. `dashboard_url`, when set, must be an `http` or `https` URL. |
 | `secrets` | `GITHUB_TOKEN`, `HF_TOKEN`, `DISCORD_WEBHOOK_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and `MIRRORWATCH_ARCHIVE_KEY`, which no log or `Debug` prints. |
 | `service` | The loop: a pass every `interval_minutes`, the config read again before each, checks of single items the dashboard asks for in between, a heartbeat every 30 s. |
-| `check_requests` | The items the dashboard asked to check now, waiting for the loop. |
+| `check_requests` | The items the dashboard asked to check now, waiting for the loop, and how the last such checks ended. |
 | `heartbeat` | The file `mirrorwatch health` reads, outside the data directory. |
 | `archiver` | One pass: the items, `parallel_checks` at a time, availability, what changed, failure counting, alerts. |
 | `github_client`, `hugging_face_client` | The REST calls, and what a status code means. |
@@ -57,13 +57,55 @@ container's healthcheck, `test-alert` sends one sample card straight to the webh
 `crates/mirrorwatch/web` is the dashboard, a React app that Bun builds into the image. Its
 `src/api/types.ts` is the API's contract, and lists every route.
 
+Its frame, colors, tables, forms, menus, dialogs and toasts come from
+[Pergola](https://github.com/265866/pergola), the React parts the owner's dashboards share. The app
+keeps its router, what counts as a problem, and the views only it has: code and
+diffs, the panel under a stored file, the compare form and the snapshot timeline. Those are drawn
+with Pergola's color names, also inside the shadow root the code viewer draws in. A meaning Pergola
+has no color for, an item that is gone, is one color in `src/styles/app.css`.
+
+What a page shows follows three rules:
+
+- An answer is checked against its shape in `src/api/shapes.ts` before anything uses it. A 200 that
+  holds something else is a failed read, so the data on screen, the drafts and the time of the last
+  update stay. So is one that names another item, folder or file than the page asked for; refs, logs
+  and diffs don't say what repository they are from, so they can't be told apart. Fields the page
+  doesn't know are ignored, and a state it doesn't know is shown by name.
+- What a page shows and reads again goes through Pergola's `usePoll`, in `src/lib/data.ts`. A change
+  the service has confirmed shows at once, and a read that began before it no longer counts. A
+  question asked once, such as a name lookup, a commit id or a file's text, goes to the API directly.
+  A repository's refs are read by their snapshot's name, so they never show under another snapshot.
+- Work that someone started, how it ended, and drafts belong to the tab, not to the page, one for each
+  thing they are about: a watch, a number, the storage settings, a check. A reload forgets them. Two
+  things are given up when their page is left: a finished removal's Undo, and the storage form's
+  draft, which asks first.
+
+The service takes an entry or a group of settings whole, and doesn't compare versions. So writes to the
+same thing go one after another, and each one first reads what the service holds and changes only its
+own part of that. What an earlier write did, also one whose answer was lost, and what another device
+changed before that read stays. A change another device makes between that read and the write is lost.
+
+Check now gets a number for its request, and the item's `requested_checks` say how the check that
+answered it ended. A pass that had already reached the item doesn't answer it. The service keeps the
+last ten for each item in memory, so a restart forgets them along with the requests that waited.
+
 JSON answers go out packed with Brotli or gzip, as the browser accepts. Downloads go out as they're
 stored. The overview and the alerts, which an open page reads again and again, carry a tag of their
-content, so one that hasn't changed is a 304. The build puts everything but `index.html` in
-`assets/`, under names that carry a hash of the content and with packed copies beside the scripts
-and stylesheets that are smaller, and browsers keep those for a year. A build doesn't keep the files of
-the one before it. A page left open across an upgrade gets a 404 for them, and the view that needed
-one offers a reload.
+content, so one that hasn't changed is a 304. The page asks for both at once, before its script has
+come.
+
+The build writes two pages. `overview.html` is what `/` gets: the Overview's frame is already in it,
+drawn by `scripts/draw.tsx` as it looks before its data comes, so it is on screen before the script
+is, and the script takes it over. Every other address gets `index.html`, which starts empty. A
+browser that keeps the sidebar folded drops the drawing, which has it unfolded.
+
+`scripts/build.ts` puts everything but the two pages in `assets/`, under names that carry a hash of
+the content, and browsers keep those for a year. Pages, scripts and stylesheets have packed copies
+beside them where those are smaller. The stylesheet holds only the Pergola styles the app uses.
+Fonts are files of their own, so the first paint doesn't wait for them. The Overview is in the
+first script, the other pages in a second that comes along behind it, and the code viewer in a
+third. A build doesn't keep the files of the one before it. A page left open across an upgrade gets
+a 404 for them, and the view that needed one offers a reload.
 
 A pass for a GitHub repository:
 
@@ -117,7 +159,10 @@ running pass drops the request for each item it reaches, since it checks that it
 request for an item the pass already checked, or one made between passes, is checked as soon as
 the pass ends or the loop is waiting. That check counts failures and alerts as a pass does, but
 isn't recorded as a pass, so the dashboard's last pass stays the last full one, and it doesn't move
-the next pass, whose time is fixed when the last one ends.
+the next pass, whose time is fixed when the last one ends. The dashboard knows it's done by the
+item's check time moving. That time is written with the outcome, once the check has ended. Times are
+kept to the second, so a requested check that ends in the same second as the one before it waits for
+the next.
 
 Alerts go into the `alerts` table first and are sent after each item, oldest first. A network
 error, a 5xx or a 429 is tried again, up to four attempts and a minute of waiting for one alert,

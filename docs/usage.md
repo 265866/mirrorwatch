@@ -10,7 +10,8 @@ for each item you watch.
 
 - **Overview.** How many items are taken down or failing, when the last pass ran and when the next
   one starts, and how full the data disk is. Below that, every item with its status, the reason for
-  it, when it was last copied and how much space it takes. **Run pass** starts a pass now.
+  it, when it was last copied and how much space it takes. A count in the headline, such as
+  **2 failing**, filters the list to those. **Run pass** starts a pass now.
 - **A repository.** Its status, and a banner when it is taken down or a branch was force-pushed.
   Its tabs:
   - **Code** browses the files of any snapshot and branch or tag, and downloads one file or the
@@ -22,7 +23,7 @@ for each item you watch.
   - **Releases** lists each kept release with its notes, and downloads one file or all of them as a
     `.tar`.
 
-  **Check now** checks the item outside the pass, and **Bundle** downloads the whole repository as
+  **Check now** checks the item outside the pass, and **Git bundle** downloads the whole repository as
   a git bundle.
 - **A model.** Each kept revision, newest first, with its files and what changed from the revision
   before. Download one file, or a whole revision as a `.tar`.
@@ -35,8 +36,11 @@ for each item you watch.
   and the zstd level. Under **Storage**, whether release and model files stay on the data disk, go
   to an S3-compatible bucket as well, or live only in the bucket, the bucket's endpoint, name,
   region and prefix, and an upload limit; beside them, how many files have which copies, whether
-  the secrets are set, and the last problem. Saving tests the bucket first. The theme, light, dark
-  or the system's, is kept in this browser only.
+  the secrets are set, and the last problem. Saving tests the bucket first, and leaving the page
+  with changes that aren't saved asks before they are lost. The theme, light, dark or the system's,
+  is kept in this browser only.
+
+Press **?** on any page for its keys. **Ctrl+B** folds the side bar to icons.
 
 ## Screenshots
 

@@ -1,6 +1,8 @@
 //! The two ways mirrorwatch writes a time: RFC 3339 in the database and in JSON, and a compact UTC
 //! form in snapshot ref names.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -39,6 +41,12 @@ impl Timestamp {
             .unwrap_or(self.0)
             .format(&Rfc3339)
             .unwrap_or_else(|_| self.0.unix_timestamp().to_string())
+    }
+
+    /// How long after this moment the next second starts.
+    #[must_use]
+    pub fn until_next_second(self) -> Duration {
+        Duration::from_nanos(u64::from(1_000_000_000 - self.0.nanosecond()))
     }
 
     /// Reads an RFC 3339 time the database stored.
@@ -94,6 +102,22 @@ mod tests {
         assert!(
             serde_json::from_str::<Timestamp>("\"yesterday\"").is_err(),
             "a string that isn't RFC 3339 fails"
+        );
+    }
+
+    #[test]
+    fn the_next_second_is_at_most_a_second_away() {
+        let whole = Timestamp::from_unix(1_796_150_806).unwrap();
+        assert_eq!(
+            whole.until_next_second(),
+            Duration::from_secs(1),
+            "a second that just started"
+        );
+        let late = Timestamp::parse_rfc3339("2026-12-01T18:46:46.75Z").unwrap();
+        assert_eq!(
+            late.until_next_second(),
+            Duration::from_millis(250),
+            "a quarter of the second is left"
         );
     }
 

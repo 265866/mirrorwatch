@@ -419,7 +419,8 @@ impl Database {
     }
 
     /// Records what a check found about the item's availability and, in the same transaction,
-    /// queues `alert`, so a crash can't record the change and lose its alert.
+    /// queues `alert`, so a crash can't record the change and lose its alert. The check goes on
+    /// after it, so `last_checked_at` stays until the check has ended.
     ///
     /// # Errors
     ///
@@ -436,7 +437,7 @@ impl Database {
             "UPDATE items SET
                  availability_changed_at = CASE WHEN availability = ?2
                      THEN availability_changed_at ELSE ?4 END,
-                 availability = ?2, availability_detail = ?3, last_checked_at = ?4
+                 availability = ?2, availability_detail = ?3
              WHERE key = ?1",
         )
         .bind(key)
@@ -452,19 +453,34 @@ impl Database {
         Ok(())
     }
 
-    /// Ends a run of failures without counting a success, for a check that found the item down:
-    /// nothing was kept, but the check itself worked.
+    /// When the last check of the item with `key` ended.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a database error or a time that isn't RFC 3339.
+    pub async fn last_checked_at(&self, key: &str) -> Result<Option<Timestamp>> {
+        let checked: Option<String> =
+            sqlx::query_scalar("SELECT last_checked_at FROM items WHERE key = ?")
+                .bind(key)
+                .fetch_one(&self.pool)
+                .await?;
+        checked.as_deref().map(Timestamp::parse_rfc3339).transpose()
+    }
+
+    /// Records a check that found the item down. It ends a run of failures without counting a
+    /// success: nothing was kept, but the check itself worked.
     ///
     /// # Errors
     ///
     /// Fails on a database error.
-    pub async fn clear_failures(&self, key: &str) -> Result<()> {
+    pub async fn record_down(&self, key: &str, now: Timestamp) -> Result<()> {
         sqlx::query(
             "UPDATE items SET consecutive_failures = 0, failure_alerted = 0, last_error = NULL,
-                 failing_since = NULL
-             WHERE key = ?",
+                 failing_since = NULL, last_checked_at = ?2
+             WHERE key = ?1",
         )
         .bind(key)
+        .bind(now.rfc3339())
         .execute(&self.pool)
         .await?;
         Ok(())

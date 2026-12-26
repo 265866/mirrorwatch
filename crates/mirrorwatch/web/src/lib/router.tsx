@@ -1,3 +1,4 @@
+import { confirmLeave, hasUnsaved } from "pergola";
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from "react";
 
 const listeners = new Set<() => void>();
@@ -16,12 +17,37 @@ function newKey() {
     return Math.random().toString(36).slice(2, 10);
 }
 
-function currentKey(): string {
+/** What each history entry holds: a key for its scroll position, and its place in the history. */
+interface Entry {
+    key: string;
+    index: number;
+}
+
+/** The place in the history of the page on screen, and its whole address. */
+let position = 0;
+let lastHref = window.location.href;
+
+function currentEntry(): Entry {
     const state: unknown = window.history.state;
-    if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") return state.key;
-    const key = newKey();
-    window.history.replaceState({ key }, "");
-    return key;
+    if (typeof state === "object" && state !== null && "key" in state && typeof state.key === "string") {
+        return { key: state.key, index: "index" in state && typeof state.index === "number" ? state.index : position };
+    }
+    // The browser made it for a `#fragment` link: right after the last one, or in its place when the address is the same.
+    const entry = { key: newKey(), index: window.location.href === lastHref ? position : position + 1 };
+    window.history.replaceState(entry, "");
+    return entry;
+}
+
+/** Names the history entry on screen, which no other one shares. */
+export function historyKey() {
+    return currentEntry().key;
+}
+
+position = currentEntry().index;
+
+function arrived() {
+    position = currentEntry().index;
+    lastHref = window.location.href;
 }
 
 let scrollFrame = 0;
@@ -31,7 +57,7 @@ window.addEventListener(
         if (scrollFrame) return;
         scrollFrame = window.requestAnimationFrame(() => {
             scrollFrame = 0;
-            positions.set(currentKey(), window.scrollY);
+            positions.set(currentEntry().key, window.scrollY);
         });
     },
     { passive: true },
@@ -59,14 +85,47 @@ function restoreScroll(target: number) {
 // A click on a `#fragment` link also fires popstate. Only a change of path or query is a new page;
 // a fragment alone is left to the browser's own scroll to that anchor.
 let lastPage = window.location.pathname + window.location.search;
+const pathOf = (page: string) => new URL(page, window.location.origin).pathname;
+
+/** What to do about the next popstate: "back" only put the address back, and "go" was already allowed. */
+let expected: "back" | "go" | null = null;
 
 window.addEventListener("popstate", () => {
+    const why = expected;
+    expected = null;
+    if (why === "back") {
+        arrived();
+        return;
+    }
     const page = window.location.pathname + window.location.search;
+    const { key, index } = currentEntry();
+    const by = index - position;
+    // The browser has already moved, so the address goes back while the question is open.
+    if (why !== "go" && hasUnsaved() && window.location.pathname !== pathOf(lastPage)) {
+        if (by === 0) {
+            // Something else made this entry, so how far to go back isn't known. The page gets a new entry instead.
+            window.history.pushState({ key: newKey(), index: position + 1 } satisfies Entry, "", lastPage);
+            arrived();
+            void confirmLeave().then((leave) => {
+                if (leave) move(page, {});
+            });
+            return;
+        }
+        expected = "back";
+        window.history.go(-by);
+        void confirmLeave().then((leave) => {
+            if (!leave) return;
+            expected = "go";
+            window.history.go(by);
+        });
+        return;
+    }
     const fragmentOnly = page === lastPage;
     lastPage = page;
+    arrived();
     if (fragmentOnly) return;
     notify();
-    restoreScroll(positions.get(currentKey()) ?? 0);
+    restoreScroll(positions.get(key) ?? 0);
 });
 
 function subscribe(listener: () => void) {
@@ -78,19 +137,37 @@ function snapshot() {
     return window.location.pathname + window.location.search;
 }
 
+/** Names a place on the page in the address, without a history entry of its own. */
+export function replaceHash(hash: string) {
+    window.history.replaceState(window.history.state, "", snapshot() + hash);
+    arrived();
+}
+
 /**
  * Goes to `to`. A new page starts at the top; a change of query on the same page keeps the
- * scroll, unless `scroll` says otherwise.
+ * scroll, unless `scroll` says otherwise. Asks first when that would lose something unsaved.
  */
 export function navigate(to: string, options: { replace?: boolean; scroll?: "top" | "keep" } = {}) {
     if (to === snapshot()) return;
-    const samePath = new URL(to, window.location.origin).pathname === window.location.pathname;
-    positions.set(currentKey(), window.scrollY);
-    if (options.replace) window.history.replaceState({ key: currentKey() }, "", to);
-    else window.history.pushState({ key: newKey() }, "", to);
+    if (pathOf(to) === window.location.pathname || !hasUnsaved()) {
+        move(to, options);
+        return;
+    }
+    void confirmLeave().then((leave) => {
+        if (leave) move(to, options);
+    });
+}
+
+function move(to: string, { replace, scroll }: { replace?: boolean; scroll?: "top" | "keep" }) {
+    const samePath = pathOf(to) === window.location.pathname;
+    const entry = currentEntry();
+    positions.set(entry.key, window.scrollY);
+    if (replace) window.history.replaceState(entry, "", to);
+    else window.history.pushState({ key: newKey(), index: entry.index + 1 } satisfies Entry, "", to);
+    arrived();
     lastPage = window.location.pathname + window.location.search;
     stopRestoring();
-    if ((options.scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
+    if ((scroll ?? (samePath ? "keep" : "top")) === "top") window.scrollTo(0, 0);
     notify();
 }
 
@@ -100,7 +177,7 @@ export interface Location {
 }
 
 export function useLocation(): Location {
-    const href = useSyncExternalStore(subscribe, snapshot);
+    const href = useSyncExternalStore(subscribe, snapshot, () => "/");
     const url = new URL(href, window.location.origin);
     return { pathname: url.pathname, params: url.searchParams };
 }

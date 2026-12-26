@@ -1,55 +1,52 @@
+import { Badge, CopyButton, EmptyState, formatCount, IconArrowRight, IconChevronRight, LinkButton, LoadMore } from "pergola";
 import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
-import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
-import { Badge, CopyButton, Empty } from "../../components/ui";
-import { compareRefs, plural, refKind, refName, shortOid } from "../../lib/format";
+import { IconBranch, IconTag } from "../../components/icons";
+import { compareRefs, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
+import { fullDate, useTimeLabels } from "../../lib/times";
 import type { GithubDetail } from "../Item";
-import { ChangeBadge, changeVerb, useSnapshotTime } from "./selection";
+import { ChangeBadge, changeVerb } from "./selection";
 
 const PAGE = 30;
 
 export function SnapshotsTab({ item }: { item: GithubDetail }) {
     const [shown, setShown] = useState(PAGE);
-    const time = useSnapshotTime(item.snapshots);
-    if (item.snapshots.length === 0) return <Empty>No snapshots yet</Empty>;
+    const times = useTimeLabels(item.snapshots.map((snapshot) => snapshot.taken_at));
+    if (item.snapshots.length === 0) return <EmptyState title="No snapshots yet" />;
     const oldest = item.snapshots.at(-1);
     return (
-        <ol className="timeline">
-            {item.snapshots.slice(0, shown).map((snapshot, index) => (
-                <SnapshotEntry key={snapshot.name} item={item} snapshot={snapshot} time={time.label(snapshot)} tooltip={time.tooltip(snapshot)} newest={index === 0} initial={snapshot === oldest} />
-            ))}
-            {item.snapshots.length > shown ? (
-                <li className="timeline-more">
-                    <button type="button" className="btn sm" onClick={() => setShown(item.snapshots.length)}>
-                        Show {item.snapshots.length - shown} older
-                    </button>
-                </li>
-            ) : null}
-        </ol>
+        <div className="panel">
+            <ol>
+                {item.snapshots.slice(0, shown).map((snapshot, index) => (
+                    <SnapshotEntry key={snapshot.name} item={item} snapshot={snapshot} time={times[index] ?? ""} newest={index === 0} initial={snapshot === oldest} />
+                ))}
+            </ol>
+            {item.snapshots.length > shown ? <LoadMore onMore={() => setShown(item.snapshots.length)} label={`Show ${item.snapshots.length - shown} older`} /> : null}
+        </div>
     );
 }
 
 /** A snapshot: when (with its id a copy away) | what changed. The initial copy starts closed. */
-function SnapshotEntry({ item, snapshot, time, tooltip, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; tooltip: string; newest: boolean; initial: boolean }) {
+function SnapshotEntry({ item, snapshot, time, newest, initial }: { item: GithubDetail; snapshot: Snapshot; time: string; newest: boolean; initial: boolean }) {
     const [open, setOpen] = useState(!initial);
     const changes = [...snapshot.changes].sort((a, b) => compareRefs(a.ref, b.ref, item.default_branch));
     const branches = changes.filter((change) => refKind(change.ref) === "branch").length;
     const tags = changes.filter((change) => refKind(change.ref) === "tag").length;
-    const summary = initial ? `${plural(branches, "branch", "branches")} · ${plural(tags, "tag")}` : plural(changes.length, "change");
+    const summary = initial ? `${formatCount(branches, "branch", "branches")} · ${formatCount(tags, "tag")}` : formatCount(changes.length, "change");
     return (
         <li className="snapshot">
             <span className="snapshot-when-cell">
                 <button type="button" className="snapshot-when" aria-expanded={open} onClick={() => setOpen(!open)}>
-                    <IconChevronRight size={14} className={open ? "icon chevron open" : "icon chevron"} />
-                    <time dateTime={snapshot.taken_at} title={tooltip}>
+                    <IconChevronRight size={14} className="chevron" />
+                    <time dateTime={snapshot.taken_at} title={fullDate(snapshot.taken_at)}>
                         {time}
                     </time>
                 </button>
                 {newest ? <Badge>newest</Badge> : null}
                 {initial ? <Badge>initial copy</Badge> : null}
-                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} className="btn icon sm ghost reveal" />
+                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} size="sm" quiet />
             </span>
             <div className="snapshot-body">
                 {open ? (
@@ -95,7 +92,7 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                 )}
                 {quiet ? null : <ChangeBadge change={change} />}
             </span>
-            <span className="change-oids hash">
+            <span className="change-oids mono">
                 {verb === "new" ? (
                     <span>{shortOid(change.oid ?? "")}</span>
                 ) : deleted ? (
@@ -103,15 +100,15 @@ function ChangeRow({ item, change, snapshot, quiet }: { item: GithubDetail; chan
                 ) : (
                     <>
                         <span>{shortOid(change.previous_oid ?? "")}</span>
-                        <IconArrowRight size={12} className="icon faint" />
+                        <IconArrowRight size={12} />
                         <span>{shortOid(change.oid ?? "")}</span>
                     </>
                 )}
             </span>
             {change.previous_oid && change.oid ? (
-                <Link className="link change-action" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
+                <LinkButton variant="link" href={withQuery(`${base}/compare`, { from: change.previous_oid, to: change.oid, ref: change.ref })}>
                     Compare →
-                </Link>
+                </LinkButton>
             ) : null}
         </li>
     );

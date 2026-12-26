@@ -2,7 +2,7 @@
 //! and Hugging Face APIs and a Discord webhook, served on 127.0.0.1. The stand-in's responses
 //! copy the shapes the public APIs return; every name and value in them is made up.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::{Future, IntoFuture as _};
 use std::net::SocketAddr;
@@ -101,6 +101,16 @@ struct Fake {
     )]
     repo_barrier: Option<Arc<Barrier>>,
     repo_requests_alone: u32,
+    /// When set, a releases request meets the test here twice, so the test can look around while a
+    /// check is under way.
+    #[cfg_attr(
+        dylint_lib = "trellis_lints",
+        expect(
+            shared_ownership,
+            reason = "the request handler and the test wait on the same barrier"
+        )
+    )]
+    releases_barrier: Option<Arc<Barrier>>,
 }
 
 #[derive(Debug, Clone)]
@@ -197,11 +207,15 @@ async fn releases(
     UrlPath(RepoPath { owner, name }): UrlPath<RepoPath>,
     headers: HeaderMap,
 ) -> Response {
-    let found = fake
-        .lock()
-        .releases
-        .get(&format!("{owner}/{name}"))
-        .cloned();
+    let (found, barrier) = {
+        let fake = fake.lock();
+        let found = fake.releases.get(&format!("{owner}/{name}")).cloned();
+        (found, fake.releases_barrier.clone())
+    };
+    if let Some(barrier) = barrier {
+        barrier.wait().await;
+        barrier.wait().await;
+    }
     reply(
         Some(found.unwrap_or_else(|| Reply::ok(json!([])))),
         &headers,
@@ -430,7 +444,7 @@ impl Harness {
             .await
     }
 
-    /// A pass that drops the requests in `checks` for the items it checks.
+    /// A pass that answers the requests in `checks` for the items it checks.
     async fn pass_checking(
         &self,
         watchlist: &str,
@@ -1842,6 +1856,37 @@ fn the_built_ui_is_sent_packed_and_only_its_hashed_files_are_kept() {
 }
 
 #[test]
+fn only_the_overview_gets_the_page_drawn_for_it() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let web = harness.dir.path().join("web");
+        fs::create_dir_all(&web).expect("the web directory");
+        for [name, content] in [
+            ["index.html", "the page"],
+            ["overview.html", "the drawn page"],
+        ] {
+            fs::write(web.join(name), content).expect("a file of the build");
+        }
+        let address = harness.dashboard(REPO_LIST, Some(web)).await.address;
+        for (path, content) in [
+            ("/", "the drawn page"),
+            ("/?from=a-link", "the drawn page"),
+            ("/watchlist", "the page"),
+            ("/index.html", "the page"),
+            ("/overview.html", "the page"),
+        ] {
+            let page = get_accepting(address, path, "br").await;
+            assert_eq!(
+                header_of(&page, header::CACHE_CONTROL),
+                Some("no-cache"),
+                "{path}"
+            );
+            assert_eq!(page.text().await.expect("a body"), content, "{path}");
+        }
+    });
+}
+
+#[test]
 fn the_dashboard_shows_code_history_and_a_force_push() {
     block_on(async {
         let harness = Harness::start().await;
@@ -3142,6 +3187,230 @@ fn a_requested_check_runs_between_passes_without_moving_the_next() {
 }
 
 #[test]
+fn a_requested_check_moves_its_time_even_within_the_same_second() {
+    block_on(async {
+        let harness = Harness::start().await;
+        let repo = "example-org/tool";
+        harness
+            .fake()
+            .repos
+            .insert(repo.to_owned(), available(repo));
+        let work = upstream_repo(&harness, repo);
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let database = harness.pass(REPO_LIST).await;
+        let archiver = Archiver::try_new(
+            harness.config(REPO_LIST),
+            &Secrets::default(),
+            database.clone(),
+        )
+        .expect("the archiver starts");
+
+        let key = "github:example-org/tool";
+        for _ in 0..3 {
+            let before = database.last_checked_at(key).await.expect("the time reads");
+            archiver
+                .check_now(
+                    &BTreeMap::from([(key.to_owned(), 1)]),
+                    &CheckRequests::new(),
+                )
+                .await
+                .expect("the check runs");
+            let after = database.last_checked_at(key).await.expect("the time reads");
+            assert!(
+                after > before,
+                "whoever asked sees the check end: {before:?} then {after:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_check_publishes_its_time_only_with_its_outcome() {
+    const WITH_RELEASES: &str = "[[github]]\nrepo = \"example-org/tool\"\nreleases = true\n";
+    block_on(async {
+        let harness = Harness::start().await;
+        let repo = "example-org/tool";
+        harness
+            .fake()
+            .repos
+            .insert(repo.to_owned(), available(repo));
+        let work = upstream_repo(&harness, repo);
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let database = harness.pass(WITH_RELEASES).await;
+        let archiver = Archiver::try_new(
+            harness.config(WITH_RELEASES),
+            &Secrets::default(),
+            database.clone(),
+        )
+        .expect("the archiver starts");
+        let key = "github:example-org/tool";
+        let asked = BTreeMap::from([(key.to_owned(), 1)]);
+        let checks = CheckRequests::new();
+        let before = database.last_checked_at(key).await.expect("the time reads");
+
+        let barrier = Arc::new(Barrier::new(2));
+        {
+            let mut fake = harness.fake();
+            fake.releases_barrier = Some(barrier.clone());
+            fake.releases
+                .insert(repo.to_owned(), Reply::status(503, json!({})));
+        }
+        let (checked, during) = future::join(archiver.check_now(&asked, &checks), async {
+            barrier.wait().await;
+            time::sleep(Duration::from_millis(1100)).await;
+            let during = database.last_checked_at(key).await.expect("the time reads");
+            barrier.wait().await;
+            during
+        })
+        .await;
+        checked.expect("the check runs");
+        assert_eq!(
+            during, before,
+            "no time yet: the commits are fetched, and the releases are still asked for"
+        );
+        let failed = database.last_checked_at(key).await.expect("the time reads");
+        assert!(failed > before, "the failed check has ended");
+        let state = database.item_state(key).await.expect("the item");
+        assert_eq!(state.consecutive_failures, 1, "and its failure is there");
+
+        harness.fake().repos.insert(
+            repo.to_owned(),
+            Reply::status(451, json!({"message": "Repository access blocked"})),
+        );
+        archiver
+            .check_now(&asked, &checks)
+            .await
+            .expect("the check runs");
+        let down = database.last_checked_at(key).await.expect("the time reads");
+        assert!(
+            down > failed,
+            "a check that finds the item down has a time too"
+        );
+        let state = database.item_state(key).await.expect("the item");
+        assert_eq!(state.consecutive_failures, 0, "and ends the failures");
+    });
+}
+
+/// Asks for a check through the dashboard, and returns the request's number.
+async fn ask_for_check(address: SocketAddr, item: &str) -> i64 {
+    let answer: Value = Client::new()
+        .post(format!("http://{address}{item}/check"))
+        .header("x-mirrorwatch", "1")
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("the request")
+        .json()
+        .await
+        .expect("a JSON body");
+    answer["request"].as_i64().expect("the request's number")
+}
+
+#[test]
+fn a_request_is_answered_by_its_own_check_and_not_by_the_pass_it_met() {
+    const WITH_RELEASES: &str = "[[github]]\nrepo = \"example-org/tool\"\nreleases = true\n";
+    const ITEM: &str = "/api/items/github/example-org/tool";
+    block_on(async {
+        let harness = Harness::start().await;
+        let repo = "example-org/tool";
+        harness
+            .fake()
+            .repos
+            .insert(repo.to_owned(), available(repo));
+        let work = upstream_repo(&harness, repo);
+        commit(&work, "a.txt", "content");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let checks = Arc::new(CheckRequests::new());
+        let wake = Arc::new(Notify::new());
+        let Dashboard { address, .. } = harness
+            .dashboard_with(
+                WITH_RELEASES,
+                None,
+                wake,
+                checks.clone(),
+                Secrets::default(),
+            )
+            .await;
+        let database = harness.pass(WITH_RELEASES).await;
+        let config = harness.config(WITH_RELEASES);
+        let archiver =
+            Archiver::try_new(config, &Secrets::default(), database).expect("the archiver starts");
+
+        let barrier = Arc::new(Barrier::new(2));
+        harness.fake().releases_barrier = Some(barrier.clone());
+        let (pass, first) = future::join(archiver.run_pass(&checks), async {
+            barrier.wait().await;
+            let request = ask_for_check(address, ITEM).await;
+            barrier.wait().await;
+            request
+        })
+        .await;
+        pass.expect("the pass runs");
+        let item = get_json(address, ITEM).await;
+        assert_eq!(item["consecutive_failures"], 0, "the pass worked");
+        assert_eq!(
+            item["requested_checks"],
+            json!([]),
+            "but it had reached the item before anyone asked"
+        );
+
+        {
+            let mut fake = harness.fake();
+            fake.releases_barrier = None;
+            fake.releases
+                .insert(repo.to_owned(), Reply::status(503, json!({})));
+        }
+        let requested = checks.take_all().await;
+        archiver
+            .check_now(&requested, &checks)
+            .await
+            .expect("the check runs");
+        let failed = json!({
+            "request": first,
+            "availability": "available",
+            "consecutive_failures": 1,
+            "recovered": false,
+            "copied": false,
+        });
+        let item = get_json(address, ITEM).await;
+        assert_eq!(
+            item["requested_checks"],
+            json!([failed]),
+            "its own check failed"
+        );
+
+        harness.fake().releases.clear();
+        commit(&work, "b.txt", "more");
+        git(&work, &["push", "--quiet", "origin", "main"]);
+        let second = ask_for_check(address, ITEM).await;
+        assert!(second > first, "a later request has a larger number");
+        archiver
+            .run_pass(&checks)
+            .await
+            .expect("a pass that covers the request runs");
+        let worked = json!({
+            "request": second,
+            "availability": "available",
+            "consecutive_failures": 0,
+            "recovered": true,
+            "copied": true,
+        });
+        let item = get_json(address, ITEM).await;
+        assert_eq!(
+            item["requested_checks"],
+            json!([failed, worked]),
+            "a newer check doesn't hide how the first one ended"
+        );
+        assert_eq!(
+            item["newest_snapshot"], item["snapshots"][0]["name"],
+            "the summary names the newest snapshot"
+        );
+    });
+}
+
+#[test]
 fn only_an_item_on_the_watchlist_can_be_checked() {
     block_on(async {
         let harness = Harness::start().await;
@@ -3233,7 +3502,7 @@ fn a_pass_covers_the_checks_requested_for_its_items() {
 
         harness.pass_checking(REPO_LIST, None, &checks).await;
         assert_eq!(
-            checks.take_all().await.into_iter().collect::<Vec<_>>(),
+            checks.take_all().await.into_keys().collect::<Vec<_>>(),
             ["github:example-org/elsewhere"],
             "the pass checked the item it was asked to, so only the other request waits"
         );

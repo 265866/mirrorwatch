@@ -1,11 +1,10 @@
+import { CopyButton, ErrorState, formatBytes, formatNumber, IconButton, IconX, KeyValue, KeyValueRow, MetaRow, Skeleton, useShortcuts } from "pergola";
 import { useEffect, useState, type ReactNode } from "react";
 import { blobUrl, getText } from "../api/client";
 import type { StoredFile } from "../api/types";
-import { baseName, formatBytes, formatCount } from "../lib/format";
+import { baseName, storedAs } from "../lib/format";
 import { hrefWithParams, navigate } from "../lib/router";
 import { FileView } from "./LazyDiff";
-import { IconDownload, IconX } from "./icons";
-import { CodeSkeleton, CopyButton, ErrorState, isShortcut } from "./ui";
 
 // True while the open panel's history entry is one this page pushed, so closing it can go Back.
 let pushedOpen = false;
@@ -29,16 +28,9 @@ export function setOpenPanel(key: string, patch: Record<string, string | null>) 
     }
 }
 
-/** Esc closes the open panel, unless a dialog is open. */
+/** Esc closes the open panel, unless a dialog or a menu is open. */
 export function useEscapeToClose(open: boolean, close: () => void) {
-    useEffect(() => {
-        if (!open) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && isShortcut(event) && !document.querySelector("dialog[open]")) close();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [open, close]);
+    useShortcuts([{ keys: "Escape", label: "Close the open file", run: close }], open);
 }
 
 /** A stored file's text, read once per file. */
@@ -59,69 +51,72 @@ export function useStoredText(file: StoredFile | null, name: string) {
     return state?.url === url ? state : null;
 }
 
-/** The panel under a file row: its own header (what it is, its size, a download, and ×), then the body. */
-export function InlinePanel({ name, file, what, onClose, children }: { name: string; file: StoredFile; what: string; onClose: () => void; children: ReactNode }) {
-    const download = baseName(name);
+/** What opens under a file row: its text or its diff, under a line that says how the file is kept. */
+export function InlinePanel({ name, file, what, onClose, children }: { name: string; file: StoredFile; what?: string; onClose: () => void; children: ReactNode }) {
+    return (
+        <Panel
+            name={name}
+            onClose={onClose}
+            head={
+                <MetaRow className="muted">
+                    {what}
+                    <span>stored {storedAs(file)}</span>
+                    <span className="mono digest" title={`sha256 ${file.sha256}`}>
+                        sha256 {file.sha256.slice(0, 12)}…
+                        <CopyButton size="sm" value={file.sha256} label="Copy SHA-256" />
+                    </span>
+                </MetaRow>
+            }
+        >
+            {children}
+        </Panel>
+    );
+}
+
+function Panel({ name, head, onClose, children }: { name: string; head: ReactNode; onClose: () => void; children?: ReactNode }) {
     return (
         <div className="inline-viewer" role="region" aria-label={name}>
             <div className="inline-head">
-                <span className="inline-head-name mono">{name}</span>
-                <span className="faint">
-                    {what} · {formatBytes(file.size)}
-                </span>
-                <span className="inline-head-end">
-                    <a className="btn sm" href={blobUrl(file.sha256, download)} download={download} aria-label={`Download ${name}`} title={`Download ${download}`}>
-                        <IconDownload size={14} />
-                        Download
-                    </a>
-                    <button type="button" className="btn icon sm ghost" onClick={onClose} aria-label={`Close ${download}`} title="Close (Esc)">
-                        <IconX size={14} />
-                    </button>
-                </span>
+                {head}
+                <IconButton size="sm" label={`Close ${baseName(name)}`} title="Close (Esc)" icon={<IconX size={14} />} onClick={onClose} />
             </div>
-            <div className="inline-body">{children}</div>
+            {children ? <div className="inline-body">{children}</div> : null}
         </div>
     );
 }
 
-/**
- * A stored file with no text to show, because it is binary or too large: what it is and how it is
- * kept, with its download in the panel's header.
- */
-export function InlineFacts({ name, file, tooLarge, onClose }: { name: string; file: StoredFile; tooLarge: boolean; onClose: () => void }) {
-    const saved = file.compressed && file.size > 0 ? Math.min(99, Math.round((1 - file.stored_size / file.size) * 100)) : null;
+/** The one inline viewer for a stored file: model files and release files alike. Without text to show, its facts. */
+export function InlineFile({ name, file, text, tooLarge, onClose }: { name: string; file: StoredFile; text: boolean; tooLarge: boolean; onClose: () => void }) {
+    if (text) {
+        return (
+            <InlinePanel name={name} file={file} onClose={onClose}>
+                <StoredText name={name} file={file} />
+            </InlinePanel>
+        );
+    }
     return (
-        <InlinePanel name={name} file={file} what={tooLarge ? "too large to view" : "no text preview"} onClose={onClose}>
-            <dl className="file-facts">
-                <dt>Size</dt>
-                <dd title={`${formatCount(file.size)} bytes`}>{formatBytes(file.size)}</dd>
-                <dt>Stored</dt>
-                <dd>
-                    {formatBytes(file.stored_size)}
-                    <span className="faint">{saved !== null ? ` · zstd −${saved}%` : " · as is"}</span>
-                </dd>
-                <dt>SHA-256</dt>
-                <dd className="file-facts-hash">
-                    <span className="mono">{file.sha256}</span>
-                    <CopyButton value={file.sha256} label="Copy SHA-256" />
-                </dd>
-            </dl>
-        </InlinePanel>
+        <Panel
+            name={name}
+            onClose={onClose}
+            head={
+                <KeyValue>
+                    <KeyValueRow label="Preview">{tooLarge ? "Too large to view" : "Not text"}</KeyValueRow>
+                    <KeyValueRow label="Size">
+                        <span title={`${formatNumber(file.size)} bytes`}>{formatBytes(file.size)}</span>
+                    </KeyValueRow>
+                    <KeyValueRow label="Stored">{storedAs(file)}</KeyValueRow>
+                    <KeyValueRow label="SHA-256" mono action={<CopyButton size="sm" value={file.sha256} label="Copy SHA-256" />}>
+                        {file.sha256}
+                    </KeyValueRow>
+                </KeyValue>
+            }
+        />
     );
 }
 
-/** The one inline viewer for a stored text file: model files and release files alike. */
-export function InlineText({ name, file, onClose }: { name: string; file: StoredFile; onClose: () => void }) {
+function StoredText({ name, file }: { name: string; file: StoredFile }) {
     const read = useStoredText(file, name);
-    return (
-        <InlinePanel name={name} file={file} what="view" onClose={onClose}>
-            {read?.error ? (
-                <ErrorState message={read.error} />
-            ) : read?.text != null ? (
-                <FileView name={name} contents={read.text} size={file.size} downloadHref={blobUrl(file.sha256, baseName(name))} />
-            ) : (
-                <CodeSkeleton lines={8} />
-            )}
-        </InlinePanel>
-    );
+    if (read?.error) return <ErrorState error={read.error} />;
+    if (read?.text == null) return <Skeleton lines={8} />;
+    return <FileView name={name} contents={read.text} size={file.size} downloadHref={blobUrl(file.sha256, baseName(name))} />;
 }

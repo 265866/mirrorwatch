@@ -1,6 +1,6 @@
+import { Skeleton } from "pergola";
 import { lazy, Suspense, type ComponentProps } from "react";
-import { MissingScript, ReloadBoundary } from "./ReloadBoundary";
-import { SkeletonList } from "./ui";
+import { asMissingScript, ReloadBoundary } from "./ReloadBoundary";
 
 export type { DiffLinks, LineRange } from "./Diff";
 
@@ -17,14 +17,14 @@ const loadDiff = () =>
             return module;
         },
         (error: unknown) => {
-            throw new MissingScript("the diff renderer didn't load", { cause: error });
+            throw asMissingScript(error, "the diff renderer didn't load");
         },
     );
 const LazyFileView = lazy(() => loadDiff().then((module) => ({ default: module.FileView })));
 const LazyPatchView = lazy(() => loadDiff().then((module) => ({ default: module.PatchView })));
 const LazyTextDiff = lazy(() => loadDiff().then((module) => ({ default: module.TextDiff })));
 
-const fallback = <SkeletonList rows={10} meta={false} />;
+const fallback = <Skeleton lines={10} />;
 
 export function FileView(props: ComponentProps<typeof LazyFileView>) {
     return (

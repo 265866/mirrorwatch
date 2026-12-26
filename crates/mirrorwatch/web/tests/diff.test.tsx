@@ -5,15 +5,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { ReloadBoundary } from "../src/components/ReloadBoundary";
 
 const diffs = await import("@pierre/diffs");
-// The languages whose scripts the server no longer has.
+// The languages whose scripts the server no longer has, and what starting any other one throws.
 let gone: string[] = [];
+let broken: unknown = null;
 mock.module("@pierre/diffs", () => ({
     ...diffs,
     getSharedHighlighter: async ({ langs }: { langs: string[] }) => {
-        if (langs.some((lang) => gone.includes(lang))) throw new TypeError("Failed to fetch dynamically imported module");
+        if (langs.some((lang) => gone.includes(lang))) throw new TypeError("Failed to fetch dynamically imported module: /assets/python.js");
+        if (broken) throw broken;
     },
 }));
-const { PatchView } = await import("../src/components/Diff");
+const { FileView, PatchView, TextDiff } = await import("../src/components/Diff");
 
 const RENAMED = `diff --git a/one.py b/one.rs
 similarity index 60%
@@ -35,6 +37,8 @@ Binary files a/dot.png and b/dot.png differ
 let root: Root;
 const logged = spyOn(console, "error").mockImplementation(() => {});
 afterEach(async () => {
+    gone = [];
+    broken = null;
     await act(async () => root.unmount());
     document.body.replaceChildren();
 });
@@ -58,6 +62,20 @@ test("a picture needs no highlighter", async () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
     expect(document.body.textContent).toContain("Binary file");
 });
+
+for (const error of [new RangeError("bad table"), new TypeError("x is not a function")])
+    for (const [name, view] of Object.entries({
+        FileView: <FileView name="Makefile" contents="all:" />,
+        PatchView: <PatchView patch={RENAMED} truncated={false} />,
+        TextDiff: <TextDiff name="a.json" before="1" after="2" />,
+    }))
+        test(`${name} offers a reload when the highlighter starts with a ${error.name}, and doesn't blame an upgrade`, async () => {
+            broken = error;
+            const said = await show(view);
+            expect(said).toContain("Something went wrong in this view.");
+            expect(document.querySelector("button")?.textContent).toBe("Reload");
+            expect(said).not.toContain("updated");
+        });
 
 test("another error isn't put down to an upgrade", async () => {
     const Broken = () => {

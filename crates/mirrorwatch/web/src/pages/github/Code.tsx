@@ -1,16 +1,16 @@
+import { Breadcrumbs, CopyButton, EmptyState, ErrorState, formatBytes, formatCount, IconDownload, IconExternalLink, LinkButton, List, ListRow, Menu, RelativeTime, Skeleton, useShortcuts } from "pergola";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { repoApi } from "../../api/client";
-import type { BlobView, Log, TreeEntry } from "../../api/types";
+import type { BlobView, TreeEntry } from "../../api/types";
+import { CodeSkeleton } from "../../components/CodeSkeleton";
+import { IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
 import { FileView, type LineRange } from "../../components/LazyDiff";
-import { FileRow } from "../../components/DownloadRow";
-import { IconDownload, IconExternal, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
-import { CodeSkeleton, CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
-import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
-import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
+import { prefetch, type Read, retryOf, useRead } from "../../lib/data";
+import { baseName, refName, shortOid } from "../../lib/format";
+import { hrefWithParams, Link, navigate, replaceHash, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { prefetch, useApi, type Read } from "../../lib/useApi";
+import { scrollUnderSticky, stickyHeight } from "../../lib/sticky";
 import type { GithubDetail } from "../Item";
-import { usePageMenu } from "../../lib/pageMenu";
 import { Pickers, useSelection } from "./selection";
 
 function parent(path: string) {
@@ -41,8 +41,7 @@ function useLineHash(): [LineRange | null, (range: LineRange | null) => void] {
     }, []);
     const update = useCallback((next: LineRange | null) => {
         setRange(next);
-        const url = window.location.pathname + window.location.search + hashFor(next);
-        window.history.replaceState(window.history.state, "", url);
+        replaceHash(hashFor(next));
     }, []);
     return [range, update];
 }
@@ -61,8 +60,8 @@ type Shown = { kind: "tree"; oid: string; path: string; data: TreeEntry[] } | { 
  */
 function useCodeView(name: string, oid: string | null, path: string, file: string | null) {
     const repo = repoApi(name);
-    const tree = useApi<TreeEntry[]>(oid && !file ? repo.tree(oid, path) : null);
-    const blob = useApi<BlobView>(oid && file ? repo.blob(oid, file) : null);
+    const tree = useRead(oid && !file ? repo.tree(oid, path) : null);
+    const blob = useRead(oid && file ? repo.blob(oid, file) : null);
     const read: Read<TreeEntry[]> | Read<BlobView> = file ? blob : tree;
     const current: Shown | null = !oid ? null : file ? (blob.data ? { kind: "blob", oid, path: file, data: blob.data } : null) : tree.data ? { kind: "tree", oid, path, data: tree.data } : null;
     const [kept, setKept] = useState<Shown | null>(null);
@@ -86,8 +85,8 @@ export function CodeTab({ item }: { item: GithubDetail }) {
 
     // Opening a folder or file from far down a listing brings the toolbar back into view.
     useEffect(() => {
-        const top = anchor.current ? anchor.current.getBoundingClientRect().top + window.scrollY - 48 : 0;
-        if (window.scrollY > top && !window.location.hash) window.scrollTo(0, Math.max(0, top));
+        const toolbar = anchor.current;
+        if (toolbar && toolbar.getBoundingClientRect().top < stickyHeight() && window.scrollY > 0 && !window.location.hash) scrollUnderSticky(toolbar);
     }, [path, file]);
 
     // Opening a folder focuses its first entry; opening a file focuses its code. The first view of the tab keeps the page's own focus.
@@ -102,7 +101,7 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         const attempt = () => {
             const target = file
                 ? document.querySelector<HTMLElement>(`.blob[data-file="${CSS.escape(file)}"] .blob-body`)
-                : [...document.querySelectorAll<HTMLElement>(`.file-list[data-path="${CSS.escape(path)}"] .file-name`)].find((link) => link.textContent !== "..");
+                : [...document.querySelectorAll<HTMLElement>(`.tree[data-path="${CSS.escape(path)}"] a`)].find((link) => link.textContent !== "..");
             if (target) target.focus({ preventScroll: true });
             else if (tries++ < 180) frame = requestAnimationFrame(attempt);
         };
@@ -111,14 +110,8 @@ export function CodeTab({ item }: { item: GithubDetail }) {
     }, [path, file]);
 
     // `y` pins the URL to the commit, as GitHub does, so a link keeps showing this exact code.
-    useEffect(() => {
-        const onKey = (event: KeyboardEvent) => {
-            if (!isShortcut(event) || event.key !== "y" || !selection.oid || selection.pinned) return;
-            navigate(hrefWithParams({ oid: selection.oid, ref: null, snapshot: null }) + window.location.hash, { replace: true });
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [selection.oid, selection.pinned]);
+    const pin = () => navigate(hrefWithParams({ oid: selection.oid, ref: null, snapshot: null }) + window.location.hash, { replace: true });
+    useShortcuts([{ keys: "y", label: "Pin the code view to its commit", run: pin }], selection.oid !== null && !selection.pinned);
 
     const hrefWith = (patch: Record<string, string | null>) => {
         const query: Record<string, string | null> = {};
@@ -157,33 +150,13 @@ export function CodeTab({ item }: { item: GithubDetail }) {
         path: file ?? (path || null),
     });
 
-    // On a phone, .tar.gz and the folder's History live in the ⋯ menu; an open file's bar keeps
-    // a labelled History and moves Raw to the menu.
-    const archive = selection.oid ? repo.archive(selection.oid) : null;
-    const rawHref = file && selection.oid ? `${repo.raw(selection.oid, file)}&inline=1` : null;
-    usePageMenu(
-        [
-            rawHref ? { label: "Raw", icon: <IconExternal size={14} />, href: rawHref, external: true } : { label: "History", icon: <IconHistory size={14} />, href: historyHref },
-            { label: ".tar.gz", icon: <IconDownload size={14} />, href: archive ?? undefined, download: true, disabled: !archive },
-        ],
-        `${historyHref}|${archive ?? ""}|${rawHref ?? ""}`,
-    );
-
+    const archive = selection.oid ? repo.archive(selection.oid) : undefined;
     const { shown } = view;
-    // Until the opened file arrives, the folder still shows, with its phone layout.
-    const fileOpen = shown ? shown.kind === "blob" : file !== null;
     let body: ReactNode;
-    if (!selection.oid) {
-        body = selection.error ? null : (
-            <>
-                <div className="last-commit">
-                    <Skeleton width="40%" />
-                </div>
-                <SkeletonList rows={8} />
-            </>
-        );
+    if (!selection.oid && selection.error) {
+        body = null;
     } else if (shown?.kind === "blob") {
-        body = <Blob name={item.name} oid={shown.oid} path={shown.path} view={shown.data} historyHref={historyHref} />;
+        body = <Blob name={item.name} oid={shown.oid} path={shown.path} view={shown.data} />;
     } else if (shown) {
         body = (
             <>
@@ -191,68 +164,66 @@ export function CodeTab({ item }: { item: GithubDetail }) {
                 <Tree entries={shown.data} path={shown.path} hrefWith={hrefWith} />
             </>
         );
+    } else if (!selection.oid) {
+        body = <Placeholder />;
     } else if (file) {
-        body = <Blob name={item.name} oid={selection.oid} path={file} view={null} historyHref={historyHref} error={view.failed ? view.read : undefined} />;
+        body = <Blob name={item.name} oid={selection.oid} path={file} view={null} failure={view.failed ? view.read : undefined} />;
     } else {
         body = (
             <>
                 <LastCommit name={item.name} oid={selection.oid} path={path} />
-                {view.failed && view.read.error ? <ErrorState message={view.read.error} status={view.read.errorStatus} onRetry={view.read.reload} /> : <SkeletonList rows={8} />}
+                {view.failed && view.read.error ? <ErrorState error={view.read.error} onRetry={retryOf(view.read)} /> : <Placeholder />}
             </>
         );
     }
 
+    const target = file ?? path;
+    const parts = target ? target.split("/") : [];
     return (
-        <div ref={anchor} className={fileOpen ? "tab-stack file-open" : "tab-stack"}>
+        <div ref={anchor} className="stack-tight">
             <div className="toolbar">
                 <Pickers item={item} selection={selection} />
-                <Breadcrumbs repo={repoName} path={file ?? path} dirHref={dirHref} copy={!file} />
-                <div className="toolbar-end hide-phone">
-                    <Link className="btn sm" href={historyHref} title={`Commits that changed ${file ?? (path || "the repository")}`}>
-                        <IconHistory size={14} />
+                {/* A phone keeps one row: the pickers, and the rest in a menu. */}
+                <span className="phone-only">
+                    <Menu
+                        label="Code actions"
+                        items={[
+                            ...(file && selection.oid ? [{ id: "raw", label: "Raw", icon: <IconExternalLink size={14} />, href: `${repo.raw(selection.oid, file)}&inline=1`, external: true }] : []),
+                            { id: "history", label: "History", icon: <IconHistory size={14} />, href: historyHref },
+                            { id: "archive", label: ".tar.gz", icon: <IconDownload size={14} />, ...(archive ? { href: archive, download: true } : { disabledReason: "No commit is open" }) },
+                        ]}
+                    />
+                </span>
+                <div className="toolbar-end">
+                    <LinkButton size="sm" icon={<IconHistory size={14} />} href={historyHref} title={`Commits that changed ${target || "the repository"}`}>
                         History
-                    </Link>
-                    {selection.oid ? (
-                        <a className="btn sm" href={repo.archive(selection.oid)} download title={`The code at ${shortOid(selection.oid)} as .tar.gz`}>
-                            <IconDownload size={14} />
-                            .tar.gz
-                        </a>
-                    ) : (
-                        <button type="button" className="btn sm" disabled>
-                            <IconDownload size={14} />
-                            .tar.gz
-                        </button>
-                    )}
+                    </LinkButton>
+                    <LinkButton size="sm" icon={<IconDownload size={14} />} href={archive ?? ""} download disabled={!archive} title={selection.oid ? `The code at ${shortOid(selection.oid)} as .tar.gz` : undefined}>
+                        .tar.gz
+                    </LinkButton>
                 </div>
             </div>
-            {notice && notice.href === here ? <p className="notice-line">{notice.text}</p> : null}
-            {selection.error ? <ErrorState message={selection.error} status={selection.errorStatus} onRetry={selection.retry} /> : null}
-            <div className={view.stale ? "code-card stale" : "code-card"} aria-busy={view.stale || undefined}>
-                {view.stale ? <span className="code-progress" aria-hidden="true" /> : null}
-                {body}
-            </div>
+            {target ? <Breadcrumbs look="path" copy={target} items={[{ label: repoName, href: dirHref("") }, ...parts.map((label, index) => (index === parts.length - 1 ? { label } : { label, href: dirHref(parts.slice(0, index + 1).join("/")) }))]} /> : null}
+            {notice && notice.href === here ? (
+                <p className="muted" role="status">
+                    {notice.text}
+                </p>
+            ) : null}
+            {selection.error ? <ErrorState error={selection.error} onRetry={selection.retry} /> : null}
+            {body ? (
+                <div className="panel code-panel" data-stale={view.stale || undefined} aria-busy={view.stale || undefined}>
+                    {body}
+                </div>
+            ) : null}
         </div>
     );
 }
 
-/** The folders as links, then the current folder or file; the copy button only for a folder, since an open file has its own. */
-function Breadcrumbs({ repo, path, dirHref, copy }: { repo: string; path: string; dirHref: (dir: string) => string; copy: boolean }) {
-    const parts = path ? path.split("/") : [];
+function Placeholder() {
     return (
-        <nav className={parts.length === 0 ? "path-crumbs mono hide-phone" : "path-crumbs mono"} aria-label="Path">
-            {parts.length === 0 ? <span className="path-current">{repo}</span> : <Link href={dirHref("")}>{repo}</Link>}
-            {parts.map((part, index) => {
-                const dir = parts.slice(0, index + 1).join("/");
-                const last = index === parts.length - 1;
-                return (
-                    <span key={dir} className="path-part">
-                        <span className="path-sep">/</span>
-                        {last ? <span className="path-current">{part}</span> : <Link href={dirHref(dir)}>{part}</Link>}
-                    </span>
-                );
-            })}
-            {path && copy ? <CopyButton value={path} label="Copy path" /> : null}
-        </nav>
+        <div className="padded" aria-busy="true">
+            <Skeleton lines={8} />
+        </div>
     );
 }
 
@@ -264,26 +235,25 @@ function useLastValue<T>(value: T | null | undefined): T | null {
 }
 
 function LastCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
-    const log = useApi<Log>(repoApi(name).log(oid, 0, path || null));
+    const log = useRead(repoApi(name).log(oid, 0, path || null));
     const latest = log.data?.commits[0];
     const commit = useLastValue(latest);
     if (log.error) return null;
     if (!commit) {
         return (
-            <div className="last-commit" aria-busy={log.loading || undefined}>
-                <Skeleton width={160} />
-                <Skeleton width={80} className="end" />
+            <div className="commit-line" aria-busy={log.loading || undefined}>
+                <Skeleton width={240} />
             </div>
         );
     }
     return (
-        <Link className="last-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} aria-busy={latest === undefined || undefined}>
-            <span className="last-commit-author">{commit.author}</span>
-            <span className="last-commit-subject">{commit.subject}</span>
-            <span className="last-commit-end">
-                <span className="hash">{shortOid(commit.oid)}</span>
-                <When at={commit.authored_at} />
+        <Link className="commit-line" href={`${itemHref("github", name)}/commit/${commit.oid}`} aria-busy={latest === undefined || undefined}>
+            <strong>{commit.author}</strong>
+            <span className="commit-line-subject" title={commit.subject}>
+                {commit.subject}
             </span>
+            <span className="mono">{shortOid(commit.oid)}</span>
+            <RelativeTime at={commit.authored_at} />
         </Link>
     );
 }
@@ -291,105 +261,66 @@ function LastCommit({ name, oid, path }: { name: string; oid: string; path: stri
 function Tree({ entries: unsorted, path, hrefWith }: { entries: TreeEntry[]; path: string; hrefWith: (patch: Record<string, string | null>) => string }) {
     const entries = [...unsorted].sort((a, b) => Number(b.type === "tree") - Number(a.type === "tree") || a.name.localeCompare(b.name));
     return (
-        <div className="file-list" data-path={path}>
-            {path ? (
-                <FileRow icon={<IconFolder size={15} className="icon folder" />} name=".." href={hrefWith({ path: parent(path) || null, file: null })} title="Parent folder" />
-            ) : null}
-            {entries.length === 0 ? <p className="empty">Empty folder</p> : null}
-            {entries.map((entry) =>
-                entry.type === "commit" ? (
-                    <FileRow key={entry.path} icon={<IconSubmodule size={15} />} name={entry.name} size="submodule" />
-                ) : (
-                    <FileRow
-                        key={entry.path}
-                        icon={entry.type === "tree" ? <IconFolder size={15} className="icon folder" /> : <IconFile size={15} />}
-                        name={entry.name}
-                        href={entry.type === "tree" ? hrefWith({ path: entry.path, file: null }) : hrefWith({ path: null, file: entry.path })}
-                        size={entry.size !== null ? formatBytes(entry.size) : ""}
-                    />
-                ),
-            )}
+        <div className="tree" data-path={path}>
+            <List label={path || "Files"}>
+                {path ? <ListRow start={<IconFolder size={15} />} title=".." href={hrefWith({ path: parent(path) || null, file: null })} /> : null}
+                {entries.map((entry) => {
+                    if (entry.type === "commit") return <ListRow key={entry.path} start={<IconSubmodule size={15} />} title={entry.name} end="submodule" muted />;
+                    const folder = entry.type === "tree";
+                    return (
+                        <ListRow
+                            key={entry.path}
+                            start={folder ? <IconFolder size={15} /> : <IconFile size={15} />}
+                            title={entry.name}
+                            href={folder ? hrefWith({ path: entry.path, file: null }) : hrefWith({ path: null, file: entry.path })}
+                            end={entry.size === null ? undefined : formatBytes(entry.size)}
+                        />
+                    );
+                })}
+            </List>
+            {entries.length === 0 ? <EmptyState look="line" title="Empty folder" /> : null}
         </div>
     );
 }
 
-/** The commit that last changed the file, the file bar's second line: who, what, which and when. */
-function FileCommit({ name, oid, path }: { name: string; oid: string; path: string }) {
-    const log = useApi<Log>(repoApi(name).log(oid, 0, path));
-    const latest = log.data?.commits[0];
-    const commit = useLastValue(latest);
-    if (!commit) return <span className="file-commit">{log.error ? null : <Skeleton width={260} />}</span>;
-    return (
-        <Link className="file-commit" href={`${itemHref("github", name)}/commit/${commit.oid}`} title={`${commit.subject} · ${commit.author}`} aria-busy={latest === undefined || undefined}>
-            <span className="file-commit-author">{commit.author}</span>
-            <span className="file-commit-subject">{commit.subject}</span>
-            <span className="hash">{shortOid(commit.oid)}</span>
-            <When at={commit.authored_at} />
-        </Link>
-    );
-}
-
-/** An open file: its bar, then its code. `view` is null while the first read is on its way, or failed with `error`. */
-function Blob({
-    name,
-    oid,
-    path,
-    view,
-    historyHref,
-    error,
-}: {
-    name: string;
-    oid: string;
-    path: string;
-    view: BlobView | null;
-    historyHref: string;
-    error?: Pick<Read<unknown>, "error" | "errorStatus" | "reload">;
-}) {
+/** An open file: its bar, the commit that last changed it, then its code. `view` is null while the first read is on its way, or failed. */
+function Blob({ name, oid, path, view, failure }: { name: string; oid: string; path: string; view: BlobView | null; failure?: Pick<Read<unknown>, "error" | "errorStatus" | "reload"> }) {
     const [lines, setLines] = useLineHash();
     const fileName = baseName(path);
-    const dir = parent(path);
     const lineCount = view?.text ? view.text.split("\n").length - (view.text.endsWith("\n") ? 1 : 0) : null;
+    const raw = repoApi(name).raw(oid, path);
     return (
         <div className="blob" data-file={path}>
-            {/* Row 1: the file and its actions. Row 2: the commit that last changed it. The path and History are in the toolbar above, except on a phone. */}
             <div className="file-bar">
-                <div className="file-bar-row">
-                    <IconFile size={15} />
-                    <span className="file-bar-name mono" title={path}>
-                        {dir ? <span className="file-bar-dir">{dir}/</span> : null}
-                        {fileName}
-                    </span>
-                    <CopyButton value={path} label="Copy path" />
-                    <span className="file-bar-meta">
-                        {view ? formatBytes(view.size) : null}
-                        {lineCount !== null ? ` · ${formatCount(lineCount)} ${lineCount === 1 ? "line" : "lines"}` : null}
-                    </span>
-                    <span className="file-bar-end">
-                        <Link className="btn sm phone-only" href={historyHref} title={`Commits that changed ${path}`}>
-                            <IconHistory size={14} />
-                            History
-                        </Link>
-                        <a className="btn sm hide-phone" href={`${repoApi(name).raw(oid, path)}&inline=1`} target="_blank" rel="noreferrer noopener" title={`${fileName} as plain text in a new tab`}>
-                            <IconExternal size={14} />
+                <IconFile size={15} />
+                <span className="file-bar-name" title={path}>
+                    {fileName}
+                </span>
+                <span className="faint file-bar-facts">
+                    {view ? formatBytes(view.size) : null}
+                    {lineCount !== null ? ` · ${formatCount(lineCount, "line")}` : null}
+                </span>
+                <span className="file-bar-end">
+                    <span className="desktop-only">
+                        <LinkButton size="sm" icon={<IconExternalLink size={14} />} href={`${raw}&inline=1`} target="_blank" rel="noreferrer noopener" title={`${fileName} as plain text in a new tab`}>
                             Raw
-                        </a>
-                        <a className="btn sm" href={repoApi(name).raw(oid, path)} download={fileName} title={`Download ${fileName}`}>
-                            <IconDownload size={14} />
-                            Download
-                        </a>
+                        </LinkButton>
                     </span>
-                </div>
-                <FileCommit name={name} oid={oid} path={path} />
+                    <LinkButton size="sm" icon={<IconDownload size={14} />} href={raw} download={fileName} title={`Download ${fileName}`}>
+                        Download
+                    </LinkButton>
+                </span>
             </div>
-            {error?.error ? (
-                <ErrorState message={error.error} status={error.errorStatus} onRetry={error.reload} />
+            <LastCommit name={name} oid={oid} path={path} />
+            {failure?.error ? (
+                <ErrorState error={failure.error} onRetry={retryOf(failure)} />
             ) : !view ? (
                 <CodeSkeleton />
             ) : view.binary || view.text === null ? (
-                <p className="empty">Binary file · {formatBytes(view.size)}</p>
+                <EmptyState look="line" title={`Binary file · ${formatBytes(view.size)}`} />
             ) : (
                 <div className="blob-body" tabIndex={-1} aria-label={`Code of ${fileName}`}>
-                    <FileView name={view.path} contents={view.text} selected={lines} onSelect={setLines} size={view.size} partial={view.truncated} downloadHref={repoApi(name).raw(oid, path)} />
+                    <FileView name={view.path} contents={view.text} selected={lines} onSelect={setLines} size={view.size} partial={view.truncated} downloadHref={raw} />
                 </div>
             )}
         </div>

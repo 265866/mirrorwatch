@@ -1,5 +1,5 @@
 import type { ItemSummary, Kind } from "../api/types";
-import { plural } from "./format";
+import { formatCount } from "pergola";
 
 export type Tone = "ok" | "warning" | "danger" | "gone" | "neutral";
 
@@ -20,13 +20,16 @@ export interface ItemStatus {
 
 /** The one way a failure count reads, with the item's current count: "17 checks in a row". */
 export function failureRun(count: number) {
-    return `${plural(count, "check")} in a row`;
+    return `${formatCount(count, "check")} in a row`;
 }
 
 export function itemStatus(item: ItemSummary): ItemStatus {
     const status = baseStatus(item);
     return item.watched ? status : { ...status, attention: false };
 }
+
+/** `on_hold` as "On hold", for a state that only a newer service knows. */
+const wordOf = (state: string) => state.charAt(0).toUpperCase() + state.slice(1).replaceAll("_", " ");
 
 function baseStatus(item: ItemSummary): ItemStatus {
     if (item.availability === "taken_down") return { label: "Taken down", word: "Taken down", tone: "danger", rank: 0, attention: true };
@@ -41,8 +44,9 @@ function baseStatus(item: ItemSummary): ItemStatus {
             attention,
         };
     }
-    if (item.availability === "unknown") return { label: "Not checked", word: "Not checked", tone: "neutral", rank: 4, attention: false };
-    return { label: "Up", word: "Up", tone: "ok", rank: 5, attention: false };
+    if (item.availability === "available") return { label: "Up", word: "Up", tone: "ok", rank: 5, attention: false };
+    const word = item.availability === "unknown" ? "Not checked" : wordOf(item.availability);
+    return { label: word, word, tone: "neutral", rank: 4, attention: false };
 }
 
 export function itemHref(kind: Kind, name: string) {

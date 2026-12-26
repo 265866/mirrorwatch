@@ -45,6 +45,7 @@ pub struct ItemSummary {
     last_error: Option<String>,
     versions: i64,
     files: i64,
+    newest_snapshot: Option<String>,
     stored_bytes: i64,
     git_bytes: i64,
     rewritten: Option<Rewrite>,
@@ -198,6 +199,7 @@ SELECT i.key, i.kind, i.name, i.note, i.watched, i.availability, i.availability_
            WHEN 'github' THEN (SELECT COUNT(*) FROM release_assets WHERE item_key = i.key)
            ELSE (SELECT COUNT(*) FROM model_files WHERE item_key = i.key)
        END AS files,
+       (SELECT MAX(snapshot) FROM git_ref_changes WHERE item_key = i.key) AS newest_snapshot,
        (SELECT COALESCE(SUM(b.stored_size), 0) FROM blobs AS b WHERE b.sha256 IN (
             SELECT sha256 FROM release_assets WHERE item_key = i.key
             UNION SELECT sha256 FROM model_files WHERE item_key = i.key)) AS stored_bytes,
@@ -231,6 +233,7 @@ fn summary(row: &SqliteRow) -> Result<ItemSummary> {
         last_error: row.try_get("last_error")?,
         versions: row.try_get("versions")?,
         files: row.try_get("files")?,
+        newest_snapshot: row.try_get("newest_snapshot")?,
         stored_bytes: row.try_get("stored_bytes")?,
         git_bytes: row.try_get("git_bytes")?,
         rewritten: rewrite(row)?,

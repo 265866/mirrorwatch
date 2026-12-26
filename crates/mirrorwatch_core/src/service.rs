@@ -155,7 +155,7 @@ pub async fn passes(
             if !requested.is_empty() {
                 config = reload(config_path, config, database).await?;
                 let archiver = Archiver::try_new(config.clone(), secrets, database.clone())?;
-                if let Err(error) = archiver.check_now(&requested).await {
+                if let Err(error) = archiver.check_now(&requested, checks).await {
                     tracing::error!(error = format!("{error:#}"), "the requested check failed");
                 }
                 continue;
