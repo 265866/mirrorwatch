@@ -179,7 +179,7 @@ function storageHint(storage: Storage) {
 }
 
 /** Saves all storage settings at once, after the service tests the bucket with a small encrypted object. */
-export function StorageForm({ storage, onSaved }: { storage: Storage; onSaved: () => void }) {
+function StorageForm({ storage, onSaved }: { storage: Storage; onSaved: () => void }) {
     const original = toDraft(storage.settings);
     const [edits, setEdits] = useState<Partial<Draft>>({});
     const [saving, setSaving] = useState(false);

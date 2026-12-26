@@ -944,6 +944,11 @@ li + li > .diff-file-link {
         min-width: 0;
     }
 
+    /* The button carries the whole name, so it goes under the field. */
+    .add-main {
+        flex-direction: column;
+    }
+
     .toolbar-end,
     .commit-line > strong,
     .commit-line > .mono {

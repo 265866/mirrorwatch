@@ -20,7 +20,7 @@ interface State<T> {
 }
 
 /** Retrying can only help a failure that isn't the service saying no, such as a 404. */
-export function retryable(status: number | null) {
+function retryable(status: number | null) {
     return status === null || status === 0 || status >= 500;
 }
 
