@@ -1,20 +1,17 @@
+import { useNow, useShortcuts } from "pergola";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Kind } from "../api/types";
-import { copyText } from "../lib/clipboard";
 import { formatFull, formatWhen, formatWhenApart } from "../lib/format";
 import { Link, navigate } from "../lib/router";
 import type { Tone } from "../lib/status";
-import { toast } from "../lib/toast";
-import { retryable, useNow } from "../lib/useApi";
+import { retryable } from "../lib/useApi";
 import {
     IconAlertTriangle,
     IconBan,
     IconBox,
-    IconCheck,
     IconCheckCircle,
     IconCircleAlert,
     IconCircleDashed,
-    IconCopy,
     IconGithub,
     IconMore,
     IconXCircle,
@@ -272,15 +269,6 @@ export interface TabSpec {
     disabled?: string;
 }
 
-/** True for a plain key press outside a text field, for page shortcuts. */
-export function isShortcut(event: KeyboardEvent) {
-    const target = event.target;
-    if (event.metaKey || event.ctrlKey || event.altKey) return false;
-    if (target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))) return false;
-    return true;
-}
-
-/** Tabs that `[` and `]` step through. */
 /** True once `ref`'s element has scrolled up to the top of the window, where it sticks. */
 function useStuck(ref: { current: HTMLElement | null }) {
     const [stuck, setStuck] = useState(false);
@@ -304,17 +292,15 @@ function useStuck(ref: { current: HTMLElement | null }) {
 export function Tabs({ tabs, label, lead }: { tabs: TabSpec[]; label: string; lead?: ReactNode }) {
     const nav = useRef<HTMLElement>(null);
     const stuck = useStuck(nav);
-    useEffect(() => {
-        const onKey = (event: KeyboardEvent) => {
-            if (!isShortcut(event) || (event.key !== "[" && event.key !== "]")) return;
-            const usable = tabs.filter((tab) => !tab.disabled || tab.current);
-            const index = usable.findIndex((tab) => tab.current);
-            const next = usable[(index + (event.key === "]" ? 1 : -1) + usable.length) % usable.length];
-            if (next && !next.current) navigate(next.href, { scroll: "keep" });
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [tabs]);
+    const step = (by: number) => {
+        const usable = tabs.filter((tab) => !tab.disabled || tab.current);
+        const next = usable[(usable.findIndex((tab) => tab.current) + by + usable.length) % usable.length];
+        if (next && !next.current) navigate(next.href, { scroll: "keep" });
+    };
+    useShortcuts([
+        { keys: "[", label: "Previous tab", run: () => step(-1) },
+        { keys: "]", label: "Next tab", run: () => step(1) },
+    ]);
     return (
         <nav ref={nav} className={stuck && lead ? "tabs stuck" : "tabs"} aria-label={label}>
             {lead ? (
@@ -338,24 +324,6 @@ export function Tabs({ tabs, label, lead }: { tabs: TabSpec[]; label: string; le
                 )}
             </div>
         </nav>
-    );
-}
-
-export function CopyButton({ value, label, className = "btn icon sm ghost" }: { value: string; label: string; className?: string }) {
-    const [copied, setCopied] = useState(false);
-    useEffect(() => {
-        if (!copied) return;
-        const timer = window.setTimeout(() => setCopied(false), 1500);
-        return () => window.clearTimeout(timer);
-    }, [copied]);
-    const copy = async () => {
-        if (await copyText(value)) setCopied(true);
-        else toast("Couldn't copy: the browser blocked the clipboard", { tone: "warning" });
-    };
-    return (
-        <button type="button" className={className} title={label} aria-label={label} onClick={() => void copy()}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-        </button>
     );
 }
 

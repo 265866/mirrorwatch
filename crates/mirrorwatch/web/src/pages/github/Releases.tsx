@@ -1,3 +1,4 @@
+import { useNow } from "pergola";
 import { useLayoutEffect, useRef, useState } from "react";
 import { blobUrl, releaseArchiveUrl } from "../../api/client";
 import type { Release } from "../../api/types";
@@ -9,7 +10,6 @@ import { Badge, Empty } from "../../components/ui";
 import { formatFull, formatWhen } from "../../lib/format";
 import { Link, useLocation } from "../../lib/router";
 import { itemHref } from "../../lib/status";
-import { useNow } from "../../lib/useApi";
 import type { GithubDetail } from "../Item";
 
 /** Release files whose text the inline viewer shows: checksums, notes, signatures. Any other file shows its facts. */

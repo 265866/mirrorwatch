@@ -1,3 +1,4 @@
+import { dismissToast } from "pergola";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, get, itemPath, repoApi } from "../api/client";
 import type { ItemDetail, ItemSummary, Kind } from "../api/types";
@@ -11,7 +12,7 @@ import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { usePageMenuItems } from "../lib/pageMenu";
 import { Link, useLocation, withQuery } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, upstreamUrl } from "../lib/status";
-import { clearToastsAbout, toast } from "../lib/toast";
+import { toastItem } from "../lib/toast";
 import { prefetch, useAction, useApi } from "../lib/useApi";
 import { CodeTab } from "./github/Code";
 import { CommitsTab } from "./github/Commits";
@@ -52,7 +53,7 @@ export function ItemPage({ kind, name, rest }: { kind: Kind; name: string; rest:
         if (hasCopy) prefetch(repoApi(name).refs());
     }, [hasCopy, name]);
     // A toast about this item, such as a pass that names it, is done once the item is open.
-    useEffect(() => clearToastsAbout(`${kind}:${name}`), [kind, name]);
+    useEffect(() => dismissToast({ about: `${kind}:${name}` }), [kind, name]);
     const deep = deepView(kind, rest, params);
     const crumbs = deep ? [{ href: "/", label: "Overview" }, { href: itemHref(kind, name), label: name }] : [{ href: "/", label: "Overview" }];
     // A commit opened from a compare has a step back to that compare.
@@ -116,6 +117,7 @@ function useItemCheck(item: ItemSummary, onDone: () => void) {
         running.current = true;
         setChecking(true);
         const before = item.last_checked_at;
+        const about = `${item.kind}:${item.name}`;
         const subject = () => (onItemPage(item) ? { label: item.name } : { label: item.name, href: itemHref(item.kind, item.name) });
         try {
             await api.checkItem(item.kind, item.name);
@@ -132,13 +134,13 @@ function useItemCheck(item: ItemSummary, onDone: () => void) {
                             ? `Back up${copied ? " · copied" : ""}`
                             : `Up${copied ? " · copied" : " · no change"}`
                         : status.label;
-                toast(message, { tone: status.tone, subject: subject(), about: `${item.kind}:${item.name}` });
+                toastItem(subject(), message, status.tone, about);
                 onDone();
                 return;
             }
-            toast("Check still running", { tone: "neutral", subject: subject(), about: `${item.kind}:${item.name}` });
+            toastItem(subject(), "Check still running", "neutral", about);
         } catch (error) {
-            toast(`Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: subject(), about: `${item.kind}:${item.name}` });
+            toastItem(subject(), `Couldn't be checked: ${error instanceof Error ? error.message : String(error)}`, "danger", about);
         } finally {
             running.current = false;
             setChecking(false);
@@ -156,7 +158,7 @@ function useWatchAgain(item: ItemSummary, detail: ItemDetail | null, onDone: () 
             .run(() => api.addEntry({ kind: item.kind, name: item.name, note: item.note, releases }))
             .then((ok) => {
                 if (!ok) return;
-                toast("Watched again", { tone: "ok", subject: { label: item.name }, about: `${item.kind}:${item.name}` });
+                toastItem({ label: item.name }, "Watched again", "ok", `${item.kind}:${item.name}`);
                 onDone();
             });
     return { busy: action.busy, error: action.error, run };

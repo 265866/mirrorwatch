@@ -1,3 +1,4 @@
+import { CopyButton, useShortcuts } from "pergola";
 import { useEffect, useState, type ReactNode } from "react";
 import { blobUrl, getText } from "../api/client";
 import type { StoredFile } from "../api/types";
@@ -5,7 +6,7 @@ import { baseName, formatBytes, formatCount } from "../lib/format";
 import { hrefWithParams, navigate } from "../lib/router";
 import { FileView } from "./LazyDiff";
 import { IconDownload, IconX } from "./icons";
-import { CodeSkeleton, CopyButton, ErrorState, isShortcut } from "./ui";
+import { CodeSkeleton, ErrorState } from "./ui";
 
 // True while the open panel's history entry is one this page pushed, so closing it can go Back.
 let pushedOpen = false;
@@ -29,16 +30,9 @@ export function setOpenPanel(key: string, patch: Record<string, string | null>) 
     }
 }
 
-/** Esc closes the open panel, unless a dialog is open. */
+/** Esc closes the open panel, unless a dialog or a menu is open. */
 export function useEscapeToClose(open: boolean, close: () => void) {
-    useEffect(() => {
-        if (!open) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && isShortcut(event) && !document.querySelector("dialog[open]")) close();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [open, close]);
+    useShortcuts([{ keys: "Escape", label: "Close the open file", run: close }], open);
 }
 
 /** A stored file's text, read once per file. */

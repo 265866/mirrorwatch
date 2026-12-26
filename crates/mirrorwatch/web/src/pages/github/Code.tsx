@@ -1,10 +1,11 @@
+import { CopyButton, useShortcuts } from "pergola";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { repoApi } from "../../api/client";
 import type { BlobView, Log, TreeEntry } from "../../api/types";
 import { FileView, type LineRange } from "../../components/LazyDiff";
 import { FileRow } from "../../components/DownloadRow";
 import { IconDownload, IconExternal, IconFile, IconFolder, IconHistory, IconSubmodule } from "../../components/icons";
-import { CodeSkeleton, CopyButton, ErrorState, isShortcut, Skeleton, SkeletonList, When } from "../../components/ui";
+import { CodeSkeleton, ErrorState, Skeleton, SkeletonList, When } from "../../components/ui";
 import { baseName, formatBytes, formatCount, refName, shortOid } from "../../lib/format";
 import { hrefWithParams, Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
@@ -111,14 +112,8 @@ export function CodeTab({ item }: { item: GithubDetail }) {
     }, [path, file]);
 
     // `y` pins the URL to the commit, as GitHub does, so a link keeps showing this exact code.
-    useEffect(() => {
-        const onKey = (event: KeyboardEvent) => {
-            if (!isShortcut(event) || event.key !== "y" || !selection.oid || selection.pinned) return;
-            navigate(hrefWithParams({ oid: selection.oid, ref: null, snapshot: null }) + window.location.hash, { replace: true });
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [selection.oid, selection.pinned]);
+    const pin = () => navigate(hrefWithParams({ oid: selection.oid, ref: null, snapshot: null }) + window.location.hash, { replace: true });
+    useShortcuts([{ keys: "y", label: "Pin the code view to its commit", run: pin }], selection.oid !== null && !selection.pinned);
 
     const hrefWith = (patch: Record<string, string | null>) => {
         const query: Record<string, string | null> = {};

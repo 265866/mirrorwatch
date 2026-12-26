@@ -1,7 +1,8 @@
+import { CopyButton } from "pergola";
 import { useState } from "react";
 import type { RefChange, Snapshot } from "../../api/types";
 import { IconArrowRight, IconBranch, IconChevronRight, IconTag } from "../../components/icons";
-import { Badge, CopyButton, Empty } from "../../components/ui";
+import { Badge, Empty } from "../../components/ui";
 import { compareRefs, plural, refKind, refName, shortOid } from "../../lib/format";
 import { Link, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";
@@ -49,7 +50,7 @@ function SnapshotEntry({ item, snapshot, time, tooltip, newest, initial }: { ite
                 </button>
                 {newest ? <Badge>newest</Badge> : null}
                 {initial ? <Badge>initial copy</Badge> : null}
-                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} className="btn icon sm ghost reveal" />
+                <CopyButton value={snapshot.name} label={`Copy snapshot id ${snapshot.name}`} size="sm" quiet />
             </span>
             <div className="snapshot-body">
                 {open ? (

@@ -170,21 +170,3 @@ export function useAction() {
     const clearError = useCallback(() => setError(null), []);
     return { busy, error, run, clearError };
 }
-
-const clockListeners = new Set<() => void>();
-let now = Date.now();
-window.setInterval(() => {
-    now = Date.now();
-    for (const listener of clockListeners) listener();
-}, 1000);
-
-/** The current time, updated every second, for relative times that tick. */
-export function useNow() {
-    return useSyncExternalStore(
-        (listener) => {
-            clockListeners.add(listener);
-            return () => clockListeners.delete(listener);
-        },
-        () => now,
-    );
-}

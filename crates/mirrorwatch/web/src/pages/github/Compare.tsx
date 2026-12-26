@@ -1,9 +1,10 @@
+import { CopyButton } from "pergola";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, get, repoApi } from "../../api/client";
 import type { BlobView, Commit, CompareView, Patch, RefState, Resolved } from "../../api/types";
 import { PatchView, type DiffLinks } from "../../components/LazyDiff";
 import { IconArrowLeft, IconArrowRight, IconBranch, IconDownload, IconFolder, IconHistory } from "../../components/icons";
-import { Badge, CopyButton, ErrorState, Menu, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
+import { Badge, ErrorState, Menu, Meta, Segmented, Skeleton, SkeletonList, Spinner, When } from "../../components/ui";
 import { compareRefs, formatCount, plural, refName, shortOid } from "../../lib/format";
 import { Link, navigate, useLocation, withQuery } from "../../lib/router";
 import { itemHref } from "../../lib/status";

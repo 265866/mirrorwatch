@@ -7,7 +7,7 @@ import { Empty, ErrorState, KindIcon, Pill, Segmented, SkeletonList, Spinner, St
 import { refreshOverview, useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
 import { itemHref, itemStatus, KIND_LABEL, parseItemKey } from "../lib/status";
-import { toast } from "../lib/toast";
+import { toastItem } from "../lib/toast";
 import { useAction, useApi } from "../lib/useApi";
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/;
@@ -164,7 +164,7 @@ function AddRow({ entries, onAdded }: { entries: WatchlistEntry[]; onAdded: (key
             setAttempted(false);
             setArmed(false);
             if (params.get("add")) navigate("/watchlist", { replace: true });
-            toast("Added · first copy runs now", { tone: "ok", subject: { label: entry.name, href: itemHref(entry.kind, entry.name) } });
+            toastItem({ label: entry.name, href: itemHref(entry.kind, entry.name) }, "Added · first copy runs now", "ok");
             onAdded(entryKey(entry));
             field.current?.focus();
         }
@@ -313,7 +313,7 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
         try {
             await api.removeEntry(target.kind, target.name);
         } catch (error) {
-            toast(`Couldn't stop watching: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } });
+            toastItem({ label: target.name }, `Couldn't stop watching: ${error instanceof Error ? error.message : String(error)}`, "danger");
             return;
         }
         setRemoved((previous) => new Map(previous).set(entryKey(target), target));
@@ -324,7 +324,7 @@ function Entries({ entries, highlight, onChanged }: { entries: WatchlistEntry[];
         try {
             await api.addEntry({ kind: target.kind, name: target.name, note: target.note, releases: target.releases });
         } catch (error) {
-            toast(`Couldn't watch it again: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger", subject: { label: target.name } });
+            toastItem({ label: target.name }, `Couldn't watch it again: ${error instanceof Error ? error.message : String(error)}`, "danger");
             return;
         }
         setRemoved((previous) => {
@@ -450,7 +450,7 @@ function EntryRow({
                 onChanged();
             } else {
                 setReleases(!value);
-                toast("Couldn't change releases", { tone: "danger", subject: { label: entry.name } });
+                toastItem({ label: entry.name }, "Couldn't change releases", "danger");
             }
         });
     };

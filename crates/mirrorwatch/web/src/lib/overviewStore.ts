@@ -1,9 +1,9 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { formatCount, toast } from "pergola";
+import { createElement, useEffect, useSyncExternalStore } from "react";
 import { api, get } from "../api/client";
 import type { Overview } from "../api/types";
-import { plural } from "./format";
+import { Link } from "./router";
 import { itemHref } from "./status";
-import { toast } from "./toast";
 
 /**
  * One poll of `GET /api/overview` that the shell's nav badge and the Overview page share, plus the
@@ -62,15 +62,16 @@ export async function runPassNow() {
                 const failing = failures > 0 ? state.data?.items.find((item) => item.watched && item.consecutive_failures > 0) : undefined;
                 const checked = `Pass done · ${pass.items ?? 0} checked`;
                 if (failing && failures === 1) {
-                    toast(`${checked} · failed:`, { tone: "warning", action: { label: failing.name, href: itemHref(failing.kind, failing.name) }, about: `${failing.kind}:${failing.name}` });
+                    const link = createElement(Link, { key: "item", className: "link", href: itemHref(failing.kind, failing.name) }, failing.name);
+                    toast({ tone: "warning", title: [`${checked} · failed: `, link], about: `${failing.kind}:${failing.name}` });
                 } else {
-                    toast(failures > 0 ? `${checked} · ${plural(failures, "failure")}` : `${checked} · no failures`, { tone: failures > 0 ? "warning" : "ok" });
+                    toast({ tone: failures > 0 ? "warning" : "ok", title: failures > 0 ? `${checked} · ${formatCount(failures, "failure")}` : `${checked} · no failures` });
                 }
                 return;
             }
         }
     } catch (error) {
-        toast(`Couldn't start a pass: ${error instanceof Error ? error.message : String(error)}`, { tone: "danger" });
+        toast({ tone: "danger", title: "Couldn't start a pass", detail: error instanceof Error ? error.message : String(error) });
     } finally {
         set({ passRequested: false });
     }

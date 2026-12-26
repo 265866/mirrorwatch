@@ -1,8 +1,9 @@
+import { ThemeSwitch } from "pergola";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api/client";
 import type { Settings, Storage, StorageMode, StorageSettings, Watchlist } from "../api/types";
 import { IconCheck, IconCircleAlert } from "../components/icons";
-import { Page, ThemeSwitch } from "../components/Shell";
+import { Page } from "../components/Shell";
 import { ErrorState, Segmented, Skeleton, Spinner, When } from "../components/ui";
 import { formatBytes, formatCount } from "../lib/format";
 import { refreshOverview } from "../lib/overviewStore";
@@ -100,7 +101,7 @@ export function SettingsPage() {
                         <div className="setting-text">
                             <span className="setting-label" title="System follows your device.">Theme</span>
                         </div>
-                        <ThemeSwitch />
+                        <ThemeSwitch look="icons" />
                     </div>
                 </div>
             </section>

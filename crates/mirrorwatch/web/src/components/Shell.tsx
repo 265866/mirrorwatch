@@ -1,13 +1,10 @@
-import { ThemeSwitch as PergolaThemeSwitch } from "pergola";
+import { isLayerOpen, ThemeSwitch as PergolaThemeSwitch, ToastHost, useNow } from "pergola";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { unseenCount, useAlerts } from "../lib/alertsStore";
 import { formatWhen } from "../lib/format";
 import { useOverview } from "../lib/overviewStore";
 import { Link, navigate, useLocation } from "../lib/router";
-import { dismissToast, useToasts } from "../lib/toast";
-import { useNow } from "../lib/useApi";
-import { IconBell, IconList, IconMark, IconOverview, IconRefresh, IconSettings, IconX } from "./icons";
-import { isShortcut, StatusIcon } from "./ui";
+import { IconBell, IconList, IconMark, IconOverview, IconRefresh, IconSettings } from "./icons";
 
 const NAV = [
     { href: "/", label: "Overview", icon: IconOverview, match: (path: string) => path === "/" || path.startsWith("/items/") },
@@ -58,57 +55,6 @@ function Version() {
     );
 }
 
-function Toaster() {
-    const toasts = useToasts();
-    return (
-        <div className="toasts" role="status" aria-live="polite">
-            {toasts.map((toast) => (
-                <div className="toast" key={toast.id}>
-                    {toast.tone ? <StatusIcon tone={toast.tone} size={15} /> : null}
-                    <span className="toast-message">
-                        {toast.subject ? (
-                            <>
-                                {toast.subject.href ? (
-                                    <Link className="toast-link" href={toast.subject.href}>
-                                        {toast.subject.label}
-                                    </Link>
-                                ) : (
-                                    <strong className="toast-subject">{toast.subject.label}</strong>
-                                )}
-                                {" · "}
-                            </>
-                        ) : null}
-                        {toast.message}
-                        {toast.action?.href ? (
-                            <>
-                                {" "}
-                                <Link className="toast-link" href={toast.action.href}>
-                                    {toast.action.label}
-                                </Link>
-                            </>
-                        ) : null}
-                    </span>
-                    {toast.action?.run ? (
-                        <button
-                            type="button"
-                            className="btn sm ghost toast-button"
-                            onClick={() => {
-                                toast.action?.run?.();
-                                dismissToast(toast.id);
-                            }}
-                        >
-                            {toast.action.label}
-                        </button>
-                    ) : null}
-                    <button type="button" className="btn icon sm ghost" aria-label="Dismiss" onClick={() => dismissToast(toast.id)}>
-                        <IconX size={13} />
-                    </button>
-                </div>
-            ))}
-        </div>
-    );
-}
-
 /** After a client-side navigation, moves focus to the new page's heading, as a page load would reset it. */
 function useFocusOnNavigate() {
     const { pathname } = useLocation();
@@ -143,6 +89,13 @@ const SHORTCUTS: [string, string][] = [
     ["g w", "Go to Watchlist"],
     ["g s", "Go to Settings"],
 ];
+
+/** True for a plain key press outside a text field, for page shortcuts. */
+function isShortcut(event: KeyboardEvent) {
+    const target = event.target;
+    if (event.metaKey || event.ctrlKey || event.altKey || isLayerOpen()) return false;
+    return !(target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)));
+}
 
 /** Page-wide keys: `?` for the sheet, `/` for the page's filter, `j`/`k` through rows, `g` then a letter to go. */
 function useShortcuts(openSheet: () => void) {
@@ -252,7 +205,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <nav className="bottom-nav" aria-label="Main">
                 <NavLinks className="bottom-item" />
             </nav>
-            <Toaster />
+            <ToastHost max={2} />
             <ShortcutSheet open={sheet} onClose={() => setSheet(false)} />
         </div>
     );

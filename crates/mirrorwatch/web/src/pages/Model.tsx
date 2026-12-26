@@ -1,3 +1,4 @@
+import { CopyButton } from "pergola";
 import { useState } from "react";
 import { blobUrl, revisionArchiveUrl } from "../api/client";
 import type { ModelFile, ModelRevision } from "../api/types";
@@ -5,7 +6,7 @@ import { DownloadRow } from "../components/DownloadRow";
 import { InlineFacts, InlinePanel, InlineText, setOpenPanel, useEscapeToClose, useStoredText } from "../components/InlineViewer";
 import { TextDiff } from "../components/LazyDiff";
 import { IconChevronRight, IconDownload } from "../components/icons";
-import { Badge, CodeSkeleton, CopyButton, Empty, ErrorState, Meta, useTimeLabels } from "../components/ui";
+import { Badge, CodeSkeleton, Empty, ErrorState, Meta, useTimeLabels } from "../components/ui";
 import { baseName, formatBytes, plural } from "../lib/format";
 import { useLocation } from "../lib/router";
 import type { ModelDetail } from "./Item";

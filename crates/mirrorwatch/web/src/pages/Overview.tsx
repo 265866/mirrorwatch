@@ -1,3 +1,4 @@
+import { useNow } from "pergola";
 import { useState, type ReactNode } from "react";
 import type { Disk, ItemSummary, Overview as OverviewData } from "../api/types";
 import { IconBranch, IconChevronRight, IconPlay, IconSearch } from "../components/icons";
@@ -8,7 +9,6 @@ import { formatBytes, formatFull, formatWhen, plural, refKind, refName } from ".
 import { refreshOverview, runPassNow, useOverview } from "../lib/overviewStore";
 import { Link, navigate, withQuery } from "../lib/router";
 import { failureRun, itemBytes, itemHref, itemStatus, type Tone } from "../lib/status";
-import { useNow } from "../lib/useApi";
 
 const GB = 1_000_000_000;
 
