@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "mirrorwatch"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "futures",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "mirrorwatch_core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "age",
  "anyhow",
