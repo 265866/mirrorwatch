@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/265866/mirrorwatch/compare/v0.4.1...v0.4.2) - 2026-12-27
+
+### Fixed
+
+- *(web)* a press on Refresh is no longer lost, and messages stay off dialogs ([#19](https://github.com/265866/mirrorwatch/pull/19))
+
 ## [0.4.1](https://github.com/265866/mirrorwatch/compare/v0.4.0...v0.4.1) - 2026-12-27
 
 ### Other
