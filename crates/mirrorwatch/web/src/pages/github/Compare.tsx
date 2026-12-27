@@ -47,7 +47,7 @@ export function CommitPage({ item, oid }: { item: GithubDetail; oid: string }) {
                 <MetaRow className="muted">
                     {commit?.author}
                     {commit ? <RelativeTime at={commit.authored_at} /> : null}
-                    <span className="mono">
+                    <span className="mono digest">
                         {shortOid(oid)} <CopyButton size="sm" value={oid} label="Copy full commit id" />
                     </span>
                     {totals ? (

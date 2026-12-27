@@ -356,11 +356,12 @@ time {
     flex: 0 1 280px;
 }
 
-/* Text and its copy button on one line, level with the text beside them. */
+/* Text and its copy button on one line, as high as the text alone, so it is level with the text beside them. */
 .digest {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 4px;
+    height: 1lh;
 }
 
 /* Carries a tooltip for what is in it, and no box of its own. */
@@ -634,6 +635,13 @@ a.commit-line:hover {
 
 .commit-head > .pg-meta {
     grid-row: 2;
+}
+
+@media (pointer: coarse) {
+    /* The copy button's room for a finger ends where the buttons under it begin. */
+    .commit-head > .pg-meta {
+        margin-bottom: 8px;
+    }
 }
 
 .commit-head-actions {
