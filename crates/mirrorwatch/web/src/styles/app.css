@@ -408,10 +408,12 @@ time {
     max-width: 480px;
 }
 
+/* Level with the words of its row. Pergola sees to that only for a switch that is right in the cell. */
 .releases-switch {
     display: inline-flex;
     align-items: center;
     gap: var(--pg-space-2);
+    vertical-align: middle;
 }
 
 /* ---------- Files and code ---------- */
