@@ -96,8 +96,8 @@ come.
 
 The build writes two pages. `overview.html` is what `/` gets: the Overview's frame is already in it,
 drawn by `scripts/draw.tsx` as it looks before its data comes, so it is on screen before the script
-is, and the script takes it over. Every other address gets `index.html`, which starts empty. A
-browser that keeps the sidebar folded drops the drawing, which has it unfolded.
+is, and the script takes it over. A short script in the page folds the sidebar before that where
+the browser keeps it folded. Every other address gets `index.html`, which starts empty.
 
 `scripts/build.ts` puts everything but the two pages in `assets/`, under names that carry a hash of
 the content, and browsers keep those for a year. Pages, scripts and stylesheets have packed copies

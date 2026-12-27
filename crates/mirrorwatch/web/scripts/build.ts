@@ -50,19 +50,28 @@ async function buildStyles() {
     return `/assets/${name}`;
 }
 
+/** A script and all that it imports from the start, each behind what it needs itself, so React is ahead of the rest. */
+function inOrder(path: string, seen = new Set<string>()): string[] {
+    seen.add(path);
+    const imports = [...written(path).matchAll(/(?:^|[;\n])import(?:[^"'()]*?from)?\s*["']([^"']+)["']/g)].map(([, to]) => join(dist, String(to)));
+    return [...imports.flatMap((to) => (seen.has(to) ? [] : inOrder(to, seen))), path];
+}
+
 /**
- * Has the browser fetch the scripts that the first one imports along with it, where it would ask for
- * them only once it has read the first. The other pages' script comes along too, after everything else.
+ * Gives each script that the first one imports a tag of its own ahead of it. The browser then fetches them along with
+ * it, and runs one at a time, with room for a press in between. The other pages' script comes along too, after
+ * everything else.
  */
-function preloads(html: string, paths: string[]) {
-    const entry = /<script type="module"[^>]* src="\/([^"]+)"/.exec(html)?.[1];
+function linkScripts(html: string, paths: string[]) {
+    const [tag, entry] = /<script type="module"[^>]* src="\/([^"]+)"/.exec(html) ?? [];
     const pages = paths.find((path) => path.endsWith(".js") && /\bexport\s*\{[^}]*\bWatchlistPage\b/.test(written(path)));
-    if (!entry || !pages) throw new Error("the build has no first script, or none for the other pages");
-    const importsOf = (path: string) => [...written(path).matchAll(/(?:^|[;\n])import(?:[^"'()]*?from)?\s*["']([^"']+)["']/g)].map(([, to]) => join(dist, String(to)));
-    const first = new Set(importsOf(join(dist, entry)));
-    const later = [pages, ...importsOf(pages)].filter((path) => !first.has(path) && path !== join(dist, entry));
-    const link = (path: string, more = "") => `<link rel="modulepreload" crossorigin href="${path.slice(dist.length)}"${more}>`;
-    return [...[...first].map((path) => link(path)), ...later.map((path) => link(path, ' fetchpriority="low"'))].join("");
+    if (!tag || !entry || !pages) throw new Error("the build has no first script, or none for the other pages");
+    const first = inOrder(join(dist, entry));
+    const later = inOrder(pages).filter((path) => !first.includes(path));
+    const address = (path: string) => path.slice(dist.length);
+    return html
+        .replace("</head>", () => `${later.map((path) => `<link rel="modulepreload" crossorigin href="${address(path)}" fetchpriority="low">`).join("")}</head>`)
+        .replace(tag, () => `${first.slice(0, -1).map((path) => `<script type="module" crossorigin src="${address(path)}"></script>`).join("")}${tag}`);
 }
 
 /** The page with the Overview's frame already in it, so the first paint doesn't wait for the script. */
@@ -76,17 +85,18 @@ function drawOverview(html: string) {
 try {
     rmSync(dist, { recursive: true, force: true });
     const paths = await run({
-        entrypoints: [join(web, "index.html")],
+        entrypoints: [join(web, "index.html"), join(web, "scripts/react.ts")],
         root: web,
         splitting: true,
         define: { "process.env.NODE_ENV": '"production"' },
-        naming: { entry: "[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
+        naming: { entry: "[dir]/[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
         external: ["*.css"],
     });
     const page = join(dist, "index.html");
     const styles = await buildStyles();
-    const html = written(page);
-    writeFileSync(page, html.replace("./src/styles/app.css", styles).replace("</head>", () => `${preloads(html, paths)}</head>`));
+    writeFileSync(page, linkScripts(written(page), paths).replace("./src/styles/app.css", styles));
+    // scripts/react.ts itself. Only the file that it shares with the page is of use.
+    rmSync(join(dist, "scripts"), { recursive: true });
     if (!written(page).includes(`href="${styles}"`)) throw new Error("index.html doesn't link the stylesheet");
     writeFileSync(join(dist, "overview.html"), drawOverview(written(page)));
     pack(assets);

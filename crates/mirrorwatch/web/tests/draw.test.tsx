@@ -19,6 +19,7 @@ const [, script = ""] = /<script>(.*)<\/script>$/.exec(drawn) ?? [];
 
 test("the app takes over the drawn Overview as it is", async () => {
     document.body.innerHTML = drawn;
+    new Function(script)();
     const app = document.querySelector("#app") as HTMLElement;
     const main = app.querySelector("#pg-main");
     expect(main?.textContent).toContain("Loading the overview");
@@ -28,15 +29,16 @@ test("the app takes over the drawn Overview as it is", async () => {
     expect(app.querySelector("#pg-main")).toBe(main);
 });
 
-test("a browser that keeps the sidebar folded drops the drawing", () => {
-    const left = (folded: string | null) => {
+test("the sidebar is drawn as this browser keeps it", () => {
+    const isFolded = (folded: string | null) => {
         document.body.innerHTML = drawn;
         if (folded === null) localStorage.removeItem(SIDEBAR_KEY);
         else localStorage.setItem(SIDEBAR_KEY, folded);
         new Function(script)();
-        return document.querySelector("#app")?.childElementCount;
+        return document.querySelector<HTMLElement>("#app .pg-shell")?.dataset.collapsed === "true";
     };
-    expect(left(null)).toBeGreaterThan(0);
-    expect(left("false")).toBeGreaterThan(0);
-    expect(left("true")).toBe(0);
+    expect(isFolded(null)).toBe(false);
+    expect(isFolded("false")).toBe(false);
+    expect(isFolded("true")).toBe(true);
+    localStorage.removeItem(SIDEBAR_KEY);
 });

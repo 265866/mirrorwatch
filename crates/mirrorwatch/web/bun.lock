@@ -6,7 +6,7 @@
       "name": "mirrorwatch-web",
       "dependencies": {
         "@pierre/diffs": "~1.7.2",
-        "pergola": "github:265866/pergola#v0.1.0",
+        "pergola": "github:265866/pergola#v0.1.2",
         "react": "^19",
         "react-dom": "^19",
       },
@@ -151,7 +151,7 @@
 
     "oniguruma-to-es": ["oniguruma-to-es@4.3.6", "", { "dependencies": { "oniguruma-parser": "^0.12.2", "regex": "^6.1.0", "regex-recursion": "^6.0.2" } }, "sha512-csuQ9x3Yr0cEIs/Zgx/OEt9iBw9vqIunAPQkx19R/fiMq2oGVTgcMqO/V3Ybqefr1TBvosI6jU539ksaBULJyA=="],
 
-    "pergola": ["pergola@github:265866/pergola#b4cc295", { "peerDependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" }, "bin": { "pergola-css": "./css-cli.ts", "pergola-theme-check": "./theme-check-cli.ts" } }, "265866-pergola-b4cc295", "sha512-tGbY6ZW4OX2SWp8uM2YrkX1thdcZERXsU6Cu5ecZclKjIpRM0aqz6qBa0vzH4lvfV6YpTxf3bgdi6DxaPIJ8HQ=="],
+    "pergola": ["pergola@github:265866/pergola#35bbdbc", { "peerDependencies": { "react": "^19.0.0", "react-dom": "^19.0.0" }, "bin": { "pergola-css": "./css-cli.ts", "pergola-theme-check": "./theme-check-cli.ts" } }, "265866-pergola-35bbdbc", "sha512-9D5uFYa99GkAKKRPcpJBoaClQSFyGZ9sMHiST1wGKDTpkaorUKywC6Iiad/ksET1+hfJKLLimcIJOdd8oF0Z0w=="],
 
     "property-information": ["property-information@7.2.0", "", {}, "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg=="],
 
