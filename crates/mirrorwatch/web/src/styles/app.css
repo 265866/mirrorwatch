@@ -713,6 +713,11 @@ li + li > .diff-file-link {
     background: var(--pg-hover);
 }
 
+/* The path is cut before a mark breaks by the letter. */
+.diff-file-toggle > .pg-badge {
+    flex: none;
+}
+
 .diff-file-path {
     display: flex;
     flex: 1;
@@ -971,6 +976,11 @@ li + li > .diff-file-link {
     .toolbar > .pg-combobox {
         flex: 1 1 0;
         min-width: 0;
+    }
+
+    /* A line of its own, or a long path leaves the pickers a letter's width. */
+    .toolbar > .path-filter {
+        flex-basis: 100%;
     }
 
     /* The button carries the whole name, so it goes under the field. */
