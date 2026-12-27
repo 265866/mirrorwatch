@@ -9,7 +9,7 @@
     },
     "dependencies": {
         "@pierre/diffs": "~1.7.2",
-        "pergola": "github:265866/pergola#v0.1.4",
+        "pergola": "github:265866/pergola#v0.1.6",
         "react": "^19",
         "react-dom": "^19"
     },

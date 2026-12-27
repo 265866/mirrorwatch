@@ -408,7 +408,7 @@ time {
     max-width: 480px;
 }
 
-/* Level with the words of its row. Pergola sees to that only for a switch that is right in the cell. */
+/* Level with the words of its row. Pergola sees to that for a switch, but not for a flex box around one. */
 .releases-switch {
     display: inline-flex;
     align-items: center;
