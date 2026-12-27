@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3](https://github.com/265866/mirrorwatch/compare/v0.4.2...v0.4.3) - 2026-12-27
+
+### Fixed
+
+- *(web)* a tap no longer hits a message that has just appeared ([#21](https://github.com/265866/mirrorwatch/pull/21))
+
 ## [0.4.2](https://github.com/265866/mirrorwatch/compare/v0.4.1...v0.4.2) - 2026-12-27
 
 ### Fixed
